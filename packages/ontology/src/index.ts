@@ -61,4 +61,11 @@ export {
   type OntologySourceDecodeOptions,
   type PlainObjectRead,
 } from "./core/OntologyCodec.js";
+export type {
+  EmittedFile,
+  OntologyPreview,
+  OntologyPreviewSummary,
+  TargetEmitterPort,
+} from "./core/OntologyPreview.js";
+export { buildOntologyPreview } from "./core/OntologyPreview.js";
 export { decodeOntologyFromNode } from "./adapters/node/index.js";

@@ -19,8 +19,15 @@ layers:
       - decodeOntology
       - normalizeOntologyAst
       - serializeOntologyAst
+      - buildOntologyPreview
+      - EmittedFile
+      - OntologyPreview
+      - OntologyPreviewSummary
+      - TargetEmitterPort
   infrastructure:
     adapters:
       - decodeOntologyFromNode
+      - previewOntologySource
+      - toEditorPreviewFiles
 depends_on: []
 plane: core
