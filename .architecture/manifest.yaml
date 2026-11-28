@@ -64,6 +64,11 @@ bounded_contexts:
     plane: core
     status: active
     file: contexts/core/monaco-orchestration/context.yaml
+  - name: ontology
+    type: core
+    plane: core
+    status: active
+    file: contexts/core/ontology/context.yaml
   - name: visualization
     type: supporting
     plane: projection
