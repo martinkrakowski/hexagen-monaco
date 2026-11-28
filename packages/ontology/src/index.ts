@@ -65,6 +65,7 @@ export { decodeOntologyFromNode } from "./adapters/node/index.js";
 export {
   compileWorkOrders,
   encodeBriefDataValue,
+  serializeBriefJson,
   type WorkOrderBrief,
   type WorkOrderKind,
 } from "./core/WorkOrderTarget.js";

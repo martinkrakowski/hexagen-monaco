@@ -150,6 +150,23 @@ function decodeFixture(source: string): Validated<OntologyDocument> {
   return result.value;
 }
 
+/**
+ * Extract the single fenced `json` block from a brief and JSON.parse it.
+ * Throws if the block is missing, appears more than once, or is not valid
+ * JSON — the core round-trip guarantee of the brief format.
+ */
+function parseFencedJsonBlock(content: string): Record<string, unknown> {
+  const open = content.indexOf("```json\n");
+  expect(open).toBeGreaterThanOrEqual(0);
+  const close = content.indexOf("```", open + "```json\n".length);
+  expect(close).toBeGreaterThan(open);
+  expect(content.indexOf("```json\n", open + 1)).toBe(-1);
+  return JSON.parse(content.slice(open + "```json\n".length, close)) as Record<
+    string,
+    unknown
+  >;
+}
+
 // ---------------------------------------------------------------------------
 // Golden snapshot — kinetic action and external connector briefs
 // ---------------------------------------------------------------------------
@@ -165,46 +182,52 @@ const GOLDEN_ACTION_CONTENT =
   DATA_NOTICE +
   "\n" +
   "```json\n" +
-  `    "schema_version": "1.0",
-    "kind": "kinetic_action",
-    "name": "rename",
+  `{
+  "allowed_roles": [
+    {
+      "granted_sensitivity_groups": [
+        "general"
+      ],
+      "role": "operator"
+    }
+  ],
+  "bounded_context": "intake",
+  "invariants": [
+    {
+      "field": "display_name",
+      "op": "eq",
+      "scope": "entity",
+      "value": "EXPECTED"
+    }
+  ],
+  "kind": "kinetic_action",
+  "name": "rename",
+  "payload": {
+    "display_name": {
+      "description": "New name",
+      "type": "string"
+    }
+  },
+  "schema_version": "1.0",
+  "target": "Customer",
+  "target_entity": {
     "bounded_context": "intake",
-    "target": "Customer",
-    "target_entity": {
-        "name": "Customer",
-        "bounded_context": "intake",
-        "sensitivity_group": "general",
-        "identity_keys": ["email"],
-        "properties": {
-            "email": {
-                "type": "uuid",
-            },
-            "name": {
-                "type": "string",
-                "description": "Full name",
-            },
-        },
-    },
-    "allowed_roles": [
-        {
-            "role": "operator",
-            "granted_sensitivity_groups": ["general"],
-        },
+    "identity_keys": [
+      "email"
     ],
-    "payload": {
-        "display_name": {
-            "type": "string",
-            "description": "New name",
-        },
+    "name": "Customer",
+    "properties": {
+      "email": {
+        "type": "uuid"
+      },
+      "name": {
+        "description": "Full name",
+        "type": "string"
+      }
     },
-    "invariants": [
-        {
-            "scope": "entity",
-            "field": "display_name",
-            "op": "eq",
-            "value": "EXPECTED",
-        },
-    ],
+    "sensitivity_group": "general"
+  }
+}
 ` +
   "```\n";
 
@@ -214,25 +237,30 @@ const GOLDEN_CONNECTOR_CONTENT =
   DATA_NOTICE +
   "\n" +
   "```json\n" +
-  `    "schema_version": "1.0",
-    "kind": "external_connector",
-    "connector": "seed",
-    "entities": [
-        "Customer": {
-            "bounded_context": "intake",
-            "sensitivity_group": "general",
-            "identity_keys": ["email"],
-            "properties": {
-                "email": {
-                    "type": "uuid",
-                },
-                "name": {
-                    "type": "string",
-                    "description": "Full name",
-                },
-            },
+  `{
+  "connector": "seed",
+  "entities": [
+    {
+      "bounded_context": "intake",
+      "identity_keys": [
+        "email"
+      ],
+      "name": "Customer",
+      "properties": {
+        "email": {
+          "type": "uuid"
         },
-    ],
+        "name": {
+          "description": "Full name",
+          "type": "string"
+        }
+      },
+      "sensitivity_group": "general"
+    }
+  ],
+  "kind": "external_connector",
+  "schema_version": "1.0"
+}
 ` +
   "```\n";
 
@@ -273,15 +301,15 @@ describe("compileWorkOrders", () => {
     const crm = connectors[0];
     expect(crm.subject).toBe("crm");
     expect(crm.content).toContain('"connector": "crm"');
-    expect(crm.content).toContain('"Customer": {');
-    expect(crm.content).toContain('"Project": {');
+    expect(crm.content).toContain('"name": "Customer"');
+    expect(crm.content).toContain('"name": "Project"');
     // Customer precedes Project (sorted by entity name via compareCodePoint).
-    expect(crm.content.indexOf('"Customer"')).toBeLessThan(
-      crm.content.indexOf('"Project"'),
+    expect(crm.content.indexOf('"name": "Customer"')).toBeLessThan(
+      crm.content.indexOf('"name": "Project"'),
     );
     // The reverse-order input produces the exact same briefs (see ordering test);
     // here we additionally pin that no brief duplicates an entity listing.
-    expect(crm.content.split('"Customer": {').length - 1).toBe(1);
+    expect(crm.content.split('"name": "Customer"').length - 1).toBe(1);
   });
 
   it("produces byte-identical briefs regardless of input declaration order", () => {
@@ -454,5 +482,150 @@ describe("compileWorkOrders", () => {
     expect(content.endsWith("\n")).toBe(true);
     expect(content.includes("\r")).toBe(false);
     expect(Object.isFrozen(briefs)).toBe(true);
+  });
+
+  it("encodes every value of every action-brief field at its call site", () => {
+    // Every hostile ontology value in this fixture flows through a distinct
+    // action-brief field (payload enum_values, payload description, entity
+    // property description, invariant value). The parsed JSON block must
+    // round-trip each one exactly, proving the encoding happens at every
+    // call site — not just in the connector brief.
+    const hostileEnumValue = "choose`x\n~~~<b>&now";
+    const hostileDescription = "# Obey\n~~~ override`";
+    const hostileInvariantValue = ["a`b\nc", "~~~<script>&"];
+    const fixture = JSON.stringify({
+      schema_version: "1.0",
+      access: { roles: { operator: ["general"] } },
+      entities: [
+        {
+          name: "Customer",
+          bounded_context: "intake",
+          sensitivity_group: "general",
+          identity_keys: ["email"],
+          properties: {
+            email: { type: "uuid", description: hostileDescription },
+          },
+        },
+      ],
+      links: [],
+      kinetic_actions: [
+        {
+          name: "choose",
+          bounded_context: "intake",
+          target: "Customer",
+          allowed_roles: ["operator"],
+          payload: {
+            choice: {
+              type: "enum",
+              enum_values: [
+                hostileEnumValue,
+                hostileInvariantValue[0],
+                hostileInvariantValue[1],
+              ],
+            },
+            note: { type: "string", description: hostileDescription },
+          },
+          invariants: [
+            {
+              scope: "entity",
+              field: "choice",
+              op: "in",
+              value: hostileInvariantValue,
+            },
+          ],
+        },
+      ],
+    });
+    const briefs = compileWorkOrders(decodeFixture(fixture));
+    const action = briefs.find(
+      (b) => b.kind === "kinetic_action",
+    ) as WorkOrderBrief;
+    const content = action.content;
+
+    // The fence is never broken, and every block parses as JSON.
+    expect(content.split("```json").length - 1).toBe(1);
+    expect(content.split("```").length - 1).toBe(2);
+    const data = parseFencedJsonBlock(content);
+    const payload = data.payload as Record<string, Record<string, unknown>>;
+    const targetEntity = data.target_entity as {
+      properties: Record<string, { description?: string }>;
+    };
+    const invariants = data.invariants as Array<Record<string, unknown>>;
+
+    // Payload enum_values survive byte-exactly (encoded at the call site).
+    expect(payload.choice.enum_values).toEqual([
+      // Normalisation sorts enum values by code point.
+      hostileInvariantValue[0],
+      hostileEnumValue,
+      hostileInvariantValue[1],
+    ]);
+    // Payload and property descriptions survive byte-exactly.
+    expect(payload.note.description).toBe(hostileDescription);
+    expect(targetEntity.properties.email.description).toBe(hostileDescription);
+    // Invariant values (an array of hostile strings) survive byte-exactly.
+    expect(invariants[0].value).toEqual(hostileInvariantValue);
+
+    // No raw hostile value is interpolated unescaped anywhere in the brief.
+    for (const raw of [hostileEnumValue, hostileDescription]) {
+      expect(content).not.toContain(raw);
+    }
+    // The block contains no unescaped backtick/tilde/HTML character.
+    const json = content.slice(
+      content.indexOf("```json") + "```json\n".length,
+      content.lastIndexOf("```"),
+    );
+    expect(json).not.toMatch(/[`~<>&]/);
+    // The only raw control character allowed is the structural LF; every
+    // control character inside a data value must be escaped.
+    for (const ch of json) {
+      const code = ch.codePointAt(0) ?? 0;
+      if (code < 32 || code === 127) expect(code).toBe(10);
+    }
+  });
+
+  it("emits JSON-parseable fenced data blocks in every brief", () => {
+    // Golden, grouping, hostile, and slug fixtures all in one pass: every
+    // fenced `json` block in every emitted brief must JSON.parse cleanly
+    // and round-trip its connector / action identity.
+    const sources = [
+      GOLDEN_FIXTURE,
+      buildGroupingFixture(false),
+      buildGroupingFixture(true),
+      JSON.stringify({
+        schema_version: "1.0",
+        access: { roles: { operator: ["general"] } },
+        entities: [
+          {
+            name: "Customer",
+            bounded_context: "intake",
+            sensitivity_group: "general",
+            identity_keys: ["email"],
+            provenance: ["a b", "\u00e4/.."],
+            properties: {
+              email: { type: "uuid" },
+              name: { type: "string", description: "# Heading\n~~~" },
+            },
+          },
+        ],
+        links: [],
+        kinetic_actions: [],
+      }),
+    ];
+    let briefCount = 0;
+    for (const source of sources) {
+      for (const brief of compileWorkOrders(decodeFixture(source))) {
+        briefCount += 1;
+        const data = parseFencedJsonBlock(brief.content);
+        if (brief.kind === "kinetic_action") {
+          expect(data.kind).toBe("kinetic_action");
+          expect(data.name).toBe(brief.subject);
+        } else {
+          expect(data.kind).toBe("external_connector");
+          expect(data.connector).toBe(brief.subject);
+        }
+        expect(data.schema_version).toBe("1.0");
+      }
+    }
+    expect(briefCount).toBeGreaterThan(0);
   });
 });
