@@ -30,6 +30,9 @@ import type {
   OntologyDocument,
   OntologyEntity,
   OntologyInvariant,
+  OntologyInvariantOp,
+  OntologyInvariantScope,
+  OntologyJoin,
   OntologyKineticAction,
   OntologyLink,
   OntologyProperty,
@@ -1814,87 +1817,411 @@ export function decodeOntology(
   return ok(markValidated(doc));
 }
 
-// ---------------------------------------------------------------------------
-// Byte-stable normalisation & serialisation
-// ---------------------------------------------------------------------------
+/**
+ * Byte-stable normalisation & serialisation
+ * ---------------------------------------------------------------------------
+ */
+
+/**
+ * Own-key bound note (trust boundary): own-key enumeration on an in-memory
+ * object is O(keys) and cannot be bounded before allocation in pure JS —
+ * counting the own keys of an object requires materializing them
+ * (getOwnPropertyNames) or iterating them (for-in), so any per-object key
+ * bound is necessarily applied at or after that materialization. The bound
+ * for PARSED input is therefore moved to the source boundary:
+ * `decodeOntologySource` refuses source text larger than
+ * MAX_ONTOLOGY_SOURCE_BYTES (256 KiB) BEFORE any parse, so no untrusted
+ * byte ever reaches the object layer uncapped. The post-materialization
+ * per-object count checks below remain as defense in depth.
+ */
+
+/**
+ * Hard cap on ontology SOURCE size, enforced at the text boundary before
+ * parsing (see the own-key bound note above).
+ */
+export const MAX_ONTOLOGY_SOURCE_BYTES = 256 * 1024;
+
+/** UTF-8 byte length of a string, computed without materializing bytes. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      // Surrogate pair (counted as one code point, four UTF-8 bytes).
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3; // Lone high surrogate encodes as replacement char.
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+export interface OntologySourceDecodeOptions extends OntologyDecodeOptions {
+  /** Injected parser (e.g. `JSON.parse`); no parser ships inside the package. */
+  parse: (text: string) => unknown;
+}
+
+/**
+ * Decode UNTRUSTED ontology source text at the trust boundary. The source is
+ * size-checked against MAX_ONTOLOGY_SOURCE_BYTES BEFORE the parser runs, so
+ * an oversized document is refused with BOUNDS_EXCEEDED and the injected
+ * parser is never invoked. The parsed value is then decoded through
+ * `decodeOntology` (which keeps every post-materialization count check).
+ * Never throws; returns a typed Result.
+ */
+export function decodeOntologySource(
+  text: string,
+  options: OntologySourceDecodeOptions,
+): Result<Validated<OntologyDocument>> {
+  if (typeof text !== "string") {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "ontology",
+        `expected ontology source text, got ${typeof text}`,
+      ),
+    );
+  }
+  const bytes = utf8ByteLength(text);
+  if (bytes > MAX_ONTOLOGY_SOURCE_BYTES) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        "ontology",
+        `ontology source is ${bytes} bytes, exceeding MAX_ONTOLOGY_SOURCE_BYTES (${MAX_ONTOLOGY_SOURCE_BYTES})`,
+      ),
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = options.parse(text);
+  } catch (cause) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "ontology",
+        `the injected parser threw: ${safeEcho(cause instanceof Error ? cause.message : cause)}`,
+      ),
+    );
+  }
+  return decodeOntology(parsed, options);
+}
 
 /** Code-point comparison — locale-independent, byte-deterministic. */
 export function compareCodePoint(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function sortedRecord<T>(
-  record: Readonly<Record<string, T>>,
-): Record<string, T> {
-  const out: Record<string, T> = {};
-  for (const key of Object.keys(record).sort(compareCodePoint)) {
-    out[key] = record[key];
+/**
+ * Own-field read through the descriptor (getters are NEVER invoked): a
+ * missing own key or an accessor is refused with HOSTILE_INPUT instead of
+ * being read. Every shaped walk below goes through this — there is no
+ * Object.keys / Object.entries / for-in anywhere on the input.
+ */
+function ownFieldValue(container: object, key: string, path: string): unknown {
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(container, key);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while reading "${safeEcho(key)}" of ${path}`,
+    );
+  }
+  if (!desc) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `${path} is missing the required field "${safeEcho(key)}"`,
+    );
+  }
+  if ("get" in desc || "set" in desc) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `field "${safeEcho(key)}" of ${path} is an accessor (getters are never invoked)`,
+    );
+  }
+  return desc.value;
+}
+
+/** Optional own-field read: `undefined` when the own key is absent. */
+function optionalFieldValue(container: object, key: string, path: string): unknown {
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(container, key);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while reading "${safeEcho(key)}" of ${path}`,
+    );
+  }
+  if (!desc) return undefined;
+  if ("get" in desc || "set" in desc) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `field "${safeEcho(key)}" of ${path} is an accessor (getters are never invoked)`,
+    );
+  }
+  return desc.value;
+}
+
+/**
+ * Sorted own keys of a DATA record (roles / properties / payload — the keys
+ * are domain data, not shape). getOwnPropertyNames is wrapped so a revoked
+ * Proxy or hostile reflection target is refused, and every value is still
+ * read back through ownFieldValue.
+ */
+function dataRecordKeys(container: object, path: string): string[] {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(container);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while enumerating the own keys of ${path}`,
+    );
+  }
+  return keys.sort(compareCodePoint);
+}
+
+/** Copy a leaf array reading every index through its own descriptor. */
+function copyLeafArray(value: unknown, path: string): string[] {
+  if (typeof value !== "object" || value === null || !Array.isArray(value)) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `expected an array at ${path}`,
+    );
+  }
+  const out: string[] = [];
+  const arr = value as unknown[];
+  for (let i = 0; i < arr.length; i++) {
+    out.push(ownFieldValue(value, String(i), `${path}[${i}]`) as string);
   }
   return out;
+}
+
+/** Unwrap the branded wrapper through its descriptor — never `doc.value`. */
+function validatedValue(doc: Validated<OntologyDocument>): OntologyDocument {
+  if (typeof doc !== "object" || doc === null) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      "ontology",
+      "the validated wrapper is not an object",
+    );
+  }
+  return ownFieldValue(doc, "value", "ontology") as OntologyDocument;
+}
+
+function normalizeProperty(
+  prop: object,
+  path: string,
+): OntologyProperty {
+  const out: {
+    type: OntologyPropertyType;
+    enum_values?: readonly string[];
+    description?: string;
+  } = {
+    type: ownFieldValue(prop, "type", path) as OntologyPropertyType,
+  };
+  const enumValues = optionalFieldValue(prop, "enum_values", path);
+  if (enumValues !== undefined) {
+    out.enum_values = copyLeafArray(enumValues, `${path}.enum_values`).sort(
+      compareCodePoint,
+    );
+  }
+  const description = optionalFieldValue(prop, "description", path);
+  if (description !== undefined) {
+    out.description = description as string;
+  }
+  return out;
+}
+
+function normalizeEntity(entity: object, path: string): OntologyEntity {
+  const properties: Record<string, OntologyProperty> = {};
+  const propertiesRaw = ownFieldValue(entity, "properties", `${path}.properties`) as object;
+  for (const key of dataRecordKeys(propertiesRaw, `${path}.properties`)) {
+    properties[key] = normalizeProperty(
+      ownFieldValue(propertiesRaw, key, `${path}.properties.${safeEcho(key)}`) as object,
+      `${path}.properties.${safeEcho(key)}`,
+    );
+  }
+  const out: {
+    name: string;
+    sensitivity_group: string;
+    identity_keys: readonly string[];
+    properties: Record<string, OntologyProperty>;
+    provenance?: readonly string[];
+    bounded_context?: string;
+  } = {
+    name: ownFieldValue(entity, "name", path) as string,
+    sensitivity_group: ownFieldValue(entity, "sensitivity_group", `${path}.sensitivity_group`) as string,
+    identity_keys: copyLeafArray(
+      ownFieldValue(entity, "identity_keys", `${path}.identity_keys`),
+      `${path}.identity_keys`,
+    ).sort(compareCodePoint),
+    properties,
+  };
+  const provenance = optionalFieldValue(entity, "provenance", path);
+  if (provenance !== undefined) {
+    out.provenance = copyLeafArray(provenance, `${path}.provenance`).sort(compareCodePoint);
+  }
+  const boundedContext = optionalFieldValue(entity, "bounded_context", path);
+  if (boundedContext !== undefined) {
+    out.bounded_context = boundedContext as string;
+  }
+  return out;
+}
+
+function normalizeLink(link: object, path: string): OntologyLink {
+  const joinRaw = ownFieldValue(link, "join", `${path}.join`) as object;
+  const join: OntologyJoin = {
+    from_field: ownFieldValue(joinRaw, "from_field", `${path}.join.from_field`) as string,
+    to_field: ownFieldValue(joinRaw, "to_field", `${path}.join.to_field`) as string,
+  };
+  return {
+    name: ownFieldValue(link, "name", path) as string,
+    from: ownFieldValue(link, "from", `${path}.from`) as string,
+    to: ownFieldValue(link, "to", `${path}.to`) as string,
+    cardinality: ownFieldValue(link, "cardinality", `${path}.cardinality`) as OntologyCardinality,
+    join,
+  };
+}
+
+function normalizeInvariant(invariant: object, path: string): OntologyInvariant {
+  return {
+    scope: ownFieldValue(invariant, "scope", path) as OntologyInvariantScope,
+    field: ownFieldValue(invariant, "field", `${path}.field`) as string,
+    op: ownFieldValue(invariant, "op", `${path}.op`) as OntologyInvariantOp,
+    value: ownFieldValue(invariant, "value", `${path}.value`) as OntologyInvariant["value"],
+  };
+}
+
+function invariantSortKey(invariant: OntologyInvariant): string {
+  return `${invariant.scope}\u0000${invariant.field}\u0000${invariant.op}\u0000${JSON.stringify(invariant.value)}`;
+}
+
+function normalizeKineticAction(action: object, path: string): OntologyKineticAction {
+  const payload: Record<string, OntologyProperty> = {};
+  const payloadRaw = ownFieldValue(action, "payload", `${path}.payload`) as object;
+  for (const key of dataRecordKeys(payloadRaw, `${path}.payload`)) {
+    payload[key] = normalizeProperty(
+      ownFieldValue(payloadRaw, key, `${path}.payload.${safeEcho(key)}`) as object,
+      `${path}.payload.${safeEcho(key)}`,
+    );
+  }
+  const invariantsRaw = ownFieldValue(action, "invariants", `${path}.invariants`) as unknown[];
+  const invariants: OntologyInvariant[] = [];
+  for (let i = 0; i < invariantsRaw.length; i++) {
+    invariants.push(
+      normalizeInvariant(
+        ownFieldValue(invariantsRaw, String(i), `${path}.invariants[${i}]`) as object,
+        `${path}.invariants[${i}]`,
+      ),
+    );
+  }
+  return {
+    name: ownFieldValue(action, "name", path) as string,
+    bounded_context: ownFieldValue(action, "bounded_context", `${path}.bounded_context`) as string,
+    target: ownFieldValue(action, "target", `${path}.target`) as string,
+    allowed_roles: copyLeafArray(
+      ownFieldValue(action, "allowed_roles", `${path}.allowed_roles`),
+      `${path}.allowed_roles`,
+    ).sort(compareCodePoint),
+    payload,
+    invariants: invariants.sort((a, b) =>
+      compareCodePoint(invariantSortKey(a), invariantSortKey(b)),
+    ),
+  };
 }
 
 /**
  * Normalise a VALIDATED AST to its canonical, byte-stable form: every list is
  * sorted by code point (entities/links/actions by name, properties/payload by
- * key, roles by key, sensitivity groups / identity keys / enum values /
- * provenance / allowed_roles as sorted lists, invariants by a deterministic
- * composite key). Pure — the input is never mutated.
+ * key, roles by key, identity keys / enum values / provenance / allowed_roles
+ * as sorted lists, invariants by a deterministic composite key). Pure — the
+ * input is never mutated.
  *
- * GUARD (break-and-restore target): the property-key sort below. The input is
- * the decoder's `Validated<OntologyDocument>` brand at the type level — a raw
+ * GUARD (break-and-restore target): the shaped walk below. The walker knows
+ * ONLY the explicit field list of each node type (document, access, entity,
+ * property, link, join, action, invariant, provenance) and never enumerates
+ * the shape of its input — no Object.keys / Object.entries / for-in on the
+ * input; data records (roles, properties, payload) enumerate their DATA keys
+ * via getOwnPropertyNames with every value read through ownFieldValue. The
+ * branded wrapper's `value` is read through Object.getOwnPropertyDescriptor
+ * and an accessor is refused, so a getter is never invoked. An extra unknown
+ * key in any node is dropped, never normalised. The input is the decoder's
+ * `Validated<OntologyDocument>` brand at the type level — a raw
  * `OntologyDocument` is a compile error, so unvalidated input cannot be
  * smuggled in without a cast.
  */
 export function normalizeOntologyAst(
   doc: Validated<OntologyDocument>,
 ): Validated<OntologyDocument> {
-  const ast = doc.value;
+  const ast = validatedValue(doc);
+  const rolesRaw = ownFieldValue(ast.access, "roles", "ontology.access.roles") as object;
   const roles: Record<string, readonly string[]> = {};
-  for (const [role, groups] of Object.entries(ast.access.roles)) {
-    roles[role] = [...groups].sort(compareCodePoint);
+  for (const role of dataRecordKeys(rolesRaw, "ontology.access.roles")) {
+    roles[role] = copyLeafArray(
+      ownFieldValue(rolesRaw, role, `ontology.access.roles.${safeEcho(role)}`),
+      `ontology.access.roles.${safeEcho(role)}`,
+    ).sort(compareCodePoint);
   }
-  const entities = [...ast.entities]
-    .sort((a, b) => compareCodePoint(a.name, b.name))
-    .map((entity) => {
-      const properties: Record<string, OntologyProperty> = {};
-      for (const key of Object.keys(entity.properties).sort(compareCodePoint)) {
-        const prop = entity.properties[key];
-        properties[key] =
-          prop.enum_values !== undefined
-            ? { ...prop, enum_values: [...prop.enum_values].sort(compareCodePoint) }
-            : prop;
-      }
-      return {
-        ...entity,
-        identity_keys: [...entity.identity_keys].sort(compareCodePoint),
-        properties,
-        ...(entity.provenance !== undefined
-          ? { provenance: [...entity.provenance].sort(compareCodePoint) }
-          : {}),
-      };
-    });
-  const links = [...ast.links].sort((a, b) => compareCodePoint(a.name, b.name));
-  const kineticActions = [...ast.kinetic_actions]
-    .sort((a, b) => compareCodePoint(a.name, b.name))
-    .map((action) => ({
-      ...action,
-      allowed_roles: [...action.allowed_roles].sort(compareCodePoint),
-      payload: sortedRecord(action.payload),
-      invariants: [...action.invariants].sort((a, b) =>
-        compareCodePoint(invariantSortKey(a), invariantSortKey(b)),
+  const entitiesRaw = ownFieldValue(ast, "entities", "ontology.entities") as unknown[];
+  const entities: OntologyEntity[] = [];
+  for (let i = 0; i < entitiesRaw.length; i++) {
+    entities.push(
+      normalizeEntity(
+        ownFieldValue(entitiesRaw, String(i), `ontology.entities[${i}]`) as object,
+        `ontology.entities[${i}]`,
       ),
-    }));
+    );
+  }
+  entities.sort((a, b) => compareCodePoint(a.name, b.name));
+  const linksRaw = ownFieldValue(ast, "links", "ontology.links") as unknown[];
+  const links: OntologyLink[] = [];
+  for (let i = 0; i < linksRaw.length; i++) {
+    links.push(
+      normalizeLink(
+        ownFieldValue(linksRaw, String(i), `ontology.links[${i}]`) as object,
+        `ontology.links[${i}]`,
+      ),
+    );
+  }
+  links.sort((a, b) => compareCodePoint(a.name, b.name));
+  const actionsRaw = ownFieldValue(ast, "kinetic_actions", "ontology.kinetic_actions") as unknown[];
+  const kineticActions: OntologyKineticAction[] = [];
+  for (let i = 0; i < actionsRaw.length; i++) {
+    kineticActions.push(
+      normalizeKineticAction(
+        ownFieldValue(actionsRaw, String(i), `ontology.kinetic_actions[${i}]`) as object,
+        `ontology.kinetic_actions[${i}]`,
+      ),
+    );
+  }
+  kineticActions.sort((a, b) => compareCodePoint(a.name, b.name));
   return markValidated({
-    schema_version: ast.schema_version,
-    access: { roles: sortedRecord(roles) },
+    schema_version: ownFieldValue(ast, "schema_version", "ontology.schema_version") as "1.0",
+    access: { roles },
     entities,
     links,
     kinetic_actions: kineticActions,
   });
-}
-
-function invariantSortKey(invariant: OntologyInvariant): string {
-  return `${invariant.scope}\u0000${invariant.field}\u0000${invariant.op}\u0000${JSON.stringify(invariant.value)}`;
 }
 
 /**
@@ -1911,117 +2238,386 @@ interface SerializeBudget {
 }
 
 /**
- * Stable JSON stringify: object keys are emitted in code-point order. The
- * walk is BOUNDED (depth + node budget) and NEVER invokes getters: every
- * property value is read through its own data descriptor, and an accessor or
- * absent own key is refused instead of read.
+ * Stable JSON stringify — shape-aware. The walk knows ONLY the explicit
+ * field list of each node type (document, access, entity, property, link,
+ * join, action, invariant, provenance); an extra unknown key in a node is
+ * never serialized. The walk is BOUNDED (depth + node budget) and NEVER
+ * invokes getters: every field and array index is read through its own data
+ * descriptor, and an accessor or absent own key is refused instead of read.
+ * Data records (roles, properties, payload) enumerate their DATA keys via
+ * getOwnPropertyNames (never Object.keys / entries / for-in on the input).
  */
-function stableStringify(
-  value: unknown,
-  indent: string,
-  depth: number,
-  budget: SerializeBudget,
-): string {
+function checkDepth(depth: number, path: string): void {
   if (depth > MAX_SERIALIZE_DEPTH) {
     throw new OntologyCodecError(
       "BOUNDS_EXCEEDED",
-      "",
+      path,
       `serialization depth exceeds MAX_SERIALIZE_DEPTH (${MAX_SERIALIZE_DEPTH})`,
     );
   }
+}
+
+function bumpBudget(budget: SerializeBudget, path: string): void {
   budget.nodes += 1;
   if (budget.nodes > MAX_SERIALIZE_NODES) {
     throw new OntologyCodecError(
       "BOUNDS_EXCEEDED",
-      "",
+      path,
       `serialization exceeds MAX_SERIALIZE_NODES (${MAX_SERIALIZE_NODES})`,
     );
   }
-  const inner = `${indent}  `;
-  if (typeof value === "object" && value !== null) {
-    let isArray: boolean;
-    try {
-      isArray = Array.isArray(value);
-    } catch {
+}
+
+function wrapObject(entries: string[], indent: string): string {
+  if (entries.length === 0) return "{}";
+  return `{\n${entries.join(",\n")}\n${indent}}`;
+}
+
+function writeLeaf(value: unknown, path: string): string {
+  const t = typeof value;
+  if (t === "string" || t === "boolean") return JSON.stringify(value);
+  if (t === "number") {
+    if (!Number.isFinite(value as number)) {
       throw new OntologyCodecError(
         "HOSTILE_INPUT",
-        "",
-        "reflection threw while inspecting a serialized value (revoked Proxy)",
+        path,
+        `non-finite number at ${path}`,
       );
     }
-    if (isArray) {
-      const arr = value as unknown[];
-      if (arr.length === 0) return "[]";
-      const items: string[] = [];
-      for (let i = 0; i < arr.length; i++) {
-        let desc: PropertyDescriptor | undefined;
-        try {
-          desc = Object.getOwnPropertyDescriptor(arr, String(i));
-        } catch {
-          throw new OntologyCodecError(
-            "HOSTILE_INPUT",
-            "",
-            `reflection threw while reading index ${i} of a serialized array`,
-          );
-        }
-        if (!desc || "get" in desc || "set" in desc) {
-          throw new OntologyCodecError(
-            "HOSTILE_INPUT",
-            "",
-            `serialized array index ${i} is missing or an accessor (getters are never invoked)`,
-          );
-        }
-        items.push(`${inner}${stableStringify(desc.value, inner, depth + 1, budget)}`);
-      }
-      return `[\n${items.join(",\n")}\n${indent}]`;
-    }
-    let keys: string[];
-    try {
-      keys = Object.keys(value as Record<string, unknown>).sort(compareCodePoint);
-    } catch {
-      throw new OntologyCodecError(
-        "HOSTILE_INPUT",
-        "",
-        "reflection threw while enumerating a serialized object",
-      );
-    }
-    if (keys.length === 0) return "{}";
-    const entries: string[] = [];
-    for (const key of keys) {
-      let desc: PropertyDescriptor | undefined;
-      try {
-        desc = Object.getOwnPropertyDescriptor(value, key);
-      } catch {
-        throw new OntologyCodecError(
-          "HOSTILE_INPUT",
-          "",
-          `reflection threw while reading "${safeEcho(key)}" of a serialized object`,
-        );
-      }
-      if (!desc || "get" in desc || "set" in desc) {
-        throw new OntologyCodecError(
-          "HOSTILE_INPUT",
-          "",
-          `serialized key "${safeEcho(key)}" is missing or an accessor (getters are never invoked)`,
-        );
-      }
-      entries.push(
-        `${inner}${JSON.stringify(key)}: ${stableStringify(desc.value, inner, depth + 1, budget)}`,
-      );
-    }
-    return `{\n${entries.join(",\n")}\n${indent}}`;
+    return JSON.stringify(value);
   }
-  return JSON.stringify(value);
+  throw new OntologyCodecError(
+    "HOSTILE_INPUT",
+    path,
+    `unexpected ${t} leaf at ${path} (the shaped walk only emits string/number/boolean leaves)`,
+  );
+}
+
+function writeLeafArray(
+  value: unknown,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  if (typeof value !== "object" || value === null || !Array.isArray(value)) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `expected an array at ${path}`,
+    );
+  }
+  const inner = `${indent}  `;
+  const arr = value as unknown[];
+  if (arr.length === 0) return "[]";
+  const items: string[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    items.push(
+      writeLeaf(ownFieldValue(value, String(i), `${path}[${i}]`), `${path}[${i}]`),
+    );
+  }
+  return `[\n${items.map((item) => `${inner}${item}`).join(",\n")}\n${indent}]`;
+}
+
+function writeList(
+  value: unknown,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+  writeItem: (item: object, inner: string, childDepth: number, itemBudget: SerializeBudget, itemPath: string) => string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  if (typeof value !== "object" || value === null || !Array.isArray(value)) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `expected an array at ${path}`,
+    );
+  }
+  const inner = `${indent}  `;
+  const arr = value as unknown[];
+  if (arr.length === 0) return "[]";
+  const items: string[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    items.push(
+      `${inner}${writeItem(
+        ownFieldValue(value, String(i), `${path}[${i}]`) as object,
+        inner,
+        depth + 1,
+        budget,
+        `${path}[${i}]`,
+      )}`,
+    );
+  }
+  return `[\n${items.join(",\n")}\n${indent}]`;
+}
+
+function writeProperty(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  const entries: string[] = [];
+  // Sorted field order: description, enum_values, type.
+  const description = optionalFieldValue(value, "description", path);
+  if (description !== undefined) {
+    entries.push(`${inner}"description": ${writeLeaf(description, `${path}.description`)}`);
+  }
+  const enumValues = optionalFieldValue(value, "enum_values", path);
+  if (enumValues !== undefined) {
+    entries.push(
+      `${inner}"enum_values": ${writeLeafArray(enumValues, inner, depth + 1, budget, `${path}.enum_values`)}`,
+    );
+  }
+  entries.push(`${inner}"type": ${writeLeaf(ownFieldValue(value, "type", path), path)}`);
+  return wrapObject(entries, indent);
+}
+
+function writePropertyRecord(
+  value: unknown,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  if (typeof value !== "object" || value === null) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `expected a record at ${path}`,
+    );
+  }
+  const inner = `${indent}  `;
+  const entries: string[] = [];
+  for (const key of dataRecordKeys(value, path)) {
+    entries.push(
+      `${inner}${JSON.stringify(key)}: ${writeProperty(
+        ownFieldValue(value, key, `${path}.${safeEcho(key)}`) as object,
+        inner,
+        depth + 1,
+        budget,
+        `${path}.${safeEcho(key)}`,
+      )}`,
+    );
+  }
+  return wrapObject(entries, indent);
+}
+
+function writeInvariant(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  // Sorted field order: field, op, scope, value.
+  const entries = [
+    `${inner}"field": ${writeLeaf(ownFieldValue(value, "field", path), `${path}.field`)}`,
+    `${inner}"op": ${writeLeaf(ownFieldValue(value, "op", `${path}.op`), `${path}.op`)}`,
+    `${inner}"scope": ${writeLeaf(ownFieldValue(value, "scope", `${path}.scope`), `${path}.scope`)}`,
+  ];
+  const invValue = ownFieldValue(value, "value", `${path}.value`);
+  entries.push(
+    typeof invValue === "object" && invValue !== null
+      ? `${inner}"value": ${writeLeafArray(invValue, inner, depth + 1, budget, `${path}.value`)}`
+      : `${inner}"value": ${writeLeaf(invValue, `${path}.value`)}`,
+  );
+  return wrapObject(entries, indent);
+}
+
+function writeJoin(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  return wrapObject(
+    [
+      `${inner}"from_field": ${writeLeaf(ownFieldValue(value, "from_field", path), `${path}.from_field`)}`,
+      `${inner}"to_field": ${writeLeaf(ownFieldValue(value, "to_field", `${path}.to_field`), `${path}.to_field`)}`,
+    ],
+    indent,
+  );
+}
+
+function writeLink(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  // Sorted field order: cardinality, from, join, name, to.
+  return wrapObject(
+    [
+      `${inner}"cardinality": ${writeLeaf(ownFieldValue(value, "cardinality", path), `${path}.cardinality`)}`,
+      `${inner}"from": ${writeLeaf(ownFieldValue(value, "from", `${path}.from`), `${path}.from`)}`,
+      `${inner}"join": ${writeJoin(ownFieldValue(value, "join", `${path}.join`) as object, inner, depth + 1, budget, `${path}.join`)}`,
+      `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
+      `${inner}"to": ${writeLeaf(ownFieldValue(value, "to", `${path}.to`), `${path}.to`)}`,
+    ],
+    indent,
+  );
+}
+
+function writeEntity(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  const entries: string[] = [];
+  // Sorted field order: bounded_context, identity_keys, name, properties,
+  // provenance, sensitivity_group.
+  const boundedContext = optionalFieldValue(value, "bounded_context", path);
+  if (boundedContext !== undefined) {
+    entries.push(
+      `${inner}"bounded_context": ${writeLeaf(boundedContext, `${path}.bounded_context`)}`,
+    );
+  }
+  entries.push(
+    `${inner}"identity_keys": ${writeLeafArray(ownFieldValue(value, "identity_keys", `${path}.identity_keys`), inner, depth + 1, budget, `${path}.identity_keys`)}`,
+  );
+  entries.push(`${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`);
+  entries.push(
+    `${inner}"properties": ${writePropertyRecord(ownFieldValue(value, "properties", `${path}.properties`), inner, depth + 1, budget, `${path}.properties`)}`,
+  );
+  const provenance = optionalFieldValue(value, "provenance", path);
+  if (provenance !== undefined) {
+    entries.push(
+      `${inner}"provenance": ${writeLeafArray(provenance, inner, depth + 1, budget, `${path}.provenance`)}`,
+    );
+  }
+  entries.push(
+    `${inner}"sensitivity_group": ${writeLeaf(ownFieldValue(value, "sensitivity_group", `${path}.sensitivity_group`), `${path}.sensitivity_group`)}`,
+  );
+  return wrapObject(entries, indent);
+}
+
+function writeAction(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  // Sorted field order: allowed_roles, bounded_context, invariants, name,
+  // payload, target.
+  return wrapObject(
+    [
+      `${inner}"allowed_roles": ${writeLeafArray(ownFieldValue(value, "allowed_roles", `${path}.allowed_roles`), inner, depth + 1, budget, `${path}.allowed_roles`)}`,
+      `${inner}"bounded_context": ${writeLeaf(ownFieldValue(value, "bounded_context", `${path}.bounded_context`), `${path}.bounded_context`)}`,
+      `${inner}"invariants": ${writeList(ownFieldValue(value, "invariants", `${path}.invariants`), inner, depth + 1, budget, `${path}.invariants`, writeInvariant)}`,
+      `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
+      `${inner}"payload": ${writePropertyRecord(ownFieldValue(value, "payload", `${path}.payload`), inner, depth + 1, budget, `${path}.payload`)}`,
+      `${inner}"target": ${writeLeaf(ownFieldValue(value, "target", `${path}.target`), `${path}.target`)}`,
+    ],
+    indent,
+  );
+}
+
+function writeAccess(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  const roles = ownFieldValue(value, "roles", `${path}.roles`);
+  if (typeof roles !== "object" || roles === null) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      `${path}.roles`,
+      `expected a record at ${path}.roles`,
+    );
+  }
+  const roleEntries: string[] = [];
+  const roleInner = `${inner}  `;
+  for (const role of dataRecordKeys(roles, `${path}.roles`)) {
+    roleEntries.push(
+      `${roleInner}${JSON.stringify(role)}: ${writeLeafArray(
+        ownFieldValue(roles, role, `${path}.roles.${safeEcho(role)}`),
+        roleInner,
+        depth + 1,
+        budget,
+        `${path}.roles.${safeEcho(role)}`,
+      )}`,
+    );
+  }
+  return wrapObject(
+    [`${inner}"roles": ${wrapObject(roleEntries, inner)}`],
+    indent,
+  );
+}
+
+function writeDocument(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  // Sorted field order: access, entities, kinetic_actions, links,
+  // schema_version.
+  return wrapObject(
+    [
+      `${inner}"access": ${writeAccess(ownFieldValue(value, "access", `${path}.access`) as object, inner, depth + 1, budget, `${path}.access`)}`,
+      `${inner}"entities": ${writeList(ownFieldValue(value, "entities", `${path}.entities`), inner, depth + 1, budget, `${path}.entities`, writeEntity)}`,
+      `${inner}"kinetic_actions": ${writeList(ownFieldValue(value, "kinetic_actions", `${path}.kinetic_actions`), inner, depth + 1, budget, `${path}.kinetic_actions`, writeAction)}`,
+      `${inner}"links": ${writeList(ownFieldValue(value, "links", `${path}.links`), inner, depth + 1, budget, `${path}.links`, writeLink)}`,
+      `${inner}"schema_version": ${writeLeaf(ownFieldValue(value, "schema_version", `${path}.schema_version`), `${path}.schema_version`)}`,
+    ],
+    indent,
+  );
 }
 
 /**
  * Serialise a VALIDATED AST deterministically: sorted keys at every level,
  * sorted lists — equal ASTs yield byte-identical output. The input must be
- * the decoder's `Validated<OntologyDocument>` brand at the type level; at
- * runtime the walk is bounded against cyclic / oversized / accessor-carrying
- * casts and throws an `OntologyCodecError` (BOUNDS_EXCEEDED or HOSTILE_INPUT)
- * if such a cast is handed in.
+ * the decoder's `Validated<OntologyDocument>` brand at the type level; the
+ * branded wrapper's `value` is read through Object.getOwnPropertyDescriptor
+ * and an accessor is refused, so a getter is never invoked. At runtime the
+ * walk visits ONLY the explicit field list of each node type — an extra
+ * unknown key in any node is never serialized — and is bounded against
+ * cyclic / oversized / accessor-carrying casts, throwing an
+ * `OntologyCodecError` (BOUNDS_EXCEEDED or HOSTILE_INPUT) if such a cast is
+ * handed in.
  */
 export function serializeOntologyAst(doc: Validated<OntologyDocument>): string {
-  return stableStringify(doc.value, "", 0, { nodes: 0 });
+  const ast = validatedValue(doc);
+  return writeDocument(ast, "", 0, { nodes: 0 }, "ontology");
 }

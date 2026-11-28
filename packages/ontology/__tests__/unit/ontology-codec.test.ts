@@ -7,17 +7,20 @@
 // error code of its hostile path and the golden tests pin positive decode
 // behaviour).
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { types } from "node:util";
 import {
   MAX_OBJECT_FIELDS,
+  MAX_ONTOLOGY_SOURCE_BYTES,
   OntologyCodecError,
   decodeOntology,
   decodeOntologyFromNode,
+  decodeOntologySource,
   normalizeOntologyAst,
   markValidated,
   safeEcho,
   serializeOntologyAst,
+  validatedBrand,
   type OntologyDecodeOptions,
   type OntologyDocument,
   type Validated,
@@ -1034,5 +1037,63 @@ describe("decodeOntology — typed result & named errors", () => {
       ),
     ).toThrow(OntologyCodecError);
     expect(invoked).toBe(false);
+  });
+});
+
+describe("serializeOntologyAst / normalizeOntologyAst — forged wrappers & unknown keys (HXO1 round 2)", () => {
+  it("refuses a forged wrapper whose value is a getter without invoking the getter", () => {
+    let spyCalls = 0;
+    const forged = {
+      [validatedBrand]: "OntologyAst",
+      get value() {
+        spyCalls += 1;
+        return decodeFixture();
+      },
+    } as unknown as Validated<OntologyDocument>;
+    expect(() => serializeOntologyAst(forged)).toThrow(OntologyCodecError);
+    expect(() => normalizeOntologyAst(forged)).toThrow(OntologyCodecError);
+    expect(spyCalls).toBe(0);
+  });
+
+  it("does not serialize an extra unknown key in a node", () => {
+    const doc = decodeFixture();
+    const mutated = JSON.parse(JSON.stringify(doc.value)) as {
+      entities: Record<string, unknown>[];
+    };
+    mutated.entities[0]["__hostile_extra__"] = "boom";
+    const out = serializeOntologyAst(markValidated(mutated as never));
+    expect(out).not.toContain("__hostile_extra__");
+    // The forged document serializes byte-identically to the clean one.
+    expect(out).toBe(serializeOntologyAst(doc));
+  });
+});
+
+describe("decodeOntologySource — source-byte cap (HXO1 round 2)", () => {
+  const SOURCE_OPTIONS = { ...BOUND_OPTIONS, parse: (t: string) => JSON.parse(t) };
+
+  it("refuses source text over MAX_ONTOLOGY_SOURCE_BYTES with BOUNDS_EXCEEDED before calling parse", () => {
+    const parse = vi.fn(() => {
+      throw new Error("parser must never run on oversized source");
+    });
+    const oversized = "x".repeat(MAX_ONTOLOGY_SOURCE_BYTES + 1);
+    const result = decodeOntologySource(oversized, {
+      ...BOUND_OPTIONS,
+      parse: parse as (t: string) => unknown,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.code).toBe("BOUNDS_EXCEEDED");
+    }
+    expect(parse).not.toHaveBeenCalled();
+  });
+
+  it("decodes source text under the cap through the injected parser", () => {
+    const text = JSON.stringify(buildFixture());
+    expect(text.length).toBeLessThanOrEqual(MAX_ONTOLOGY_SOURCE_BYTES);
+    const result = decodeOntologySource(text, SOURCE_OPTIONS);
+    if (!result.success) {
+      throw new Error(`fixture refused: ${String(result.error)}`);
+    }
+    expect(result.value.value.entities.length).toBe(2);
   });
 });

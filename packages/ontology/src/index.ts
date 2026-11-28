@@ -20,11 +20,13 @@ export {
   markValidated,
   ok,
   OntologyCodecError,
+  validatedBrand,
 } from "./core/OntologyAst.js";
 export type { OntologyCodecErrorCode } from "./core/OntologyAst.js";
 export {
   compareCodePoint,
   decodeOntology,
+  decodeOntologySource,
   hasOwnDataProperty,
   isCardinalityConsistent,
   isOperatorCompatible,
@@ -39,6 +41,7 @@ export {
   MAX_INVARIANTS,
   MAX_LINKS,
   MAX_OBJECT_FIELDS,
+  MAX_ONTOLOGY_SOURCE_BYTES,
   MAX_PROVENANCE,
   MAX_ROLES,
   MAX_SERIALIZE_DEPTH,
@@ -55,6 +58,7 @@ export {
   safeEcho,
   serializeOntologyAst,
   type OntologyDecodeOptions,
+  type OntologySourceDecodeOptions,
   type PlainObjectRead,
 } from "./core/OntologyCodec.js";
 export { decodeOntologyFromNode } from "./adapters/node/index.js";
