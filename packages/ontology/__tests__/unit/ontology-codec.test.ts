@@ -12,6 +12,7 @@ import { types } from "node:util";
 import {
   MAX_OBJECT_FIELDS,
   MAX_ONTOLOGY_SOURCE_BYTES,
+  MAX_PROVENANCE,
   OntologyCodecError,
   decodeOntology,
   decodeOntologyFromNode,
@@ -1095,5 +1096,57 @@ describe("decodeOntologySource — source-byte cap (HXO1 round 2)", () => {
       throw new Error(`fixture refused: ${String(result.error)}`);
     }
     expect(result.value.value.entities.length).toBe(2);
+  });
+});
+
+describe("normalizeOntologyAst / serializeOntologyAst — bounded leaf arrays (HXO1 round 3)", () => {
+  /** A cast-branded document whose single entity carries a provenance leaf
+   * array exactly ONE item over the per-array item bound. Provenance is the
+   * tightest bound (MAX_PROVENANCE = 16) among the leaf arrays both walkers
+   * visit, so 17 items is far below the node budgets — without the bound
+   * check both walkers would happily process it and this test fails. */
+  function oversizeProvenanceDoc(): Validated<OntologyDocument> {
+    // Array-like length check: the oversized array is refused via `.length`
+    // BEFORE either walker iterates it through per-element descriptors.
+    const oversized = new Array(MAX_PROVENANCE + 1).fill("x");
+    expect(oversized.length).toBe(MAX_PROVENANCE + 1);
+    const doc = {
+      schema_version: "1.0",
+      access: { roles: {} },
+      entities: [
+        {
+          name: "Customer",
+          sensitivity_group: "public",
+          identity_keys: ["id"],
+          properties: {},
+          provenance: oversized,
+        },
+      ],
+      links: [],
+      kinetic_actions: [],
+    } as unknown as OntologyDocument;
+    return markValidated(doc);
+  }
+
+  function refusedBoundsExceeded(fn: () => unknown): OntologyCodecError {
+    try {
+      fn();
+      throw new Error("expected the walker to refuse the oversized leaf array");
+    } catch (error) {
+      expect(error).toBeInstanceOf(OntologyCodecError);
+      const codecError = error as OntologyCodecError;
+      expect(codecError.code).toBe("BOUNDS_EXCEEDED");
+      return codecError;
+    }
+  }
+
+  it("refuses a leaf array longer than MAX_PROVENANCE with BOUNDS_EXCEEDED before iterating (normalizer)", () => {
+    const error = refusedBoundsExceeded(() => normalizeOntologyAst(oversizeProvenanceDoc()));
+    expect(error.path).toBe("ontology.entities[0].provenance");
+  });
+
+  it("refuses a leaf array longer than MAX_PROVENANCE with BOUNDS_EXCEEDED before iterating (serializer)", () => {
+    const error = refusedBoundsExceeded(() => serializeOntologyAst(oversizeProvenanceDoc()));
+    expect(error.path).toBe("ontology.entities[0].provenance");
   });
 });

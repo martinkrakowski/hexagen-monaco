@@ -2000,7 +2000,7 @@ function dataRecordKeys(container: object, path: string): string[] {
 }
 
 /** Copy a leaf array reading every index through its own descriptor. */
-function copyLeafArray(value: unknown, path: string): string[] {
+function copyLeafArray(value: unknown, path: string, bound: number): string[] {
   if (typeof value !== "object" || value === null || !Array.isArray(value)) {
     throw new OntologyCodecError(
       "HOSTILE_INPUT",
@@ -2008,8 +2008,16 @@ function copyLeafArray(value: unknown, path: string): string[] {
       `expected an array at ${path}`,
     );
   }
-  const out: string[] = [];
   const arr = value as unknown[];
+  // Refuse an oversized array via its length BEFORE any per-element work.
+  if (arr.length > bound) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `array at ${path} has ${arr.length} items, exceeding the per-array item bound (${bound})`,
+    );
+  }
+  const out: string[] = [];
   for (let i = 0; i < arr.length; i++) {
     out.push(ownFieldValue(value, String(i), `${path}[${i}]`) as string);
   }
@@ -2041,7 +2049,11 @@ function normalizeProperty(
   };
   const enumValues = optionalFieldValue(prop, "enum_values", path);
   if (enumValues !== undefined) {
-    out.enum_values = copyLeafArray(enumValues, `${path}.enum_values`).sort(
+    out.enum_values = copyLeafArray(
+      enumValues,
+      `${path}.enum_values`,
+      MAX_ENUM_VALUES,
+    ).sort(
       compareCodePoint,
     );
   }
@@ -2074,12 +2086,17 @@ function normalizeEntity(entity: object, path: string): OntologyEntity {
     identity_keys: copyLeafArray(
       ownFieldValue(entity, "identity_keys", `${path}.identity_keys`),
       `${path}.identity_keys`,
+      MAX_IDENTITY_KEYS,
     ).sort(compareCodePoint),
     properties,
   };
   const provenance = optionalFieldValue(entity, "provenance", path);
   if (provenance !== undefined) {
-    out.provenance = copyLeafArray(provenance, `${path}.provenance`).sort(compareCodePoint);
+    out.provenance = copyLeafArray(
+      provenance,
+      `${path}.provenance`,
+      MAX_PROVENANCE,
+    ).sort(compareCodePoint);
   }
   const boundedContext = optionalFieldValue(entity, "bounded_context", path);
   if (boundedContext !== undefined) {
@@ -2142,6 +2159,7 @@ function normalizeKineticAction(action: object, path: string): OntologyKineticAc
     allowed_roles: copyLeafArray(
       ownFieldValue(action, "allowed_roles", `${path}.allowed_roles`),
       `${path}.allowed_roles`,
+      MAX_ALLOWED_ROLES,
     ).sort(compareCodePoint),
     payload,
     invariants: invariants.sort((a, b) =>
@@ -2180,6 +2198,7 @@ export function normalizeOntologyAst(
     roles[role] = copyLeafArray(
       ownFieldValue(rolesRaw, role, `ontology.access.roles.${safeEcho(role)}`),
       `ontology.access.roles.${safeEcho(role)}`,
+      MAX_GROUPS_PER_ROLE,
     ).sort(compareCodePoint);
   }
   const entitiesRaw = ownFieldValue(ast, "entities", "ontology.entities") as unknown[];
@@ -2299,6 +2318,7 @@ function writeLeafArray(
   depth: number,
   budget: SerializeBudget,
   path: string,
+  bound: number,
 ): string {
   checkDepth(depth, path);
   bumpBudget(budget, path);
@@ -2311,9 +2331,19 @@ function writeLeafArray(
   }
   const inner = `${indent}  `;
   const arr = value as unknown[];
+  // Refuse an oversized array via its length BEFORE any per-element work.
+  if (arr.length > bound) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `array at ${path} has ${arr.length} items, exceeding the per-array item bound (${bound})`,
+    );
+  }
   if (arr.length === 0) return "[]";
   const items: string[] = [];
   for (let i = 0; i < arr.length; i++) {
+    // Every element is a node: charge the budget per element, not per array.
+    bumpBudget(budget, `${path}[${i}]`);
     items.push(
       writeLeaf(ownFieldValue(value, String(i), `${path}[${i}]`), `${path}[${i}]`),
     );
@@ -2375,7 +2405,7 @@ function writeProperty(
   const enumValues = optionalFieldValue(value, "enum_values", path);
   if (enumValues !== undefined) {
     entries.push(
-      `${inner}"enum_values": ${writeLeafArray(enumValues, inner, depth + 1, budget, `${path}.enum_values`)}`,
+      `${inner}"enum_values": ${writeLeafArray(enumValues, inner, depth + 1, budget, `${path}.enum_values`, MAX_ENUM_VALUES)}`,
     );
   }
   entries.push(`${inner}"type": ${writeLeaf(ownFieldValue(value, "type", path), path)}`);
@@ -2433,7 +2463,7 @@ function writeInvariant(
   const invValue = ownFieldValue(value, "value", `${path}.value`);
   entries.push(
     typeof invValue === "object" && invValue !== null
-      ? `${inner}"value": ${writeLeafArray(invValue, inner, depth + 1, budget, `${path}.value`)}`
+      ? `${inner}"value": ${writeLeafArray(invValue, inner, depth + 1, budget, `${path}.value`, MAX_ENUM_VALUES)}`
       : `${inner}"value": ${writeLeaf(invValue, `${path}.value`)}`,
   );
   return wrapObject(entries, indent);
@@ -2501,7 +2531,7 @@ function writeEntity(
     );
   }
   entries.push(
-    `${inner}"identity_keys": ${writeLeafArray(ownFieldValue(value, "identity_keys", `${path}.identity_keys`), inner, depth + 1, budget, `${path}.identity_keys`)}`,
+    `${inner}"identity_keys": ${writeLeafArray(ownFieldValue(value, "identity_keys", `${path}.identity_keys`), inner, depth + 1, budget, `${path}.identity_keys`, MAX_IDENTITY_KEYS)}`,
   );
   entries.push(`${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`);
   entries.push(
@@ -2510,7 +2540,7 @@ function writeEntity(
   const provenance = optionalFieldValue(value, "provenance", path);
   if (provenance !== undefined) {
     entries.push(
-      `${inner}"provenance": ${writeLeafArray(provenance, inner, depth + 1, budget, `${path}.provenance`)}`,
+      `${inner}"provenance": ${writeLeafArray(provenance, inner, depth + 1, budget, `${path}.provenance`, MAX_PROVENANCE)}`,
     );
   }
   entries.push(
@@ -2533,7 +2563,7 @@ function writeAction(
   // payload, target.
   return wrapObject(
     [
-      `${inner}"allowed_roles": ${writeLeafArray(ownFieldValue(value, "allowed_roles", `${path}.allowed_roles`), inner, depth + 1, budget, `${path}.allowed_roles`)}`,
+      `${inner}"allowed_roles": ${writeLeafArray(ownFieldValue(value, "allowed_roles", `${path}.allowed_roles`), inner, depth + 1, budget, `${path}.allowed_roles`, MAX_ALLOWED_ROLES)}`,
       `${inner}"bounded_context": ${writeLeaf(ownFieldValue(value, "bounded_context", `${path}.bounded_context`), `${path}.bounded_context`)}`,
       `${inner}"invariants": ${writeList(ownFieldValue(value, "invariants", `${path}.invariants`), inner, depth + 1, budget, `${path}.invariants`, writeInvariant)}`,
       `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
@@ -2572,6 +2602,7 @@ function writeAccess(
         depth + 1,
         budget,
         `${path}.roles.${safeEcho(role)}`,
+        MAX_GROUPS_PER_ROLE,
       )}`,
     );
   }
