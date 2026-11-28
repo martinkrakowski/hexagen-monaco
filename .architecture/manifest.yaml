@@ -6,7 +6,7 @@
 # referenced by your current task.
 # ─────────────────────────────────────────────────────────────────
 schemaVersion: 1
-version: '2.0'
+version: "2.0"
 description: "HexaGen Monorepo Manifest"
 system: hexagen-monaco
 scope: hexagen
@@ -148,7 +148,7 @@ bounded_contexts:
     type: core
     plane: core
     status: frozen
-    frozen_since: '2026-05-12'
+    frozen_since: "2026-05-12"
     file: contexts/core/transaction-system/context.yaml
   - name: prompt-compiler
     type: core

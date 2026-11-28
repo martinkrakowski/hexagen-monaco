@@ -54,9 +54,7 @@ function expectErr(
 function buildFixture(reverse = false): unknown {
   const list = <T>(items: T[]): T[] => (reverse ? [...items].reverse() : items);
   const rec = <T extends Record<string, unknown>>(obj: T): T =>
-    reverse
-      ? (Object.fromEntries(Object.entries(obj).reverse()) as T)
-      : obj;
+    reverse ? (Object.fromEntries(Object.entries(obj).reverse()) as T) : obj;
 
   const customer = rec({
     name: "Customer",
@@ -126,7 +124,8 @@ function buildFixture(reverse = false): unknown {
 
 function decodeFixture(reverse = false): Validated<OntologyDocument> {
   const result = decodeOntology(buildFixture(reverse), BOUND_OPTIONS);
-  if (!result.success) throw new Error(`fixture refused: ${String(result.error)}`);
+  if (!result.success)
+    throw new Error(`fixture refused: ${String(result.error)}`);
   return result.value;
 }
 
@@ -297,8 +296,11 @@ describe("decodeOntology — golden fixture & byte stability", () => {
     const properties = customer["properties"] as Record<string, unknown>;
     properties["email"] = { type: "string", description: "primary address" };
     const mutated = decodeOntology(mutatedFixture, BOUND_OPTIONS);
-    if (!mutated.success) throw new Error(`mutated fixture refused: ${String(mutated.error)}`);
-    const mutatedJson = serializeOntologyAst(normalizeOntologyAst(mutated.value));
+    if (!mutated.success)
+      throw new Error(`mutated fixture refused: ${String(mutated.error)}`);
+    const mutatedJson = serializeOntologyAst(
+      normalizeOntologyAst(mutated.value),
+    );
     expect(mutatedJson).not.toBe(plain);
     expect(mutatedJson.length).toBeGreaterThan(plain.length);
   });
@@ -401,7 +403,10 @@ describe("decodeOntology — semantic refusals", () => {
       op: "in",
       value: ["x"],
     };
-    expectErr(decodeOntology(inOnBoolean, BOUND_OPTIONS), "INCOMPATIBLE_OPERATOR");
+    expectErr(
+      decodeOntology(inOnBoolean, BOUND_OPTIONS),
+      "INCOMPATIBLE_OPERATOR",
+    );
 
     // `in` with a scalar value is an operator/shape mismatch (brief §4):
     // INCOMPATIBLE_OPERATOR, not INVALID_VALUE_TYPE.
@@ -410,7 +415,10 @@ describe("decodeOntology — semantic refusals", () => {
     invariants = actions[0]["invariants"] as Array<Record<string, unknown>>;
     invariants.find((i) => i["scope"] === "target")!["op"] = "in";
     invariants.find((i) => i["scope"] === "target")!["value"] = "closed";
-    expectErr(decodeOntology(inWithScalar, BOUND_OPTIONS), "INCOMPATIBLE_OPERATOR");
+    expectErr(
+      decodeOntology(inWithScalar, BOUND_OPTIONS),
+      "INCOMPATIBLE_OPERATOR",
+    );
   });
 
   it("refuses invariant value incompatible with field type or enum values with INVALID_VALUE_TYPE", () => {
@@ -420,7 +428,10 @@ describe("decodeOntology — semantic refusals", () => {
     >;
     let invariants = actions[0]["invariants"] as Array<Record<string, unknown>>;
     invariants.find((i) => i["op"] === "gt")!["value"] = "zero";
-    expectErr(decodeOntology(stringOnNumber, BOUND_OPTIONS), "INVALID_VALUE_TYPE");
+    expectErr(
+      decodeOntology(stringOnNumber, BOUND_OPTIONS),
+      "INVALID_VALUE_TYPE",
+    );
 
     const offEnum = buildFixture() as Record<string, unknown>;
     actions = offEnum["kinetic_actions"] as Array<Record<string, unknown>>;
@@ -509,9 +520,7 @@ describe("decodeOntology — bounds & identifiers", () => {
     const wideKnown = new Set([...KNOWN_BOUNDED_CONTEXTS, "1bad", "has-dash"]);
 
     const action = buildFixture() as Record<string, unknown>;
-    const actions = action["kinetic_actions"] as Array<
-      Record<string, unknown>
-    >;
+    const actions = action["kinetic_actions"] as Array<Record<string, unknown>>;
     actions[0]["bounded_context"] = "1bad";
     expectErr(
       decodeOntology(action, {
@@ -777,9 +786,10 @@ describe("decodeOntology — hostile input", () => {
 
     const sparseEnum = buildFixture() as Record<string, unknown>;
     const entities = sparseEnum["entities"] as Array<Record<string, unknown>>;
-    const project = entities.find(
-      (e) => e["name"] === "Project",
-    ) as Record<string, unknown>;
+    const project = entities.find((e) => e["name"] === "Project") as Record<
+      string,
+      unknown
+    >;
     const status = (project["properties"] as Record<string, unknown>)[
       "status"
     ] as Record<string, unknown>;
@@ -804,7 +814,9 @@ describe("decodeOntology — hostile input", () => {
     revoke();
     const doc = buildFixture() as Record<string, unknown>;
     const actions = doc["kinetic_actions"] as Array<Record<string, unknown>>;
-    const invariants = actions[0]["invariants"] as Array<Record<string, unknown>>;
+    const invariants = actions[0]["invariants"] as Array<
+      Record<string, unknown>
+    >;
     invariants.find((i) => i["scope"] === "target")!["value"] = proxy;
     // A revoked Proxy passes util.types.isProxy but throws on ANY reflection
     // (including Array.isArray) — it must surface as HOSTILE_INPUT, never
@@ -906,8 +918,12 @@ describe("decodeOntology — malformed input", () => {
     }
     // NaN and Infinity inside an invariant value are refused too.
     const nanValue = buildFixture() as Record<string, unknown>;
-    const actions = nanValue["kinetic_actions"] as Array<Record<string, unknown>>;
-    const invariants = actions[0]["invariants"] as Array<Record<string, unknown>>;
+    const actions = nanValue["kinetic_actions"] as Array<
+      Record<string, unknown>
+    >;
+    const invariants = actions[0]["invariants"] as Array<
+      Record<string, unknown>
+    >;
     invariants.find((i) => i["op"] === "gt")!["value"] = Number.NaN;
     expectErr(decodeOntology(nanValue, BOUND_OPTIONS), "MALFORMED_ONTOLOGY");
   });
@@ -931,11 +947,17 @@ describe("decodeOntology — malformed input", () => {
   it("refuses missing required keys or unsupported schema_version with MALFORMED_ONTOLOGY", () => {
     const missingActions = buildFixture() as Record<string, unknown>;
     delete missingActions["kinetic_actions"];
-    expectErr(decodeOntology(missingActions, BOUND_OPTIONS), "MALFORMED_ONTOLOGY");
+    expectErr(
+      decodeOntology(missingActions, BOUND_OPTIONS),
+      "MALFORMED_ONTOLOGY",
+    );
 
     const missingAccess = buildFixture() as Record<string, unknown>;
     delete missingAccess["access"];
-    expectErr(decodeOntology(missingAccess, BOUND_OPTIONS), "MALFORMED_ONTOLOGY");
+    expectErr(
+      decodeOntology(missingAccess, BOUND_OPTIONS),
+      "MALFORMED_ONTOLOGY",
+    );
 
     const badVersion = buildFixture() as Record<string, unknown>;
     badVersion["schema_version"] = "2.0";
@@ -945,9 +967,10 @@ describe("decodeOntology — malformed input", () => {
   it("refuses unknown property type values with UNSUPPORTED_TYPE", () => {
     const doc = buildFixture() as Record<string, unknown>;
     const entities = doc["entities"] as Array<Record<string, unknown>>;
-    const project = entities.find(
-      (e) => e["name"] === "Project",
-    ) as Record<string, unknown>;
+    const project = entities.find((e) => e["name"] === "Project") as Record<
+      string,
+      unknown
+    >;
     (project["properties"] as Record<string, unknown>)["score"] = {
       type: "float64",
     };
@@ -1016,9 +1039,7 @@ describe("decodeOntology — typed result & named errors", () => {
       deep = { nested: deep };
     }
     expect(() =>
-      serializeOntologyAst(
-        markValidated(deep as unknown as OntologyDocument),
-      ),
+      serializeOntologyAst(markValidated(deep as unknown as OntologyDocument)),
     ).toThrow(OntologyCodecError);
 
     // A cast carrying an accessor is refused — getters are never invoked.
@@ -1070,7 +1091,10 @@ describe("serializeOntologyAst / normalizeOntologyAst — forged wrappers & unkn
 });
 
 describe("decodeOntologySource — source-byte cap (HXO1 round 2)", () => {
-  const SOURCE_OPTIONS = { ...BOUND_OPTIONS, parse: (t: string) => JSON.parse(t) };
+  const SOURCE_OPTIONS = {
+    ...BOUND_OPTIONS,
+    parse: (t: string) => JSON.parse(t),
+  };
 
   it("refuses source text over MAX_ONTOLOGY_SOURCE_BYTES with BOUNDS_EXCEEDED before calling parse", () => {
     const parse = vi.fn(() => {
@@ -1141,12 +1165,16 @@ describe("normalizeOntologyAst / serializeOntologyAst — bounded leaf arrays (H
   }
 
   it("refuses a leaf array longer than MAX_PROVENANCE with BOUNDS_EXCEEDED before iterating (normalizer)", () => {
-    const error = refusedBoundsExceeded(() => normalizeOntologyAst(oversizeProvenanceDoc()));
+    const error = refusedBoundsExceeded(() =>
+      normalizeOntologyAst(oversizeProvenanceDoc()),
+    );
     expect(error.path).toBe("ontology.entities[0].provenance");
   });
 
   it("refuses a leaf array longer than MAX_PROVENANCE with BOUNDS_EXCEEDED before iterating (serializer)", () => {
-    const error = refusedBoundsExceeded(() => serializeOntologyAst(oversizeProvenanceDoc()));
+    const error = refusedBoundsExceeded(() =>
+      serializeOntologyAst(oversizeProvenanceDoc()),
+    );
     expect(error.path).toBe("ontology.entities[0].provenance");
   });
 });

@@ -69,11 +69,7 @@ export class OntologyCodecError extends Error {
   readonly code: OntologyCodecErrorCode;
   readonly path: string;
 
-  constructor(
-    code: OntologyCodecErrorCode,
-    path: string,
-    message: string,
-  ) {
+  constructor(code: OntologyCodecErrorCode, path: string, message: string) {
     super(message);
     this.name = "OntologyCodecError";
     this.code = code;

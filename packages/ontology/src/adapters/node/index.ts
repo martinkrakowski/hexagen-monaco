@@ -5,7 +5,11 @@
 // import `node:*` themselves just to decode an ontology document.
 
 import { types } from "node:util";
-import type { OntologyDocument, Result, Validated } from "../../core/OntologyAst.js";
+import type {
+  OntologyDocument,
+  Result,
+  Validated,
+} from "../../core/OntologyAst.js";
 import type { OntologyDecodeOptions } from "../../core/OntologyCodec.js";
 import { decodeOntology } from "../../core/OntologyCodec.js";
 

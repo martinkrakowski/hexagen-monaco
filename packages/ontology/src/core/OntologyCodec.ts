@@ -734,7 +734,11 @@ interface SemanticEnv {
   readonly knownBoundedContexts: ReadonlySet<string>;
 }
 
-function registerUniqueName(seen: Set<string>, name: string, path: string): Result<void> {
+function registerUniqueName(
+  seen: Set<string>,
+  name: string,
+  path: string,
+): Result<void> {
   if (seen.has(name)) {
     return err(
       new OntologyCodecError(
@@ -774,7 +778,7 @@ function validateBoundedContexts(
   }
   for (const action of doc.kinetic_actions) {
     // GUARD (break-and-restore target): knownBoundedContexts membership.
-      if (!env.knownBoundedContexts.has(action.bounded_context)) {
+    if (!env.knownBoundedContexts.has(action.bounded_context)) {
       return err(
         new OntologyCodecError(
           "UNKNOWN_BOUNDED_CONTEXT",
@@ -896,7 +900,10 @@ export function isOperatorCompatible(
       return type === "number";
     case "in":
       return (
-        type === "string" || type === "uuid" || type === "number" || type === "enum"
+        type === "string" ||
+        type === "uuid" ||
+        type === "number" ||
+        type === "enum"
       );
     default:
       return false;
@@ -948,10 +955,15 @@ function validateInvariant(
   const path = `kinetic_actions[${action.name}].invariants[${index}]`;
   const fieldEntity =
     invariant.scope === "entity"
-      ? ({ name: action.name, properties: action.payload } as unknown as OntologyEntity)
+      ? ({
+          name: action.name,
+          properties: action.payload,
+        } as unknown as OntologyEntity)
       : targetEntity;
   const fieldLabel =
-    invariant.scope === "entity" ? "payload" : `target entity ${targetEntity.name}`;
+    invariant.scope === "entity"
+      ? "payload"
+      : `target entity ${targetEntity.name}`;
   const propResult = validateFieldRef(
     fieldEntity,
     invariant.field,
@@ -1012,7 +1024,12 @@ function validateLinks(
 ): Result<void> {
   for (const link of doc.links) {
     const path = `links[${link.name}]`;
-    const fromResult = validateEntityRef(link.from, `${path}.from`, entityMap, `link`);
+    const fromResult = validateEntityRef(
+      link.from,
+      `${path}.from`,
+      entityMap,
+      `link`,
+    );
     if (!fromResult.success) {
       return err(
         new OntologyCodecError(
@@ -1022,7 +1039,12 @@ function validateLinks(
         ),
       );
     }
-    const toResult = validateEntityRef(link.to, `${path}.to`, entityMap, `link`);
+    const toResult = validateEntityRef(
+      link.to,
+      `${path}.to`,
+      entityMap,
+      `link`,
+    );
     if (!toResult.success) {
       return err(
         new OntologyCodecError(
@@ -1034,7 +1056,11 @@ function validateLinks(
     }
     const from = fromResult.value;
     const to = toResult.value;
-    const fromField = validateFieldRef(from, link.join.from_field, `${path}.join.from_field`);
+    const fromField = validateFieldRef(
+      from,
+      link.join.from_field,
+      `${path}.join.from_field`,
+    );
     if (!fromField.success) {
       return err(
         new OntologyCodecError(
@@ -1044,7 +1070,11 @@ function validateLinks(
         ),
       );
     }
-    const toField = validateFieldRef(to, link.join.to_field, `${path}.join.to_field`);
+    const toField = validateFieldRef(
+      to,
+      link.join.to_field,
+      `${path}.join.to_field`,
+    );
     if (!toField.success) {
       return err(
         new OntologyCodecError(
@@ -1088,7 +1118,8 @@ export function isCardinalityConsistent(
     case "one_to_many":
     case "many_to_one":
       return (
-        from.properties[join.from_field]?.type === to.properties[join.to_field]?.type
+        from.properties[join.from_field]?.type ===
+        to.properties[join.to_field]?.type
       );
     case "many_to_many":
       return true;
@@ -1180,7 +1211,12 @@ function readProperties(
     );
     if (!propResult.success) return propResult;
     const record = propResult.value.record;
-    const typeResult = readOwnDataProperty(propResult.value.record, "type", propPath, isProxy);
+    const typeResult = readOwnDataProperty(
+      propResult.value.record,
+      "type",
+      propPath,
+      isProxy,
+    );
     if (!typeResult.success) return typeResult;
     const type = typeResult.value;
     if (typeof type !== "string" || !SUPPORTED_PROPERTY_TYPES.has(type)) {
@@ -1245,7 +1281,12 @@ function readProperties(
       }
       enumValues = strs;
     } else {
-      const hasEnum = hasOwnDataProperty(record, "enum_values", propPath, isProxy);
+      const hasEnum = hasOwnDataProperty(
+        record,
+        "enum_values",
+        propPath,
+        isProxy,
+      );
       if (!hasEnum.success) return hasEnum;
       if (hasEnum.value) {
         return err(
@@ -1257,13 +1298,21 @@ function readProperties(
         );
       }
     }
-    const prop: { type: OntologyPropertyType; enum_values?: readonly string[]; description?: string } = {
+    const prop: {
+      type: OntologyPropertyType;
+      enum_values?: readonly string[];
+      description?: string;
+    } = {
       type: type as OntologyPropertyType,
     };
     if (enumValues !== undefined) prop.enum_values = enumValues;
     const descRaw = record["description"];
     if (descRaw !== undefined) {
-      const descResult = readBoundedString(descRaw, `${propPath}.description`, isProxy);
+      const descResult = readBoundedString(
+        descRaw,
+        `${propPath}.description`,
+        isProxy,
+      );
       if (!descResult.success) return descResult;
       prop.description = descResult.value;
     }
@@ -1283,7 +1332,12 @@ function readInvariant(
   const record = objResult.value.record;
   const required = ["scope", "field", "op", "value"] as const;
   for (const key of required) {
-    const valueResult = readOwnDataProperty(record, key, `${path}.${key}`, isProxy);
+    const valueResult = readOwnDataProperty(
+      record,
+      key,
+      `${path}.${key}`,
+      isProxy,
+    );
     if (!valueResult.success) return valueResult;
     if (valueResult.value === undefined) {
       return err(
@@ -1339,7 +1393,13 @@ function readInvariant(
     );
   }
   if (isArray) {
-    const dense = readDenseArray(value, MAX_ENUM_VALUES, `${path}.value`, isProxy, counter);
+    const dense = readDenseArray(
+      value,
+      MAX_ENUM_VALUES,
+      `${path}.value`,
+      isProxy,
+      counter,
+    );
     if (!dense.success) return dense;
     const parts: (string | number)[] = [];
     for (const v of dense.value) {
@@ -1454,7 +1514,12 @@ function readKineticAction(
       ),
     );
   }
-  const payload = readProperties(record["payload"], `${path}.payload`, isProxy, counter);
+  const payload = readProperties(
+    record["payload"],
+    `${path}.payload`,
+    isProxy,
+    counter,
+  );
   if (!payload.success) return payload;
   const invariantsRaw = record["invariants"];
   if (invariantsRaw === undefined) {
@@ -1548,7 +1613,12 @@ function readEntity(
       ),
     );
   }
-  const properties = readProperties(record["properties"], `${path}.properties`, isProxy, counter);
+  const properties = readProperties(
+    record["properties"],
+    `${path}.properties`,
+    isProxy,
+    counter,
+  );
   if (!properties.success) return properties;
   let provenance: readonly string[] | undefined;
   const provRaw = record["provenance"];
@@ -1563,7 +1633,11 @@ function readEntity(
     if (!provDense.success) return provDense;
     const entries: string[] = [];
     for (const entry of provDense.value) {
-      const entryResult = readBoundedString(entry, `${path}.provenance`, isProxy);
+      const entryResult = readBoundedString(
+        entry,
+        `${path}.provenance`,
+        isProxy,
+      );
       if (!entryResult.success) return entryResult;
       entries.push(entryResult.value);
     }
@@ -1586,7 +1660,9 @@ function readEntity(
     identity_keys: identityKeys,
     properties: properties.value,
     ...(provenance !== undefined ? { provenance } : {}),
-    ...(boundedContext !== undefined ? { bounded_context: boundedContext } : {}),
+    ...(boundedContext !== undefined
+      ? { bounded_context: boundedContext }
+      : {}),
   });
 }
 
@@ -1631,12 +1707,26 @@ function readLink(
       ),
     );
   }
-  const joinResult = readPlainObject(joinRaw, 4, `${path}.join`, isProxy, counter);
+  const joinResult = readPlainObject(
+    joinRaw,
+    4,
+    `${path}.join`,
+    isProxy,
+    counter,
+  );
   if (!joinResult.success) return joinResult;
   const joinRecord = joinResult.value.record;
-  const fromField = readIdentifier(joinRecord["from_field"], `${path}.join.from_field`, isProxy);
+  const fromField = readIdentifier(
+    joinRecord["from_field"],
+    `${path}.join.from_field`,
+    isProxy,
+  );
   if (!fromField.success) return fromField;
-  const toField = readIdentifier(joinRecord["to_field"], `${path}.join.to_field`, isProxy);
+  const toField = readIdentifier(
+    joinRecord["to_field"],
+    `${path}.join.to_field`,
+    isProxy,
+  );
   if (!toField.success) return toField;
   return ok({
     name: name.value,
@@ -1662,7 +1752,12 @@ export function decodeOntology(
   if (!rootResult.success) return rootResult;
   const root = rootResult.value.record;
 
-  const versionResult = readOwnDataProperty(root, "schema_version", "ontology.schema_version", isProxy);
+  const versionResult = readOwnDataProperty(
+    root,
+    "schema_version",
+    "ontology.schema_version",
+    isProxy,
+  );
   if (!versionResult.success) return versionResult;
   if (versionResult.value !== SCHEMA_VERSION) {
     return err(
@@ -1684,7 +1779,13 @@ export function decodeOntology(
       ),
     );
   }
-  const accessResult = readPlainObject(accessRaw, 2, "ontology.access", isProxy, counter);
+  const accessResult = readPlainObject(
+    accessRaw,
+    2,
+    "ontology.access",
+    isProxy,
+    counter,
+  );
   if (!accessResult.success) return accessResult;
   const rolesRaw = accessResult.value.record["roles"];
   if (rolesRaw === undefined) {
@@ -1696,11 +1797,20 @@ export function decodeOntology(
       ),
     );
   }
-  const rolesResult = readPlainObject(rolesRaw, MAX_ROLES, "ontology.access.roles", isProxy, counter);
+  const rolesResult = readPlainObject(
+    rolesRaw,
+    MAX_ROLES,
+    "ontology.access.roles",
+    isProxy,
+    counter,
+  );
   if (!rolesResult.success) return rolesResult;
   const roles: Record<string, readonly string[]> = {};
   for (const roleKey of rolesResult.value.keys) {
-    const roleResult = readIdentifier(roleKey, `ontology.access.roles.${safeEcho(roleKey)}`);
+    const roleResult = readIdentifier(
+      roleKey,
+      `ontology.access.roles.${safeEcho(roleKey)}`,
+    );
     if (!roleResult.success) return roleResult;
     const groupsDense = readDenseArray(
       rolesResult.value.record[roleKey],
@@ -1733,7 +1843,13 @@ export function decodeOntology(
       ),
     );
   }
-  const entitiesDense = readDenseArray(entitiesRaw, MAX_ENTITIES, "ontology.entities", isProxy, counter);
+  const entitiesDense = readDenseArray(
+    entitiesRaw,
+    MAX_ENTITIES,
+    "ontology.entities",
+    isProxy,
+    counter,
+  );
   if (!entitiesDense.success) return entitiesDense;
   const seenEntityNames = new Set<string>();
   const entities: OntologyEntity[] = [];
@@ -1759,7 +1875,13 @@ export function decodeOntology(
       ),
     );
   }
-  const linksDense = readDenseArray(linksRaw, MAX_LINKS, "ontology.links", isProxy, counter);
+  const linksDense = readDenseArray(
+    linksRaw,
+    MAX_LINKS,
+    "ontology.links",
+    isProxy,
+    counter,
+  );
   if (!linksDense.success) return linksDense;
   const seenLinkNames = new Set<string>();
   const links: OntologyLink[] = [];
@@ -1785,7 +1907,13 @@ export function decodeOntology(
       ),
     );
   }
-  const actionsDense = readDenseArray(actionsRaw, MAX_ACTIONS, "ontology.kinetic_actions", isProxy, counter);
+  const actionsDense = readDenseArray(
+    actionsRaw,
+    MAX_ACTIONS,
+    "ontology.kinetic_actions",
+    isProxy,
+    counter,
+  );
   if (!actionsDense.success) return actionsDense;
   const seenActionNames = new Set<string>();
   const actions: OntologyKineticAction[] = [];
@@ -1957,7 +2085,11 @@ function ownFieldValue(container: object, key: string, path: string): unknown {
 }
 
 /** Optional own-field read: `undefined` when the own key is absent. */
-function optionalFieldValue(container: object, key: string, path: string): unknown {
+function optionalFieldValue(
+  container: object,
+  key: string,
+  path: string,
+): unknown {
   let desc: PropertyDescriptor | undefined;
   try {
     desc = Object.getOwnPropertyDescriptor(container, key);
@@ -2036,10 +2168,7 @@ function validatedValue(doc: Validated<OntologyDocument>): OntologyDocument {
   return ownFieldValue(doc, "value", "ontology") as OntologyDocument;
 }
 
-function normalizeProperty(
-  prop: object,
-  path: string,
-): OntologyProperty {
+function normalizeProperty(prop: object, path: string): OntologyProperty {
   const out: {
     type: OntologyPropertyType;
     enum_values?: readonly string[];
@@ -2053,9 +2182,7 @@ function normalizeProperty(
       enumValues,
       `${path}.enum_values`,
       MAX_ENUM_VALUES,
-    ).sort(
-      compareCodePoint,
-    );
+    ).sort(compareCodePoint);
   }
   const description = optionalFieldValue(prop, "description", path);
   if (description !== undefined) {
@@ -2066,10 +2193,18 @@ function normalizeProperty(
 
 function normalizeEntity(entity: object, path: string): OntologyEntity {
   const properties: Record<string, OntologyProperty> = {};
-  const propertiesRaw = ownFieldValue(entity, "properties", `${path}.properties`) as object;
+  const propertiesRaw = ownFieldValue(
+    entity,
+    "properties",
+    `${path}.properties`,
+  ) as object;
   for (const key of dataRecordKeys(propertiesRaw, `${path}.properties`)) {
     properties[key] = normalizeProperty(
-      ownFieldValue(propertiesRaw, key, `${path}.properties.${safeEcho(key)}`) as object,
+      ownFieldValue(
+        propertiesRaw,
+        key,
+        `${path}.properties.${safeEcho(key)}`,
+      ) as object,
       `${path}.properties.${safeEcho(key)}`,
     );
   }
@@ -2082,7 +2217,11 @@ function normalizeEntity(entity: object, path: string): OntologyEntity {
     bounded_context?: string;
   } = {
     name: ownFieldValue(entity, "name", path) as string,
-    sensitivity_group: ownFieldValue(entity, "sensitivity_group", `${path}.sensitivity_group`) as string,
+    sensitivity_group: ownFieldValue(
+      entity,
+      "sensitivity_group",
+      `${path}.sensitivity_group`,
+    ) as string,
     identity_keys: copyLeafArray(
       ownFieldValue(entity, "identity_keys", `${path}.identity_keys`),
       `${path}.identity_keys`,
@@ -2108,24 +2247,43 @@ function normalizeEntity(entity: object, path: string): OntologyEntity {
 function normalizeLink(link: object, path: string): OntologyLink {
   const joinRaw = ownFieldValue(link, "join", `${path}.join`) as object;
   const join: OntologyJoin = {
-    from_field: ownFieldValue(joinRaw, "from_field", `${path}.join.from_field`) as string,
-    to_field: ownFieldValue(joinRaw, "to_field", `${path}.join.to_field`) as string,
+    from_field: ownFieldValue(
+      joinRaw,
+      "from_field",
+      `${path}.join.from_field`,
+    ) as string,
+    to_field: ownFieldValue(
+      joinRaw,
+      "to_field",
+      `${path}.join.to_field`,
+    ) as string,
   };
   return {
     name: ownFieldValue(link, "name", path) as string,
     from: ownFieldValue(link, "from", `${path}.from`) as string,
     to: ownFieldValue(link, "to", `${path}.to`) as string,
-    cardinality: ownFieldValue(link, "cardinality", `${path}.cardinality`) as OntologyCardinality,
+    cardinality: ownFieldValue(
+      link,
+      "cardinality",
+      `${path}.cardinality`,
+    ) as OntologyCardinality,
     join,
   };
 }
 
-function normalizeInvariant(invariant: object, path: string): OntologyInvariant {
+function normalizeInvariant(
+  invariant: object,
+  path: string,
+): OntologyInvariant {
   return {
     scope: ownFieldValue(invariant, "scope", path) as OntologyInvariantScope,
     field: ownFieldValue(invariant, "field", `${path}.field`) as string,
     op: ownFieldValue(invariant, "op", `${path}.op`) as OntologyInvariantOp,
-    value: ownFieldValue(invariant, "value", `${path}.value`) as OntologyInvariant["value"],
+    value: ownFieldValue(
+      invariant,
+      "value",
+      `${path}.value`,
+    ) as OntologyInvariant["value"],
   };
 }
 
@@ -2133,28 +2291,51 @@ function invariantSortKey(invariant: OntologyInvariant): string {
   return `${invariant.scope}\u0000${invariant.field}\u0000${invariant.op}\u0000${JSON.stringify(invariant.value)}`;
 }
 
-function normalizeKineticAction(action: object, path: string): OntologyKineticAction {
+function normalizeKineticAction(
+  action: object,
+  path: string,
+): OntologyKineticAction {
   const payload: Record<string, OntologyProperty> = {};
-  const payloadRaw = ownFieldValue(action, "payload", `${path}.payload`) as object;
+  const payloadRaw = ownFieldValue(
+    action,
+    "payload",
+    `${path}.payload`,
+  ) as object;
   for (const key of dataRecordKeys(payloadRaw, `${path}.payload`)) {
     payload[key] = normalizeProperty(
-      ownFieldValue(payloadRaw, key, `${path}.payload.${safeEcho(key)}`) as object,
+      ownFieldValue(
+        payloadRaw,
+        key,
+        `${path}.payload.${safeEcho(key)}`,
+      ) as object,
       `${path}.payload.${safeEcho(key)}`,
     );
   }
-  const invariantsRaw = ownFieldValue(action, "invariants", `${path}.invariants`) as unknown[];
+  const invariantsRaw = ownFieldValue(
+    action,
+    "invariants",
+    `${path}.invariants`,
+  ) as unknown[];
   const invariants: OntologyInvariant[] = [];
   for (let i = 0; i < invariantsRaw.length; i++) {
     invariants.push(
       normalizeInvariant(
-        ownFieldValue(invariantsRaw, String(i), `${path}.invariants[${i}]`) as object,
+        ownFieldValue(
+          invariantsRaw,
+          String(i),
+          `${path}.invariants[${i}]`,
+        ) as object,
         `${path}.invariants[${i}]`,
       ),
     );
   }
   return {
     name: ownFieldValue(action, "name", path) as string,
-    bounded_context: ownFieldValue(action, "bounded_context", `${path}.bounded_context`) as string,
+    bounded_context: ownFieldValue(
+      action,
+      "bounded_context",
+      `${path}.bounded_context`,
+    ) as string,
     target: ownFieldValue(action, "target", `${path}.target`) as string,
     allowed_roles: copyLeafArray(
       ownFieldValue(action, "allowed_roles", `${path}.allowed_roles`),
@@ -2192,7 +2373,11 @@ export function normalizeOntologyAst(
   doc: Validated<OntologyDocument>,
 ): Validated<OntologyDocument> {
   const ast = validatedValue(doc);
-  const rolesRaw = ownFieldValue(ast.access, "roles", "ontology.access.roles") as object;
+  const rolesRaw = ownFieldValue(
+    ast.access,
+    "roles",
+    "ontology.access.roles",
+  ) as object;
   const roles: Record<string, readonly string[]> = {};
   for (const role of dataRecordKeys(rolesRaw, "ontology.access.roles")) {
     roles[role] = copyLeafArray(
@@ -2201,12 +2386,20 @@ export function normalizeOntologyAst(
       MAX_GROUPS_PER_ROLE,
     ).sort(compareCodePoint);
   }
-  const entitiesRaw = ownFieldValue(ast, "entities", "ontology.entities") as unknown[];
+  const entitiesRaw = ownFieldValue(
+    ast,
+    "entities",
+    "ontology.entities",
+  ) as unknown[];
   const entities: OntologyEntity[] = [];
   for (let i = 0; i < entitiesRaw.length; i++) {
     entities.push(
       normalizeEntity(
-        ownFieldValue(entitiesRaw, String(i), `ontology.entities[${i}]`) as object,
+        ownFieldValue(
+          entitiesRaw,
+          String(i),
+          `ontology.entities[${i}]`,
+        ) as object,
         `ontology.entities[${i}]`,
       ),
     );
@@ -2223,19 +2416,31 @@ export function normalizeOntologyAst(
     );
   }
   links.sort((a, b) => compareCodePoint(a.name, b.name));
-  const actionsRaw = ownFieldValue(ast, "kinetic_actions", "ontology.kinetic_actions") as unknown[];
+  const actionsRaw = ownFieldValue(
+    ast,
+    "kinetic_actions",
+    "ontology.kinetic_actions",
+  ) as unknown[];
   const kineticActions: OntologyKineticAction[] = [];
   for (let i = 0; i < actionsRaw.length; i++) {
     kineticActions.push(
       normalizeKineticAction(
-        ownFieldValue(actionsRaw, String(i), `ontology.kinetic_actions[${i}]`) as object,
+        ownFieldValue(
+          actionsRaw,
+          String(i),
+          `ontology.kinetic_actions[${i}]`,
+        ) as object,
         `ontology.kinetic_actions[${i}]`,
       ),
     );
   }
   kineticActions.sort((a, b) => compareCodePoint(a.name, b.name));
   return markValidated({
-    schema_version: ownFieldValue(ast, "schema_version", "ontology.schema_version") as "1.0",
+    schema_version: ownFieldValue(
+      ast,
+      "schema_version",
+      "ontology.schema_version",
+    ) as "1.0",
     access: { roles },
     entities,
     links,
@@ -2345,7 +2550,10 @@ function writeLeafArray(
     // Every element is a node: charge the budget per element, not per array.
     bumpBudget(budget, `${path}[${i}]`);
     items.push(
-      writeLeaf(ownFieldValue(value, String(i), `${path}[${i}]`), `${path}[${i}]`),
+      writeLeaf(
+        ownFieldValue(value, String(i), `${path}[${i}]`),
+        `${path}[${i}]`,
+      ),
     );
   }
   return `[\n${items.map((item) => `${inner}${item}`).join(",\n")}\n${indent}]`;
@@ -2357,7 +2565,13 @@ function writeList(
   depth: number,
   budget: SerializeBudget,
   path: string,
-  writeItem: (item: object, inner: string, childDepth: number, itemBudget: SerializeBudget, itemPath: string) => string,
+  writeItem: (
+    item: object,
+    inner: string,
+    childDepth: number,
+    itemBudget: SerializeBudget,
+    itemPath: string,
+  ) => string,
 ): string {
   checkDepth(depth, path);
   bumpBudget(budget, path);
@@ -2400,7 +2614,9 @@ function writeProperty(
   // Sorted field order: description, enum_values, type.
   const description = optionalFieldValue(value, "description", path);
   if (description !== undefined) {
-    entries.push(`${inner}"description": ${writeLeaf(description, `${path}.description`)}`);
+    entries.push(
+      `${inner}"description": ${writeLeaf(description, `${path}.description`)}`,
+    );
   }
   const enumValues = optionalFieldValue(value, "enum_values", path);
   if (enumValues !== undefined) {
@@ -2408,7 +2624,9 @@ function writeProperty(
       `${inner}"enum_values": ${writeLeafArray(enumValues, inner, depth + 1, budget, `${path}.enum_values`, MAX_ENUM_VALUES)}`,
     );
   }
-  entries.push(`${inner}"type": ${writeLeaf(ownFieldValue(value, "type", path), path)}`);
+  entries.push(
+    `${inner}"type": ${writeLeaf(ownFieldValue(value, "type", path), path)}`,
+  );
   return wrapObject(entries, indent);
 }
 
@@ -2533,7 +2751,9 @@ function writeEntity(
   entries.push(
     `${inner}"identity_keys": ${writeLeafArray(ownFieldValue(value, "identity_keys", `${path}.identity_keys`), inner, depth + 1, budget, `${path}.identity_keys`, MAX_IDENTITY_KEYS)}`,
   );
-  entries.push(`${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`);
+  entries.push(
+    `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
+  );
   entries.push(
     `${inner}"properties": ${writePropertyRecord(ownFieldValue(value, "properties", `${path}.properties`), inner, depth + 1, budget, `${path}.properties`)}`,
   );

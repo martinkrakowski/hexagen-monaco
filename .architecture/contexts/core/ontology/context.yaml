@@ -1,6 +1,6 @@
 name: ontology
 type: core
-description: 'Validated Ontology AST and hostile-input boundary codec — decodes untrusted ontology documents into Result<Validated<OntologyDocument>, OntologyCodecError> and normalises to a byte-stable canonical form.'
+description: "Validated Ontology AST and hostile-input boundary codec — decodes untrusted ontology documents into Result<Validated<OntologyDocument>, OntologyCodecError> and normalises to a byte-stable canonical form."
 layers:
   domain:
     entities:
