@@ -27,55 +27,55 @@ The package follows the existing HexaGen layout:
 
 ```yaml
 schema_version: 1
-ontology_id: client-matter-core
+ontology_id: customer-project-core
 
 access:
   claim_mapping:
     tenant_claim: app.current_tenant
     role_claim: app.caller_role
   roles:
-    managing_partner: [general, litigation, billing]
-    paralegal: [general, litigation]
-    billing_clerk: [general, billing]
+    owner: [general, restricted, finance]
+    analyst: [general, restricted]
+    finance_clerk: [general, finance]
 
 entities:
-  - name: Client
+  - name: Customer
     bounded_context: intake
     sensitivity_group: general
     identity_keys: [email]
     provenance:
-      - { source_connector: postgres, source_table: public.clients, primary_key_column: client_uuid }
+      - { source_connector: postgres, source_table: public.customers, primary_key_column: customer_uuid }
     properties:
       email: { type: string, required: true }
       full_name: { type: string, required: true }
 
-  - name: Matter
-    bounded_context: legal-ops
-    sensitivity_group: litigation
-    identity_keys: [matter_number]
+  - name: Project
+    bounded_context: projects
+    sensitivity_group: restricted
+    identity_keys: [project_code]
     provenance:
-      - { source_connector: postgres, source_table: public.matters, primary_key_column: matter_uuid }
-      - { source_connector: documents, document_set: matter-documents }
+      - { source_connector: postgres, source_table: public.projects, primary_key_column: project_uuid }
+      - { source_connector: documents, document_set: project-documents }
     properties:
-      matter_number: { type: string, required: true }
-      client_id: { type: uuid, required: true }
+      project_code: { type: string, required: true }
+      customer_id: { type: uuid, required: true }
       status: { type: enum, values: [open, closed], required: true }
 
 links:
-  - name: HAS_MATTER
-    from: Client
-    to: Matter
+  - name: HAS_PROJECT
+    from: Customer
+    to: Project
     cardinality: one_to_many
     join:
-      left: { entity: Client, field: id }
+      left: { entity: Customer, field: id }
       op: eq
-      right: { entity: Matter, field: client_id }
+      right: { entity: Project, field: customer_id }
 
 kinetic_actions:
-  - name: stage_billing_entry
+  - name: stage_invoice_entry
     bounded_context: billing
-    target_entity: Matter
-    allowed_roles: [managing_partner, billing_clerk]
+    target_entity: Project
+    allowed_roles: [owner, finance_clerk]
     requires_hitl: true
     payload:
       amount: { type: number, required: true }
@@ -104,7 +104,7 @@ Cycles between entities are allowed: ontologies are graphs.
 
 | Id | Slice | Depends | Tier |
 |----|-------|---------|------|
-| HXO1 | Package scaffold, `OntologyAst.ts`, `OntologyCodec.ts` (the rules above), golden Client/Matter fixture, unit tests including the hostile-input cases | — | 2 |
+| HXO1 | Package scaffold, `OntologyAst.ts`, `OntologyCodec.ts` (the rules above), golden Customer/Project fixture, unit tests including the hostile-input cases | — | 2 |
 | HXO2 | PostgreSQL target, part 1: Drizzle schema and Zod contracts, with byte-stable golden snapshots | HXO1 | 2 |
 | HXO3 | Browser preview adapter for the editor | HXO1 | 1 |
 | HXO4 | Row-level security from `access` and D8 | HXO2, D8 | 2 |
