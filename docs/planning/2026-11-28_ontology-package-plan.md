@@ -1,4 +1,4 @@
-# Plan: `@hexagen-monaco/ontology`, one domain ontology compiled to several targets
+# Plan: `@hexagen/ontology`, one domain ontology compiled to several targets
 
 *Draft, 2026-11-28. Owner decisions D1–D4 were taken on 2026-11-28; D5–D8 are open.*
 
