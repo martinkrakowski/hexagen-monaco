@@ -1,0 +1,932 @@
+// packages/ontology/src/core/PostgresTargetEmitter.ts
+//
+// PostgreSQL target emitter: turns a VALIDATED ontology AST into a
+// deterministic Drizzle `schema.ts` and a Zod `contracts.ts`. Like the
+// boundary codec it NEVER throws — every refusal is a typed
+// `Result<..., OntologyCodecError>` — and it is fail-closed at the trust
+// boundary: the injected `isProxy` detector gates EVERY object BEFORE any
+// reflection (descriptor reads, Array.isArray, own-key enumeration).
+//
+// Determinism: all output ordering is code-point sorted (entities/tables,
+// properties, enum values, links, actions) via `compareCodePoint`, so two
+// input documents that differ only in key/array order emit byte-identical
+// files.
+
+import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
+import type {
+  IsProxyDetector,
+  OntologyCodecErrorCode,
+  OntologyDocument,
+  OntologyEntity,
+  OntologyKineticAction,
+  OntologyLink,
+  OntologyProperty,
+  OntologyPropertyType,
+  Result,
+  Validated,
+} from "./OntologyAst.js";
+import { OntologyCodecError, err, ok, validatedBrand } from "./OntologyAst.js";
+import {
+  MAX_ACTIONS,
+  MAX_ENTITIES,
+  MAX_ENUM_VALUES,
+  MAX_FIELDS_PER_ENTITY,
+  MAX_LINKS,
+  MAX_SERIALIZE_DEPTH,
+  MAX_SERIALIZE_NODES,
+  compareCodePoint,
+  normalizeOntologyAst,
+  safeEcho,
+} from "./OntologyCodec.js";
+
+/** Options for `createPostgresTargetEmitter` — `isProxy` is REQUIRED. */
+export interface PostgresTargetEmitterOptions {
+  /** Injected Proxy detector (e.g. `util.types.isProxy`); never optional. */
+  readonly isProxy: IsProxyDetector;
+}
+
+/** Reserved system columns no declared property may collide with. */
+const RESERVED_COLUMNS: ReadonlySet<string> = new Set([
+  "tenant_id",
+  "source_system",
+  "source_record_id",
+  "source_location",
+]);
+
+const SUPPORTED_TYPES: ReadonlySet<string> = new Set([
+  "string",
+  "uuid",
+  "number",
+  "boolean",
+  "enum",
+]);
+
+// ---------------------------------------------------------------------------
+// Hostile-input walk (fail closed, BEFORE any reflection)
+// ---------------------------------------------------------------------------
+
+interface WalkState {
+  nodes: number;
+}
+
+/**
+ * Recursively gate EVERY object/function below `doc` with the injected
+ * `isProxy` detector BEFORE any reflection on it, refusing accessors,
+ * prototype-polluting own keys, nested `null` nodes, and unbounded trees.
+ * Throws `OntologyCodecError` (caught by `emit`, never escapes).
+ */
+function assertNotHostile(
+  value: unknown,
+  path: string,
+  isProxy: unknown,
+  state: WalkState,
+  depth: number,
+): void {
+  if (
+    value === null ||
+    (typeof value !== "object" && typeof value !== "function")
+  ) {
+    return; // primitives are inert; a nested null node is refused by the caller
+  }
+  if (typeof isProxy !== "function") {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `no proxy detector supplied; refusing an object at ${path}`,
+    );
+  }
+  let refused: boolean;
+  try {
+    refused = isProxy(value) === true;
+  } catch {
+    refused = true; // a throwing detector is a refusal — fail closed
+  }
+  if (refused) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `refusing a Proxy at ${path}`,
+    );
+  }
+  state.nodes += 1;
+  if (state.nodes > MAX_SERIALIZE_NODES) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `emitter traversal exceeds MAX_SERIALIZE_NODES (${MAX_SERIALIZE_NODES}) at ${path}`,
+    );
+  }
+  if (depth > MAX_SERIALIZE_DEPTH) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `emitter traversal exceeds MAX_SERIALIZE_DEPTH (${MAX_SERIALIZE_DEPTH}) at ${path}`,
+    );
+  }
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(value);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while enumerating the own keys of ${path}`,
+    );
+  }
+  for (const key of keys) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      throw new OntologyCodecError(
+        "PROTOTYPE_POLLUTION",
+        path,
+        `refusing prototype-polluting key "${safeEcho(key)}" at ${path}`,
+      );
+    }
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(value, key);
+    } catch {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while reading "${safeEcho(key)}" of ${path}`,
+      );
+    }
+    if (!desc) continue;
+    if ("get" in desc || "set" in desc) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `refusing accessor property "${safeEcho(key)}" at ${path} (getters are never invoked)`,
+      );
+    }
+    const child = desc.value;
+    if (child === null) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        `${path}.${key}`,
+        `refusing a null node at ${path}.${key}`,
+      );
+    }
+    if (typeof child === "object" || typeof child === "function") {
+      assertNotHostile(child, `${path}.${key}`, isProxy, state, depth + 1);
+    }
+  }
+}
+
+/** Read one own DATA property through its descriptor; accessors are refused. */
+function ownValue(container: object, key: string, path: string): unknown {
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(container, key);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while reading "${safeEcho(key)}" of ${path}`,
+    );
+  }
+  if (!desc) {
+    throw new OntologyCodecError(
+      "MALFORMED_ONTOLOGY",
+      path,
+      `${path} is missing the required field "${safeEcho(key)}"`,
+    );
+  }
+  if ("get" in desc || "set" in desc) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `field "${safeEcho(key)}" of ${path} is an accessor (getters are never invoked)`,
+    );
+  }
+  return desc.value;
+}
+
+// ---------------------------------------------------------------------------
+// Naming
+// ---------------------------------------------------------------------------
+
+/** snake_case for SQL identifiers: `UserProfile` and `user_profile` collide. */
+function snakeCase(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase();
+}
+
+/** PascalCase for TypeScript symbols: `stage_invoice_entry` -> StageInvoiceEntry. */
+function pascalCase(name: string): string {
+  const parts = name.split(/[^A-Za-z0-9]+/).filter((p) => p.length > 0);
+  const joined = parts.map((p) => p[0].toUpperCase() + p.slice(1)).join("");
+  return joined.length > 0 ? joined : name;
+}
+
+/** camelCase for Drizzle variable names: `customer_project` -> customerProject. */
+function camelCase(name: string): string {
+  const pascal = pascalCase(name);
+  return pascal[0].toLowerCase() + pascal.slice(1);
+}
+
+function fail(
+  code: OntologyCodecErrorCode,
+  path: string,
+  message: string,
+): never {
+  throw new OntologyCodecError(code, path, message);
+}
+
+// ---------------------------------------------------------------------------
+// Emission plan
+// ---------------------------------------------------------------------------
+
+interface EnumPlan {
+  readonly propKey: string;
+  readonly enumId: string;
+  readonly tsName: string;
+  readonly values: readonly string[];
+}
+
+interface ForeignKeyPlan {
+  readonly columnName: string;
+  readonly targetTableId: string;
+}
+
+interface JunctionPlan {
+  readonly junctionId: string;
+  readonly tsName: string;
+  readonly fromColumn: string;
+  readonly toColumn: string;
+  readonly fromTableId: string;
+  readonly toTableId: string;
+}
+
+interface TablePlan {
+  readonly tableId: string;
+  readonly tsName: string;
+  readonly entity: OntologyEntity;
+  readonly enums: readonly EnumPlan[];
+  readonly props: readonly (readonly [string, OntologyProperty])[];
+  readonly uniqueIndexName: string | undefined;
+  readonly foreignKeys: ForeignKeyPlan[];
+  readonly junctions: JunctionPlan[];
+}
+
+/** Mutable name registries enforcing emitted-identifier uniqueness. */
+class NameRegistry {
+  private readonly sqlNames = new Map<string, string>();
+  private readonly tsNames = new Map<string, string>();
+
+  claimSql(id: string, path: string, kind: string): void {
+    const previous = this.sqlNames.get(id);
+    if (previous !== undefined) {
+      fail(
+        "DUPLICATE_NAME",
+        path,
+        `${kind} identifier "${id}" collides with the ${previous} emitted earlier`,
+      );
+    }
+    this.sqlNames.set(id, kind);
+  }
+
+  claimTs(name: string, path: string, kind: string): void {
+    const previous = this.tsNames.get(name);
+    if (previous !== undefined) {
+      fail(
+        "DUPLICATE_NAME",
+        path,
+        `TypeScript identifier "${name}" collides with the ${previous} emitted earlier`,
+      );
+    }
+    this.tsNames.set(name, kind);
+  }
+}
+
+function checkProperty(
+  propKey: string,
+  prop: OntologyProperty,
+  path: string,
+): void {
+  const type = prop?.type as OntologyPropertyType;
+  if (typeof type !== "string" || !SUPPORTED_TYPES.has(type)) {
+    fail(
+      "UNSUPPORTED_TYPE",
+      path,
+      `property "${safeEcho(propKey)}" at ${path} has unsupported type "${safeEcho(type)}"`,
+    );
+  }
+  if (type === "enum") {
+    const values = prop.enum_values;
+    if (!Array.isArray(values) || values.length === 0) {
+      fail(
+        "UNSUPPORTED_TYPE",
+        path,
+        `enum property "${safeEcho(propKey)}" at ${path} has missing or empty enum_values`,
+      );
+    }
+    if (values.length > MAX_ENUM_VALUES) {
+      fail(
+        "BOUNDS_EXCEEDED",
+        path,
+        `enum property "${safeEcho(propKey)}" at ${path} has ${values.length} values, exceeding MAX_ENUM_VALUES (${MAX_ENUM_VALUES})`,
+      );
+    }
+  }
+}
+
+function buildTablePlan(
+  entity: OntologyEntity,
+  registry: NameRegistry,
+): TablePlan {
+  const path = `entities[${entity.name}]`;
+  if (
+    typeof entity?.name !== "string" ||
+    !Array.isArray(entity.identity_keys)
+  ) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      path,
+      `entity at ${path} is not a valid AST node`,
+    );
+  }
+  const propEntries = Object.keys(entity.properties ?? {}).sort(
+    compareCodePoint,
+  );
+  if (propEntries.length > MAX_FIELDS_PER_ENTITY) {
+    fail(
+      "BOUNDS_EXCEEDED",
+      `${path}.properties`,
+      `entity "${safeEcho(entity.name)}" has ${propEntries.length} properties, exceeding MAX_FIELDS_PER_ENTITY (${MAX_FIELDS_PER_ENTITY})`,
+    );
+  }
+  for (const key of propEntries) {
+    if (RESERVED_COLUMNS.has(key)) {
+      fail(
+        "DUPLICATE_NAME",
+        `${path}.properties.${key}`,
+        `property "${safeEcho(key)}" of entity "${safeEcho(entity.name)}" collides with the reserved system column "${key}"`,
+      );
+    }
+    checkProperty(key, entity.properties[key], `${path}.properties.${key}`);
+  }
+  for (const key of entity.identity_keys) {
+    if (!propEntries.includes(key)) {
+      fail(
+        "MALFORMED_ONTOLOGY",
+        `${path}.identity_keys`,
+        `identity key "${safeEcho(key)}" of entity "${safeEcho(entity.name)}" is not a declared property`,
+      );
+    }
+  }
+
+  const tableId = snakeCase(entity.name);
+  if (!/^[a-z][a-z0-9_]*$/.test(tableId) || tableId.length > 63) {
+    fail(
+      "INVALID_IDENTIFIER",
+      `${path}.name`,
+      `entity name "${safeEcho(entity.name)}" does not map to a valid SQL table identifier`,
+    );
+  }
+  registry.claimSql(tableId, `${path}.name`, "table");
+  const tsName = camelCase(tableId);
+  registry.claimTs(tsName, `${path}.name`, "table variable");
+
+  const enums: EnumPlan[] = [];
+  for (const key of propEntries) {
+    const prop = entity.properties[key];
+    if (prop.type !== "enum") continue;
+    const enumId = `${tableId}_${snakeCase(key)}_enum`;
+    registry.claimSql(enumId, `${path}.properties.${key}`, "pgEnum");
+    const tsEnumName = camelCase(enumId);
+    registry.claimTs(
+      tsEnumName,
+      `${path}.properties.${key}`,
+      "pgEnum variable",
+    );
+    enums.push({
+      propKey: key,
+      enumId,
+      tsName: tsEnumName,
+      values: [...(prop.enum_values as readonly string[])].sort(
+        compareCodePoint,
+      ),
+    });
+  }
+
+  return {
+    tableId,
+    tsName,
+    entity,
+    enums,
+    props: propEntries.map((key) => [key, entity.properties[key]] as const),
+    uniqueIndexName:
+      entity.identity_keys.length > 0
+        ? `${tableId}_tenant_id_${entity.identity_keys.join("_")}_key`
+        : undefined,
+    foreignKeys: [],
+    junctions: [],
+  };
+}
+
+function planLinks(
+  links: readonly OntologyLink[],
+  plans: readonly TablePlan[],
+  registry: NameRegistry,
+): void {
+  if (links.length > MAX_LINKS) {
+    fail(
+      "BOUNDS_EXCEEDED",
+      "ontology.links",
+      `document has ${links.length} links, exceeding MAX_LINKS (${MAX_LINKS})`,
+    );
+  }
+  const byTableId = new Map<string, TablePlan>(
+    plans.map((plan) => [plan.tableId, plan]),
+  );
+  const usedColumns = new Map<string, Set<string>>();
+  for (const plan of plans) {
+    usedColumns.set(
+      plan.tableId,
+      new Set<string>([
+        "id",
+        ...RESERVED_COLUMNS,
+        ...plan.props.map(([key]) => key),
+      ]),
+    );
+  }
+  const sorted = [...links].sort((a, b) => compareCodePoint(a.name, b.name));
+  for (const link of sorted) {
+    const path = `links[${link.name}]`;
+    const from = byTableId.get(snakeCase(link.from));
+    const to = byTableId.get(snakeCase(link.to));
+    if (!from || !to) {
+      fail(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `link "${safeEcho(link.name)}" references an undeclared entity`,
+      );
+    }
+    if (link.cardinality === "many_to_many") {
+      const junctionId =
+        from.tableId === to.tableId
+          ? `${from.tableId}_${to.tableId}_${snakeCase(link.name)}`
+          : `${from.tableId}_${to.tableId}`;
+      registry.claimSql(junctionId, path, "junction table");
+      const tsName = camelCase(junctionId);
+      registry.claimTs(tsName, path, "junction table variable");
+      const fromColumn =
+        from.tableId === to.tableId
+          ? `${from.tableId}_left_id`
+          : `${from.tableId}_id`;
+      const toColumn =
+        from.tableId === to.tableId
+          ? `${to.tableId}_right_id`
+          : `${to.tableId}_id`;
+      from.junctions.push({
+        junctionId,
+        tsName,
+        fromColumn,
+        toColumn,
+        fromTableId: from.tableId,
+        toTableId: to.tableId,
+      });
+    } else if (link.cardinality === "one_to_many") {
+      const columnName = `${from.tableId}_id`;
+      claimFkColumn(usedColumns, to.tableId, columnName, path);
+      to.foreignKeys.push({ columnName, targetTableId: from.tableId });
+    } else if (
+      link.cardinality === "many_to_one" ||
+      link.cardinality === "one_to_one"
+    ) {
+      const columnName = `${to.tableId}_id`;
+      claimFkColumn(usedColumns, from.tableId, columnName, path);
+      from.foreignKeys.push({ columnName, targetTableId: to.tableId });
+    } else {
+      fail(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `link "${safeEcho(link.name)}" has unsupported cardinality "${safeEcho(link.cardinality)}"`,
+      );
+    }
+  }
+}
+
+function claimFkColumn(
+  used: Map<string, Set<string>>,
+  tableId: string,
+  columnName: string,
+  path: string,
+): void {
+  const set = used.get(tableId);
+  if (set === undefined) return;
+  if (set.has(columnName)) {
+    fail(
+      "DUPLICATE_NAME",
+      path,
+      `generated foreign-key column "${columnName}" on table "${tableId}" collides with an existing column`,
+    );
+  }
+  set.add(columnName);
+}
+
+// ---------------------------------------------------------------------------
+// Rendering — schema.ts (Drizzle pg-core)
+// ---------------------------------------------------------------------------
+
+function columnExpression(
+  prop: OntologyProperty,
+  columnName: string,
+  primaryKey: boolean,
+  enumPlan?: EnumPlan,
+): string {
+  switch (prop.type) {
+    case "string":
+      return `text("${columnName}").notNull()`;
+    case "uuid":
+      return `uuid("${columnName}")${primaryKey ? ".primaryKey()" : ".notNull()"}`;
+    case "number":
+      return `doublePrecision("${columnName}").notNull()`;
+    case "boolean":
+      return `boolean("${columnName}").notNull()`;
+    case "enum":
+      return `${enumPlan?.tsName}("${columnName}").notNull()`;
+    default:
+      return fail("UNSUPPORTED_TYPE", "ontology", "unsupported property type");
+  }
+}
+
+function drizzleBaseType(prop: OntologyProperty): string {
+  switch (prop.type) {
+    case "string":
+      return "text";
+    case "uuid":
+      return "uuid";
+    case "number":
+      return "doublePrecision";
+    case "boolean":
+      return "boolean";
+    case "enum":
+      return "pgEnum";
+    default:
+      return fail("UNSUPPORTED_TYPE", "ontology", "unsupported property type");
+  }
+}
+
+function renderSchema(plans: readonly TablePlan[]): string {
+  const usedImports = new Set<string>(["pgTable", "text", "uuid"]);
+  const enumBlocks: string[] = [];
+  const tableBlocks: string[] = [];
+
+  for (const plan of plans) {
+    for (const enumPlan of plan.enums) {
+      usedImports.add("pgEnum");
+      enumBlocks.push(
+        `export const ${enumPlan.tsName} = pgEnum("${enumPlan.enumId}", [\n${enumPlan.values
+          .map((v) => `  "${v}",`)
+          .join("\n")}\n]);`,
+      );
+    }
+  }
+
+  for (const plan of plans) {
+    const lines: string[] = [];
+    const declaredId = Object.prototype.hasOwnProperty.call(
+      plan.entity.properties,
+      "id",
+    );
+    // System columns: id, tenant_id (D8), provenance (D3).
+    if (declaredId) {
+      const idProp = plan.entity.properties["id"];
+      usedImports.add(drizzleBaseType(idProp));
+      lines.push(`  id: ${columnExpression(idProp, "id", true)},`);
+    } else {
+      lines.push(`  id: uuid("id").defaultRandom().primaryKey(),`);
+    }
+    lines.push(`  tenant_id: uuid("tenant_id").notNull(),`);
+    lines.push(`  source_system: text("source_system").notNull(),`);
+    lines.push(`  source_record_id: text("source_record_id").notNull(),`);
+    lines.push(`  source_location: text("source_location").notNull(),`);
+    for (const [key, prop] of plan.props) {
+      if (key === "id") continue; // already emitted as the primary key
+      const enumPlan = plan.enums.find((e) => e.propKey === key);
+      usedImports.add(drizzleBaseType(prop));
+      lines.push(`  ${key}: ${columnExpression(prop, key, false, enumPlan)},`);
+    }
+    for (const fk of plan.foreignKeys) {
+      const target = plans.find((p) => p.tableId === fk.targetTableId);
+      const idType = target?.entity.properties["id"]?.type ?? "uuid";
+      usedImports.add(idType === "uuid" ? "uuid" : "text");
+      lines.push(
+        `  ${fk.columnName}: ${fkColumnExpression(target?.tsName, fk.columnName, idType)},`,
+      );
+    }
+    const indexLines =
+      plan.uniqueIndexName === undefined
+        ? []
+        : [
+            `  uniqueIndex("${plan.uniqueIndexName}").on(table.tenant_id, ${plan.entity.identity_keys
+              .map((k) => `table.${k}`)
+              .join(", ")}),`,
+          ];
+    if (indexLines.length > 0) usedImports.add("uniqueIndex");
+    const head = `export const ${plan.tsName} = pgTable("${plan.tableId}", {`;
+    const body = lines.join("\n");
+    tableBlocks.push(
+      indexLines.length > 0
+        ? `${head}\n${body}\n}, (table) => [\n${indexLines.join("\n")}\n]);`
+        : `${head}\n${body}\n});`,
+    );
+  }
+
+  // Junction tables for many_to_many links — also carry tenant + provenance.
+  for (const plan of plans) {
+    for (const junction of plan.junctions) {
+      const fromTarget = plans.find((p) => p.tableId === junction.fromTableId);
+      const toTarget = plans.find((p) => p.tableId === junction.toTableId);
+      const indexName = `${junction.junctionId}_tenant_id_${junction.fromColumn}_${junction.toColumn}_key`;
+      usedImports.add("uuid");
+      usedImports.add("uniqueIndex");
+      tableBlocks.push(
+        `export const ${junction.tsName} = pgTable("${junction.junctionId}", {\n` +
+          `  tenant_id: uuid("tenant_id").notNull(),\n` +
+          `  source_system: text("source_system").notNull(),\n` +
+          `  source_record_id: text("source_record_id").notNull(),\n` +
+          `  source_location: text("source_location").notNull(),\n` +
+          `  ${junction.fromColumn}: uuid("${junction.fromColumn}").notNull().references(() => ${fromTarget?.tsName}.id),\n` +
+          `  ${junction.toColumn}: uuid("${junction.toColumn}").notNull().references(() => ${toTarget?.tsName}.id),\n` +
+          `}, (table) => [\n` +
+          `  uniqueIndex("${indexName}").on(table.tenant_id, table.${junction.fromColumn}, table.${junction.toColumn}),\n` +
+          `]);`,
+      );
+    }
+  }
+
+  const imports = [
+    "boolean",
+    "doublePrecision",
+    "pgEnum",
+    "pgTable",
+    "text",
+    "uniqueIndex",
+    "uuid",
+  ].filter((name) => usedImports.has(name));
+  const header = `// GENERATED by @hexagen/ontology PostgresTargetEmitter — do not edit.\nimport { ${imports.join(", ")} } from "drizzle-orm/pg-core";`;
+  return `${header}\n\n${[...enumBlocks, ...tableBlocks].join("\n\n")}\n`;
+}
+
+function fkColumnExpression(
+  targetTsName: string | undefined,
+  columnName: string,
+  idType: string,
+): string {
+  const column =
+    idType === "uuid" ? `uuid("${columnName}")` : `text("${columnName}")`;
+  return `${column}.notNull().references(() => ${targetTsName ?? columnName.slice(0, -3)}.id)`;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering — contracts.ts (Zod)
+// ---------------------------------------------------------------------------
+
+function zodExpression(
+  prop: OntologyProperty,
+  enumValues?: readonly string[],
+): string {
+  switch (prop.type) {
+    case "string":
+      return "z.string()";
+    case "uuid":
+      return "z.string().uuid()";
+    case "number":
+      return "z.number()";
+    case "boolean":
+      return "z.boolean()";
+    case "enum":
+      return `z.enum([${(enumValues ?? []).map((v) => `"${v}"`).join(", ")}])`;
+    default:
+      return fail("UNSUPPORTED_TYPE", "ontology", "unsupported property type");
+  }
+}
+
+function renderContracts(
+  plans: readonly TablePlan[],
+  actions: readonly OntologyKineticAction[],
+  registry: NameRegistry,
+): string {
+  if (actions.length > MAX_ACTIONS) {
+    fail(
+      "BOUNDS_EXCEEDED",
+      "ontology.kinetic_actions",
+      `document has ${actions.length} kinetic actions, exceeding MAX_ACTIONS (${MAX_ACTIONS})`,
+    );
+  }
+  const blocks: string[] = [];
+  const lines: string[] = [
+    `// GENERATED by @hexagen/ontology PostgresTargetEmitter — do not edit.`,
+    `import { z } from "zod";`,
+  ];
+
+  for (const plan of plans) {
+    const schemaName = `${pascalCase(plan.entity.name)}Schema`;
+    const createSchemaName = `${pascalCase(plan.entity.name)}CreateSchema`;
+    const typeName = pascalCase(plan.entity.name);
+    const createTypeName = `${pascalCase(plan.entity.name)}Create`;
+    registry.claimTs(schemaName, `entities[${plan.entity.name}]`, "Zod schema");
+    registry.claimTs(
+      createSchemaName,
+      `entities[${plan.entity.name}]`,
+      "Zod create schema",
+    );
+    registry.claimTs(
+      typeName,
+      `entities[${plan.entity.name}]`,
+      "Zod inferred type",
+    );
+    registry.claimTs(
+      createTypeName,
+      `entities[${plan.entity.name}]`,
+      "Zod inferred create type",
+    );
+
+    const fields: string[] = [];
+    const declaredId = Object.prototype.hasOwnProperty.call(
+      plan.entity.properties,
+      "id",
+    );
+    if (declaredId) {
+      fields.push(`  id: ${zodExpression(plan.entity.properties["id"])},`);
+    } else {
+      fields.push(`  id: z.string().uuid(),`);
+    }
+    fields.push(`  tenant_id: z.string(),`);
+    fields.push(`  source_system: z.string(),`);
+    fields.push(`  source_record_id: z.string(),`);
+    fields.push(`  source_location: z.string(),`);
+    for (const [key, prop] of plan.props) {
+      if (key === "id") continue;
+      const enumPlan = plan.enums.find((e) => e.propKey === key);
+      fields.push(`  ${key}: ${zodExpression(prop, enumPlan?.values)},`);
+    }
+    blocks.push(
+      `export const ${schemaName} = z.object({\n${fields.join("\n")}\n});`,
+    );
+    blocks.push(
+      `export const ${createSchemaName} = ${schemaName}.omit({ id: true });`,
+    );
+    blocks.push(`export type ${typeName} = z.infer<typeof ${schemaName}>;`);
+    blocks.push(
+      `export type ${createTypeName} = z.infer<typeof ${createSchemaName}>;`,
+    );
+  }
+
+  const sortedActions = [...actions].sort((a, b) =>
+    compareCodePoint(a.name, b.name),
+  );
+  for (const action of sortedActions) {
+    const path = `kinetic_actions[${action.name}]`;
+    const schemaName = `${pascalCase(action.name)}PayloadSchema`;
+    const typeName = `${pascalCase(action.name)}Payload`;
+    registry.claimTs(schemaName, path, "Zod payload schema");
+    registry.claimTs(typeName, path, "Zod inferred payload type");
+    const payloadKeys = Object.keys(action.payload ?? {}).sort(
+      compareCodePoint,
+    );
+    for (const key of payloadKeys) {
+      checkProperty(key, action.payload[key], `${path}.payload.${key}`);
+    }
+    const fields = payloadKeys.map((key) => {
+      const prop = action.payload[key];
+      const enumValues =
+        prop.type === "enum"
+          ? [...(prop.enum_values ?? [])].sort(compareCodePoint)
+          : undefined;
+      return `  ${key}: ${zodExpression(prop, enumValues)},`;
+    });
+    blocks.push(
+      `export const ${schemaName} = z.object({\n${fields.join("\n")}\n});`,
+    );
+    blocks.push(`export type ${typeName} = z.infer<typeof ${schemaName}>;`);
+  }
+
+  return `${lines.join("\n")}\n\n${blocks.join("\n\n")}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// Emitter
+// ---------------------------------------------------------------------------
+
+/** PostgreSQL target emitter (fail-closed, byte-stable). */
+export class PostgresTargetEmitter implements TargetEmitterPort {
+  readonly targetId = "postgres";
+  private readonly isProxy: IsProxyDetector;
+
+  constructor(options: PostgresTargetEmitterOptions) {
+    // Stored as-is; a missing/non-function detector is refused per-emit
+    // (fail closed) rather than at construction time.
+    this.isProxy = options?.isProxy as IsProxyDetector;
+  }
+
+  emit(doc: Validated<OntologyDocument>): Result<readonly EmittedFile[]> {
+    try {
+      return ok(this.build(doc));
+    } catch (cause) {
+      if (cause instanceof OntologyCodecError) return err(cause);
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "ontology",
+          `emission refused: ${safeEcho(cause instanceof Error ? cause.message : cause)}`,
+        ),
+      );
+    }
+  }
+
+  private build(doc: Validated<OntologyDocument>): readonly EmittedFile[] {
+    // 1. Fail-closed Proxy gate over the WHOLE tree BEFORE any reflection.
+    const state: WalkState = { nodes: 0 };
+    assertNotHostile(doc, "ontology", this.isProxy, state, 0);
+
+    // 2. Verify the validatedBrand symbol via its own-property descriptor.
+    let brandDesc: PropertyDescriptor | undefined;
+    try {
+      brandDesc = Object.getOwnPropertyDescriptor(doc, validatedBrand);
+    } catch {
+      brandDesc = undefined;
+    }
+    if (
+      !brandDesc ||
+      "get" in brandDesc ||
+      "set" in brandDesc ||
+      brandDesc.value !== "OntologyAst"
+    ) {
+      fail(
+        "HOSTILE_INPUT",
+        "ontology",
+        "the document lacks the validated AST brand (a raw OntologyDocument is refused)",
+      );
+    }
+
+    // 3. Unwrap via the descriptor, then check the required AST structure.
+    const ast = ownValue(doc, "value", "ontology") as OntologyDocument;
+    if (
+      !ast ||
+      typeof ast !== "object" ||
+      ast.schema_version !== "1.0" ||
+      !ast.access ||
+      !Array.isArray(ast.entities) ||
+      !Array.isArray(ast.links) ||
+      !Array.isArray(ast.kinetic_actions)
+    ) {
+      fail(
+        "MALFORMED_ONTOLOGY",
+        "ontology",
+        "the validated AST is missing required structural fields (access, entities, links, kinetic_actions) or has an invalid schema_version",
+      );
+    }
+
+    // 4. Canonical normalisation (throws OntologyCodecError on bounds /
+    //    hostile shapes; caught by emit and returned as err).
+    const normalized = normalizeOntologyAst(doc);
+
+    // 5. Unwrap the normalised wrapper through its descriptor.
+    const canonical = ownValue(
+      normalized as unknown as object,
+      "value",
+      "ontology.normalized",
+    ) as OntologyDocument;
+    if (canonical.entities.length > MAX_ENTITIES) {
+      fail(
+        "BOUNDS_EXCEEDED",
+        "ontology.entities",
+        `document has ${canonical.entities.length} entities, exceeding MAX_ENTITIES (${MAX_ENTITIES})`,
+      );
+    }
+
+    // 6. Identifier planning with collision + type + bound checks.
+    const registry = new NameRegistry();
+    const plans = canonical.entities.map((entity) =>
+      buildTablePlan(entity, registry),
+    );
+    plans.sort((a, b) => compareCodePoint(a.tableId, b.tableId));
+    planLinks(canonical.links, plans, registry);
+
+    // 7. Deterministic emission, sorted by path.
+    const schemaFile: EmittedFile = {
+      path: "schema.ts",
+      content: renderSchema(plans),
+    };
+    const contractsFile: EmittedFile = {
+      path: "contracts.ts",
+      content: renderContracts(plans, canonical.kinetic_actions, registry),
+    };
+    return [contractsFile, schemaFile].sort((a, b) =>
+      compareCodePoint(a.path, b.path),
+    );
+  }
+}
+
+/** Factory: constructs the PostgreSQL target emitter (isProxy is required). */
+export function createPostgresTargetEmitter(
+  options: PostgresTargetEmitterOptions,
+): TargetEmitterPort {
+  return new PostgresTargetEmitter(options);
+}

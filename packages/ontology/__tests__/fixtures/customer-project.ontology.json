@@ -1,0 +1,68 @@
+{
+  "schema_version": "1.0",
+  "access": {
+    "roles": {
+      "owner": ["general", "restricted"],
+      "finance_clerk": ["general"]
+    }
+  },
+  "entities": [
+    {
+      "name": "Customer",
+      "bounded_context": "intake",
+      "sensitivity_group": "general",
+      "identity_keys": ["email"],
+      "provenance": ["seed"],
+      "properties": {
+        "id": { "type": "uuid" },
+        "email": { "type": "string" },
+        "display_name": { "type": "string" },
+        "is_active": { "type": "boolean" }
+      }
+    },
+    {
+      "name": "Project",
+      "bounded_context": "projects",
+      "sensitivity_group": "restricted",
+      "identity_keys": ["project_code"],
+      "provenance": ["seed"],
+      "properties": {
+        "id": { "type": "uuid" },
+        "project_code": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "enum", "enum_values": ["open", "closed"] },
+        "budget": { "type": "number" }
+      }
+    }
+  ],
+  "links": [
+    {
+      "name": "HAS_PROJECT",
+      "from": "Customer",
+      "to": "Project",
+      "cardinality": "many_to_many",
+      "join": { "from_field": "id", "to_field": "id" }
+    }
+  ],
+  "kinetic_actions": [
+    {
+      "name": "stage_invoice_entry",
+      "bounded_context": "billing",
+      "target": "Project",
+      "allowed_roles": ["owner", "finance_clerk"],
+      "payload": {
+        "invoice_ref": { "type": "string" },
+        "amount": { "type": "number" }
+      },
+      "invariants": [
+        {
+          "scope": "target",
+          "field": "status",
+          "op": "neq",
+          "value": "closed"
+        },
+        { "scope": "entity", "field": "amount", "op": "gt", "value": 0 }
+      ]
+    }
+  ]
+}

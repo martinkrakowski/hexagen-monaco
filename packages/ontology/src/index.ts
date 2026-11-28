@@ -61,4 +61,13 @@ export {
   type OntologySourceDecodeOptions,
   type PlainObjectRead,
 } from "./core/OntologyCodec.js";
+export type {
+  EmittedFile,
+  TargetEmitterPort,
+} from "./core/TargetEmitterPort.js";
+export {
+  PostgresTargetEmitter,
+  createPostgresTargetEmitter,
+  type PostgresTargetEmitterOptions,
+} from "./core/PostgresTargetEmitter.js";
 export { decodeOntologyFromNode } from "./adapters/node/index.js";
