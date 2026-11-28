@@ -62,3 +62,9 @@ export {
   type PlainObjectRead,
 } from "./core/OntologyCodec.js";
 export { decodeOntologyFromNode } from "./adapters/node/index.js";
+export {
+  compileWorkOrders,
+  encodeBriefDataValue,
+  type WorkOrderBrief,
+  type WorkOrderKind,
+} from "./core/WorkOrderTarget.js";
