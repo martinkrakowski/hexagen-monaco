@@ -86,6 +86,12 @@ export const MAX_GROUPS_PER_ROLE = 32;
 export const MAX_IDENTITY_KEYS = 8;
 export const MAX_PROVENANCE = 16;
 export const MAX_ALLOWED_ROLES = 32;
+/**
+ * Hard cap on the own-key count of any untrusted plain object, enumerable or
+ * not. Non-enumerable own keys bypass the bounded `for...in` scan, so the
+ * total own-key count is refused against this bound before any per-key work.
+ */
+export const MAX_OBJECT_FIELDS = 64;
 
 /** Identifiers: ontology names must be safe in code, SQL and URLs. */
 const IDENTIFIER_RE = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
@@ -413,6 +419,62 @@ export function readDenseArray(
       );
     }
   }
+  // GUARD (break-and-restore target): only the indices and "length" may be
+  // own keys of a dense array. Prototype-polluting names are refused with
+  // PROTOTYPE_POLLUTION before any descriptor read; ANY other extra own key
+  // (enumerable or not) is refused with HOSTILE_INPUT. The own-key count is
+  // bounded first (a dense array of length <= maxLen can legitimately carry
+  // at most maxLen + 1 own keys), so an attacker-sized key list is refused
+  // before the walk.
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(val as Record<string, unknown>);
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while enumerating the own keys of the array at ${path}`,
+      ),
+    );
+  }
+  if (ownKeys.length > maxLen + 1) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        path,
+        `array at ${path} has ${ownKeys.length} own keys, exceeding the bound ${maxLen + 1}`,
+      ),
+    );
+  }
+  for (const key of ownKeys) {
+    if (key === "length") continue;
+    const index = Number(key);
+    if (
+      Number.isSafeInteger(index) &&
+      index >= 0 &&
+      index < len &&
+      String(index) === key
+    ) {
+      continue;
+    }
+    if (POLLUTING_KEYS.has(key)) {
+      return err(
+        new OntologyCodecError(
+          "PROTOTYPE_POLLUTION",
+          path,
+          `refusing prototype-polluting key "${safeEcho(key)}" on the array at ${path}`,
+        ),
+      );
+    }
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `array at ${path} carries an extra own key "${safeEcho(key)}" (only indices and "length" are permitted)`,
+      ),
+    );
+  }
   const items: unknown[] = [];
   for (let i = 0; i < len; i++) {
     let desc: PropertyDescriptor | undefined;
@@ -549,26 +611,34 @@ export function readPlainObject(
       ),
     );
   }
-  if (keys.length !== enumerableKeys.length) {
-    return err(
-      new OntologyCodecError(
-        "HOSTILE_INPUT",
-        path,
-        `object at ${path} carries non-enumerable own properties (count cannot be established cheaply)`,
-      ),
-    );
-  }
-  if (keys.length > maxKeys) {
+  // GUARD (break-and-restore target): the own-key count bound is enforced
+  // BEFORE any per-key descriptor read or record allocation. Non-enumerable
+  // own keys bypass the bounded `for...in` scan above (it counts enumerable
+  // keys only), so an object carrying many non-enumerable own keys is refused
+  // here against min(maxKeys, MAX_OBJECT_FIELDS) instead of slipping through
+  // to an attacker-sized key walk.
+  const keyBound = Math.min(maxKeys, MAX_OBJECT_FIELDS);
+  if (keys.length > keyBound) {
     return err(
       new OntologyCodecError(
         "BOUNDS_EXCEEDED",
         path,
-        `object at ${path} has ${keys.length} keys, exceeding ${maxKeys}`,
+        `object at ${path} has ${keys.length} own keys, exceeding the bound ${keyBound}`,
       ),
     );
   }
+  const enumerableSet = new Set(enumerableKeys);
   const record: Record<string, unknown> = {};
   for (const key of keys) {
+    if (!enumerableSet.has(key)) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          `object at ${path} carries the non-enumerable own key "${safeEcho(key)}"`,
+        ),
+      );
+    }
     const valueResult = readOwnDataProperty(raw, key, path, isProxy);
     if (!valueResult.success) return valueResult;
     record[key] = valueResult.value;
@@ -903,6 +973,18 @@ function validateInvariant(
       ),
     );
   }
+  // GUARD (break-and-restore target): `in` without a list is an operator/
+  // shape mismatch (brief §4) — refused with INCOMPATIBLE_OPERATOR, not
+  // deferred to the value check's INVALID_VALUE_TYPE.
+  if (invariant.op === "in" && !Array.isArray(invariant.value)) {
+    return err(
+      new OntologyCodecError(
+        "INCOMPATIBLE_OPERATOR",
+        `${path}.op`,
+        `operator "in" requires a list value, got a scalar at ${path}`,
+      ),
+    );
+  }
   if (!isValueCompatible(prop, invariant.op, invariant.value)) {
     return err(
       new OntologyCodecError(
@@ -1234,7 +1316,26 @@ function readInvariant(
   }
   const value = record["value"];
   let parsedValue: OntologyInvariant["value"];
-  if (Array.isArray(value)) {
+  // GUARD (break-and-restore target): the fail-closed Proxy gate runs BEFORE
+  // ANY reflection on the invariant value — including Array.isArray. A revoked
+  // Proxy passes the detector but throws on every reflection, so the
+  // Array.isArray read is also wrapped: a revoked Proxy must surface as
+  // HOSTILE_INPUT, never escape decodeOntology as a throw.
+  const valueGate = proxyGate(value, `${path}.value`, isProxy);
+  if (valueGate) return err(valueGate);
+  let isArray: boolean;
+  try {
+    isArray = Array.isArray(value);
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        `${path}.value`,
+        `reflection threw while inspecting the invariant value at ${path} (revoked Proxy)`,
+      ),
+    );
+  }
+  if (isArray) {
     const dense = readDenseArray(value, MAX_ENUM_VALUES, `${path}.value`, isProxy, counter);
     if (!dense.success) return dense;
     const parts: (string | number)[] = [];
@@ -1309,7 +1410,7 @@ function readKineticAction(
   if (!name.success) return name;
   const nameResult = registerUniqueName(seenNames, name.value, `${path}.name`);
   if (!nameResult.success) return nameResult;
-  const boundedContext = readBoundedString(
+  const boundedContext = readIdentifier(
     record["bounded_context"],
     `${path}.bounded_context`,
     isProxy,
@@ -1468,7 +1569,11 @@ function readEntity(
   let boundedContext: string | undefined;
   const bcRaw = record["bounded_context"];
   if (bcRaw !== undefined) {
-    const bcResult = readBoundedString(bcRaw, `${path}.bounded_context`, isProxy);
+    // GUARD (break-and-restore target): bounded_context is an identifier, not
+    // merely a bounded string — the identifier regex applies BEFORE the
+    // knownBoundedContexts membership check in validateBoundedContexts, so an
+    // invalid name cannot reach downstream emitters even when it is declared.
+    const bcResult = readIdentifier(bcRaw, `${path}.bounded_context`, isProxy);
     if (!bcResult.success) return bcResult;
     boundedContext = bcResult.value;
   }
@@ -1729,22 +1834,31 @@ function sortedRecord<T>(
 }
 
 /**
- * Normalise a validated AST to its canonical, byte-stable form: every list is
+ * Normalise a VALIDATED AST to its canonical, byte-stable form: every list is
  * sorted by code point (entities/links/actions by name, properties/payload by
  * key, roles by key, sensitivity groups / identity keys / enum values /
  * provenance / allowed_roles as sorted lists, invariants by a deterministic
  * composite key). Pure — the input is never mutated.
+ *
+ * GUARD (break-and-restore target): the property-key sort below. The input is
+ * the decoder's `Validated<OntologyDocument>` brand at the type level — a raw
+ * `OntologyDocument` is a compile error, so unvalidated input cannot be
+ * smuggled in without a cast.
  */
-export function normalizeOntologyAst(doc: OntologyDocument): OntologyDocument {
+export function normalizeOntologyAst(
+  doc: Validated<OntologyDocument>,
+): Validated<OntologyDocument> {
+  const ast = doc.value;
   const roles: Record<string, readonly string[]> = {};
-  for (const [role, groups] of Object.entries(doc.access.roles)) {
+  for (const [role, groups] of Object.entries(ast.access.roles)) {
     roles[role] = [...groups].sort(compareCodePoint);
   }
-  const entities = [...doc.entities]
+  const entities = [...ast.entities]
     .sort((a, b) => compareCodePoint(a.name, b.name))
     .map((entity) => {
       const properties: Record<string, OntologyProperty> = {};
-      for (const [key, prop] of Object.entries(entity.properties)) {
+      for (const key of Object.keys(entity.properties).sort(compareCodePoint)) {
+        const prop = entity.properties[key];
         properties[key] =
           prop.enum_values !== undefined
             ? { ...prop, enum_values: [...prop.enum_values].sort(compareCodePoint) }
@@ -1759,8 +1873,8 @@ export function normalizeOntologyAst(doc: OntologyDocument): OntologyDocument {
           : {}),
       };
     });
-  const links = [...doc.links].sort((a, b) => compareCodePoint(a.name, b.name));
-  const kineticActions = [...doc.kinetic_actions]
+  const links = [...ast.links].sort((a, b) => compareCodePoint(a.name, b.name));
+  const kineticActions = [...ast.kinetic_actions]
     .sort((a, b) => compareCodePoint(a.name, b.name))
     .map((action) => ({
       ...action,
@@ -1770,43 +1884,144 @@ export function normalizeOntologyAst(doc: OntologyDocument): OntologyDocument {
         compareCodePoint(invariantSortKey(a), invariantSortKey(b)),
       ),
     }));
-  return {
-    schema_version: doc.schema_version,
+  return markValidated({
+    schema_version: ast.schema_version,
     access: { roles: sortedRecord(roles) },
     entities,
     links,
     kinetic_actions: kineticActions,
-  };
+  });
 }
 
 function invariantSortKey(invariant: OntologyInvariant): string {
   return `${invariant.scope}\u0000${invariant.field}\u0000${invariant.op}\u0000${JSON.stringify(invariant.value)}`;
 }
 
-/** Stable JSON stringify: object keys are emitted in code-point order. */
-function stableStringify(value: unknown, indent: string): string {
-  const inner = `${indent}  `;
-  if (Array.isArray(value)) {
-    if (value.length === 0) return "[]";
-    const items = value.map((item) => `${inner}${stableStringify(item, inner)}`);
-    return `[\n${items.join(",\n")}\n${indent}]`;
-  }
-  if (typeof value === "object" && value !== null) {
-    const keys = Object.keys(value as Record<string, unknown>).sort(compareCodePoint);
-    if (keys.length === 0) return "{}";
-    const entries = keys.map(
-      (key) =>
-        `${inner}${JSON.stringify(key)}: ${stableStringify((value as Record<string, unknown>)[key], inner)}`,
+/**
+ * Serialization bounds: the walker refuses a value tree deeper than
+ * MAX_SERIALIZE_DEPTH (cyclic or adversarially nested casts) or larger than
+ * MAX_SERIALIZE_NODES before it can cause unbounded work or a stack overflow.
+ * A decoder-produced AST stays far below both.
+ */
+export const MAX_SERIALIZE_DEPTH = 32;
+export const MAX_SERIALIZE_NODES = 2048;
+
+interface SerializeBudget {
+  nodes: number;
+}
+
+/**
+ * Stable JSON stringify: object keys are emitted in code-point order. The
+ * walk is BOUNDED (depth + node budget) and NEVER invokes getters: every
+ * property value is read through its own data descriptor, and an accessor or
+ * absent own key is refused instead of read.
+ */
+function stableStringify(
+  value: unknown,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+): string {
+  if (depth > MAX_SERIALIZE_DEPTH) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      "",
+      `serialization depth exceeds MAX_SERIALIZE_DEPTH (${MAX_SERIALIZE_DEPTH})`,
     );
+  }
+  budget.nodes += 1;
+  if (budget.nodes > MAX_SERIALIZE_NODES) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      "",
+      `serialization exceeds MAX_SERIALIZE_NODES (${MAX_SERIALIZE_NODES})`,
+    );
+  }
+  const inner = `${indent}  `;
+  if (typeof value === "object" && value !== null) {
+    let isArray: boolean;
+    try {
+      isArray = Array.isArray(value);
+    } catch {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "",
+        "reflection threw while inspecting a serialized value (revoked Proxy)",
+      );
+    }
+    if (isArray) {
+      const arr = value as unknown[];
+      if (arr.length === 0) return "[]";
+      const items: string[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        let desc: PropertyDescriptor | undefined;
+        try {
+          desc = Object.getOwnPropertyDescriptor(arr, String(i));
+        } catch {
+          throw new OntologyCodecError(
+            "HOSTILE_INPUT",
+            "",
+            `reflection threw while reading index ${i} of a serialized array`,
+          );
+        }
+        if (!desc || "get" in desc || "set" in desc) {
+          throw new OntologyCodecError(
+            "HOSTILE_INPUT",
+            "",
+            `serialized array index ${i} is missing or an accessor (getters are never invoked)`,
+          );
+        }
+        items.push(`${inner}${stableStringify(desc.value, inner, depth + 1, budget)}`);
+      }
+      return `[\n${items.join(",\n")}\n${indent}]`;
+    }
+    let keys: string[];
+    try {
+      keys = Object.keys(value as Record<string, unknown>).sort(compareCodePoint);
+    } catch {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "",
+        "reflection threw while enumerating a serialized object",
+      );
+    }
+    if (keys.length === 0) return "{}";
+    const entries: string[] = [];
+    for (const key of keys) {
+      let desc: PropertyDescriptor | undefined;
+      try {
+        desc = Object.getOwnPropertyDescriptor(value, key);
+      } catch {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "",
+          `reflection threw while reading "${safeEcho(key)}" of a serialized object`,
+        );
+      }
+      if (!desc || "get" in desc || "set" in desc) {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "",
+          `serialized key "${safeEcho(key)}" is missing or an accessor (getters are never invoked)`,
+        );
+      }
+      entries.push(
+        `${inner}${JSON.stringify(key)}: ${stableStringify(desc.value, inner, depth + 1, budget)}`,
+      );
+    }
     return `{\n${entries.join(",\n")}\n${indent}}`;
   }
   return JSON.stringify(value);
 }
 
 /**
- * Serialise a validated AST deterministically: sorted keys at every level,
- * sorted lists — equal ASTs yield byte-identical output.
+ * Serialise a VALIDATED AST deterministically: sorted keys at every level,
+ * sorted lists — equal ASTs yield byte-identical output. The input must be
+ * the decoder's `Validated<OntologyDocument>` brand at the type level; at
+ * runtime the walk is bounded against cyclic / oversized / accessor-carrying
+ * casts and throws an `OntologyCodecError` (BOUNDS_EXCEEDED or HOSTILE_INPUT)
+ * if such a cast is handed in.
  */
-export function serializeOntologyAst(doc: OntologyDocument): string {
-  return stableStringify(doc, "");
+export function serializeOntologyAst(doc: Validated<OntologyDocument>): string {
+  return stableStringify(doc.value, "", 0, { nodes: 0 });
 }
