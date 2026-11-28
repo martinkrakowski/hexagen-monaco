@@ -1288,6 +1288,20 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@hexagen/ontology@workspace:packages/ontology":
+  version: 0.0.0-use.local
+  resolution: "@hexagen/ontology@workspace:packages/ontology"
+  dependencies:
+    "@typescript-eslint/eslint-plugin": "npm:^8.57.0"
+    "@typescript-eslint/parser": "npm:^8.57.0"
+    eslint: "npm:^8.57.0"
+    eslint-config-prettier: "npm:^10.1.8"
+    tsx: "npm:^4.21.0"
+    typescript: "npm:^5.4.5"
+    vitest: "npm:^4.1.9"
+  languageName: unknown
+  linkType: soft
+
 "@hexagen/orchestration@workspace:tools/orchestration":
   version: 0.0.0-use.local
   resolution: "@hexagen/orchestration@workspace:tools/orchestration"
