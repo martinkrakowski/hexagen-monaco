@@ -2304,12 +2304,29 @@ function normalizeInvariant(
     scope: ownFieldValue(invariant, "scope", path) as OntologyInvariantScope,
     field: ownFieldValue(invariant, "field", `${path}.field`) as string,
     op: ownFieldValue(invariant, "op", `${path}.op`) as OntologyInvariantOp,
-    value: ownFieldValue(
-      invariant,
-      "value",
-      `${path}.value`,
-    ) as OntologyInvariant["value"],
+    value: sortInvariantValue(
+      ownFieldValue(
+        invariant,
+        "value",
+        `${path}.value`,
+      ) as OntologyInvariant["value"],
+    ),
   };
+}
+
+/**
+ * Membership lists (`in` values) are order-insensitive sets, so their array
+ * form is sorted deterministically to keep the canonical AST byte-stable
+ * regardless of declaration order. Scalars are returned unchanged.
+ */
+function sortInvariantValue(
+  value: OntologyInvariant["value"],
+): OntologyInvariant["value"] {
+  if (!Array.isArray(value)) return value;
+  return [...value].sort((a, b) => {
+    if (typeof a === "number" && typeof b === "number") return a - b;
+    return compareCodePoint(String(a), String(b));
+  });
 }
 
 function invariantSortKey(invariant: OntologyInvariant): string {
@@ -2381,7 +2398,8 @@ function normalizeKineticAction(
  * Normalise a VALIDATED AST to its canonical, byte-stable form: every list is
  * sorted by code point (entities/links/actions by name, properties/payload by
  * key, roles by key, identity keys / enum values / provenance / allowed_roles
- * as sorted lists, invariants by a deterministic composite key). Pure — the
+ * as sorted lists, invariants by a deterministic composite key, and `in`
+ * membership value arrays as sorted lists). Pure — the
  * input is never mutated.
  *
  * GUARD (break-and-restore target): the shaped walk below. The walker knows

@@ -15,13 +15,7 @@ export type {
   Result,
   Validated,
 } from "./core/OntologyAst.js";
-export {
-  err,
-  markValidated,
-  ok,
-  OntologyCodecError,
-  validatedBrand,
-} from "./core/OntologyAst.js";
+export { err, ok, OntologyCodecError } from "./core/OntologyAst.js";
 export type { OntologyCodecErrorCode } from "./core/OntologyAst.js";
 export {
   compareCodePoint,
@@ -71,3 +65,10 @@ export {
   type PostgresTargetEmitterOptions,
 } from "./core/PostgresTargetEmitter.js";
 export { decodeOntologyFromNode } from "./adapters/node/index.js";
+export {
+  compileWorkOrders,
+  encodeBriefDataValue,
+  serializeBriefJson,
+  type WorkOrderBrief,
+  type WorkOrderKind,
+} from "./core/WorkOrderTarget.js";
