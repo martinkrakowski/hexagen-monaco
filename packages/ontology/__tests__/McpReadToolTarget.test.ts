@@ -135,14 +135,14 @@ describe("McpReadToolTarget — positive compilation", () => {
     expect(project?.readOnly).toBe(true);
   });
 
-  it("mcp_read_tools_cites_provenance_and_provenance_fields", () => {
+  it("mcp_read_tools_omits_provenance_and_cites_provenance_fields", () => {
     const result = compileMcpReadTools(decodeFixture(), {
       isProxy: types.isProxy,
     });
     expect(result.success).toBe(true);
     if (!result.success) return;
     for (const descriptor of result.value) {
-      expect(descriptor.provenance).toEqual(["seed"]);
+      expect("provenance" in descriptor).toBe(false);
       expect(descriptor.provenanceFields).toEqual([
         "source_system",
         "source_record_id",

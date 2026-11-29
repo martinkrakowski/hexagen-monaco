@@ -44,9 +44,6 @@
       "type": "object"
     },
     "name": "read_customer",
-    "provenance": [
-      "seed"
-    ],
     "provenanceFields": [
       "source_system",
       "source_record_id",
@@ -106,9 +103,6 @@
       "type": "object"
     },
     "name": "read_project",
-    "provenance": [
-      "seed"
-    ],
     "provenanceFields": [
       "source_system",
       "source_record_id",

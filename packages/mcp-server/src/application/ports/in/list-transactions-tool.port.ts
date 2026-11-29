@@ -16,11 +16,16 @@ import type { Result } from "@hexagen/shared";
  */
 export interface ListTransactionsToolInput {
   status?: TransactionStatus;
+  limit?: number;
+  offset?: number;
 }
 
 export interface ListTransactionsToolResult {
   transactions: Transaction[];
   count: number;
+  total: number;
+  limit: number;
+  offset: number;
   filtered_by_status?: TransactionStatus;
 }
 

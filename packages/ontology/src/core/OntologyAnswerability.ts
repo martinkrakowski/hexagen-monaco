@@ -75,7 +75,7 @@ export interface AnswerabilityCounts {
 /** Full answerability report for one query. */
 export interface AnswerabilityReport {
   readonly status: AnswerabilitySummaryStatus;
-  readonly role: string | null;
+  readonly role: string;
   readonly entries: readonly AnswerabilityEntry[];
   readonly counts: AnswerabilityCounts;
 }
@@ -607,7 +607,7 @@ function canonicalKey(ref: AnswerabilityRef): string {
 export function checkAnswerability(
   doc: Validated<OntologyDocument>,
   query: AnswerabilityQuery,
-  role?: string,
+  role: string | null | undefined,
 ): Result<AnswerabilityReport, OntologyCodecError> {
   let normalized: Validated<OntologyDocument>;
   try {
@@ -629,25 +629,26 @@ export function checkAnswerability(
   }
   const ast = normalized.value;
 
-  // Validate the role before touching the query: an unknown role is a
-  // refusal, never "everything is not_readable".
-  let roleName: string | null = null;
-  let roleGroups: readonly string[] = [];
-  if (role !== undefined) {
-    const idResult = readIdentifier(role, "role");
-    if (!idResult.success) return err(idResult.error);
-    roleName = idResult.value;
-    if (!Object.prototype.hasOwnProperty.call(ast.access.roles, roleName)) {
-      return err(
-        new OntologyCodecError(
-          "UNKNOWN_ROLE",
-          "role",
-          `role ${JSON.stringify(roleName)} is not declared in access.roles`,
-        ),
-      );
-    }
-    roleGroups = ast.access.roles[roleName];
+  // Validate the role before touching the query: a missing, null, or unknown
+  // role is a refusal, never "everything is not_readable".
+  if (role === undefined || role === null) {
+    return err(
+      new OntologyCodecError("MALFORMED_ONTOLOGY", "role", "role is required"),
+    );
   }
+  const idResult = readIdentifier(role, "role");
+  if (!idResult.success) return err(idResult.error);
+  const roleName: string = idResult.value;
+  if (!Object.prototype.hasOwnProperty.call(ast.access.roles, roleName)) {
+    return err(
+      new OntologyCodecError(
+        "UNKNOWN_ROLE",
+        "role",
+        `role ${JSON.stringify(roleName)} is not declared in access.roles`,
+      ),
+    );
+  }
+  const roleGroups: readonly string[] = ast.access.roles[roleName];
 
   let queryResult: Result<readonly AnswerabilityRef[], OntologyCodecError>;
   try {
@@ -683,9 +684,7 @@ export function checkAnswerability(
     let status: AnswerabilityRefStatus;
     if (ref.kind === "entity") {
       const entity = byName.get(ref.entity);
-      if (entity === undefined) {
-        status = "missing";
-      } else if (roleName !== null && !readable(entity.sensitivity_group)) {
+      if (entity === undefined || !readable(entity.sensitivity_group)) {
         status = "not_readable";
       } else {
         status = "covered";
@@ -706,8 +705,8 @@ export function checkAnswerability(
         entity === undefined ||
         !Object.prototype.hasOwnProperty.call(entity.properties, ref.field)
       ) {
-        status = "missing";
-      } else if (roleName !== null && !readable(entity.sensitivity_group)) {
+        status = "not_readable";
+      } else if (!readable(entity.sensitivity_group)) {
         status = "not_readable";
       } else {
         status = "covered";
@@ -732,11 +731,10 @@ export function checkAnswerability(
         fromEntity === undefined ||
         toEntity === undefined
       ) {
-        status = "missing";
+        status = "not_readable";
       } else if (
-        roleName !== null &&
-        (!readable(fromEntity.sensitivity_group) ||
-          !readable(toEntity.sensitivity_group))
+        !readable(fromEntity.sensitivity_group) ||
+        !readable(toEntity.sensitivity_group)
       ) {
         status = "not_readable";
       } else {
@@ -755,11 +753,10 @@ export function checkAnswerability(
     const action = actionsByName.get(ref.action);
     const target = action === undefined ? undefined : byName.get(action.target);
     if (action === undefined || target === undefined) {
-      status = "missing";
+      status = "not_readable";
     } else if (
-      roleName !== null &&
-      (!action.allowed_roles.includes(roleName) ||
-        !readable(target.sensitivity_group))
+      !action.allowed_roles.includes(roleName) ||
+      !readable(target.sensitivity_group)
     ) {
       status = "not_readable";
     } else {
