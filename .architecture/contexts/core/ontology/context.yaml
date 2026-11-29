@@ -30,6 +30,16 @@ layers:
       - OntologyDriftReport
       - OntologyDriftEntry
       - OntologyDriftKind
+      - checkAnswerability
+      - MAX_ANSWERABILITY_REFS
+      - AnswerabilityQuery
+      - AnswerabilityRef
+      - AnswerabilityRefKind
+      - AnswerabilityRefStatus
+      - AnswerabilitySummaryStatus
+      - AnswerabilityEntry
+      - AnswerabilityCounts
+      - AnswerabilityReport
   infrastructure:
     adapters:
       - decodeOntologyFromNode

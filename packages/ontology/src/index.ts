@@ -80,6 +80,18 @@ export type {
   OntologyFileReader,
 } from "./core/OntologyDrift.js";
 export {
+  checkAnswerability,
+  MAX_ANSWERABILITY_REFS,
+  type AnswerabilityCounts,
+  type AnswerabilityEntry,
+  type AnswerabilityQuery,
+  type AnswerabilityRef,
+  type AnswerabilityRefKind,
+  type AnswerabilityRefStatus,
+  type AnswerabilityReport,
+  type AnswerabilitySummaryStatus,
+} from "./core/OntologyAnswerability.js";
+export {
   checkOntologyDiskDrift,
   decodeOntologyFromNode,
   type OntologyDiskDriftOptions,
