@@ -44,7 +44,10 @@ function expectHostile(fn: () => unknown, path?: string): OntologyCodecError {
     fn();
     throw new Error("expected the call to be refused");
   } catch (cause) {
-    assert.ok(cause instanceof OntologyCodecError, `not typed: ${String(cause)}`);
+    assert.ok(
+      cause instanceof OntologyCodecError,
+      `not typed: ${String(cause)}`,
+    );
     assert.equal(cause.code, "HOSTILE_INPUT");
     if (path !== undefined) assert.equal(cause.path, path);
     return cause;
@@ -56,7 +59,11 @@ function expectErr(
   code: string,
   path: string,
 ): OntologyCodecError {
-  assert.equal(result.success, false, `expected err, got ${JSON.stringify(result)}`);
+  assert.equal(
+    result.success,
+    false,
+    `expected err, got ${JSON.stringify(result)}`,
+  );
   const error = result.error as OntologyCodecError;
   assert.ok(error instanceof OntologyCodecError);
   assert.equal(error.code, code);
@@ -85,7 +92,9 @@ function docWith(
   } as unknown as OntologyDocument;
 }
 
-function actionWith(patch: Partial<OntologyKineticAction>): OntologyKineticAction {
+function actionWith(
+  patch: Partial<OntologyKineticAction>,
+): OntologyKineticAction {
   return {
     name: "send_email",
     bounded_context: "intake",
@@ -144,16 +153,32 @@ describe("OntologyInputValidation", () => {
 
   it("refuses_null_and_array_like_collections_in_normalizeOntologyAst", () => {
     const withNullEntities = markValidated(docWith({ entities: null }));
-    expectHostile(() => normalizeOntologyAst(withNullEntities), "ontology.entities");
+    expectHostile(
+      () => normalizeOntologyAst(withNullEntities),
+      "ontology.entities",
+    );
 
     const withNullLinks = markValidated(docWith({ links: null }));
     expectHostile(() => normalizeOntologyAst(withNullLinks), "ontology.links");
 
-    const withNullActions = markValidated(
-      docWith({ kinetic_actions: null }),
-    );
+    const withNullActions = markValidated(docWith({ kinetic_actions: null }));
     expectHostile(
       () => normalizeOntologyAst(withNullActions),
+      "ontology.kinetic_actions",
+    );
+
+    // Empty array-like objects ({ length: 0 }) are also refused at the
+    // exact path — they are not dense arrays.
+    const arrayLikeLinks = markValidated(
+      docWith({ links: { length: 0 } as never }),
+    );
+    expectHostile(() => normalizeOntologyAst(arrayLikeLinks), "ontology.links");
+
+    const arrayLikeActions = markValidated(
+      docWith({ kinetic_actions: { length: 0 } as never }),
+    );
+    expectHostile(
+      () => normalizeOntologyAst(arrayLikeActions),
       "ontology.kinetic_actions",
     );
 
@@ -192,6 +217,29 @@ describe("OntologyInputValidation", () => {
     expectHostile(
       () => normalizeOntologyAst(withNullInvariants),
       "ontology.kinetic_actions[0].invariants",
+    );
+
+    // An empty array-like ({ length: 0 }) inside invariant.value is
+    // refused at the exact field path.
+    const withArrayLikeValue = markValidated(
+      docWith({
+        kinetic_actions: [
+          actionWith({
+            invariants: [
+              {
+                scope: "entity",
+                field: "status",
+                op: "in",
+                value: { length: 0 } as never,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    expectHostile(
+      () => normalizeOntologyAst(withArrayLikeValue),
+      "ontology.kinetic_actions[0].invariants[0].value",
     );
 
     // A cyclic shared array inside invariant.value is refused.
@@ -304,6 +352,35 @@ describe("OntologyInputValidation", () => {
       "HOSTILE_INPUT",
       "timeout",
     );
+  });
+
+  it("returns_typed_hostile_input_when_the_proposal_entry_point_catches_an_unreadable_value", () => {
+    const decoded = decodeSchemaSnapshot(snapshotRaw(), { isProxy });
+    assert.equal(decoded.success, true);
+    if (!decoded.success) return;
+
+    // A document whose `entities` getter throws an object that resists both
+    // String() (throwing Symbol.toPrimitive) and `.message` (throwing
+    // getter): the catch handler of the proposal entry point must not throw
+    // while formatting the cause and must still return the typed
+    // HOSTILE_INPUT error.
+    const doc = docWith();
+    const hostile = {
+      [Symbol.toPrimitive]: (): never => {
+        throw new Error("toPrimitive boom");
+      },
+      get message(): never {
+        throw new Error("message boom");
+      },
+    };
+    Object.defineProperty(doc, "entities", {
+      get() {
+        throw hostile;
+      },
+      enumerable: true,
+    });
+    const result = proposeLinks(markValidated(doc), decoded.value);
+    expectErr(result, "HOSTILE_INPUT", "proposeLinks");
   });
 
   it("preserves_byte_identical_canonical_serialization_for_customer_project_fixture", async () => {

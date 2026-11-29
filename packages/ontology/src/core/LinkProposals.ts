@@ -763,11 +763,21 @@ export function proposeLinks(
     return proposeLinksInner(docResult.value, snapResult.value, options);
   } catch (cause) {
     if (cause instanceof OntologyCodecError) return err(cause);
+    // Formatting the caught value must never throw either: a hostile value
+    // can carry a throwing `message` getter or a throwing
+    // `Symbol.toPrimitive`, so the formatting runs inside its own guard and
+    // falls back to a constant message.
+    let detail: string;
+    try {
+      detail = cause instanceof Error ? cause.message : String(cause);
+    } catch {
+      detail = "an unreadable thrown value";
+    }
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         "proposeLinks",
-        `link proposal refused: ${cause instanceof Error ? cause.message : String(cause)}`,
+        `link proposal refused: ${detail}`,
       ),
     );
   }
