@@ -10,10 +10,10 @@ import {
   MAX_ENUM_VALUES,
   MAX_SERIALIZE_NODES,
   OntologyCodecError,
-  markValidated,
   normalizeOntologyAst,
   type OntologyDocument,
 } from "../src/index.js";
+import { markValidated } from "../src/core/OntologyAst.js";
 
 /** Enum properties, each with exactly MAX_ENUM_VALUES values (per-array bound
  * respected) — total = N arrays + N * 64 elements. */
