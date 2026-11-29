@@ -59,6 +59,14 @@ function isPlainObject(value: unknown): value is PlainObject {
 }
 
 /**
+ * Reads an allowed field through its own data descriptor only, so values
+ * inherited from a prototype chain are never picked up.
+ */
+function ownValue(record: PlainObject, key: string): unknown {
+  return Object.getOwnPropertyDescriptor(record, key)?.value;
+}
+
+/**
  * ListTransactionsToolUseCase — List all transactions via MCP
  *
  * Allows AI agents to query all transactions, optionally filtered by status
@@ -84,7 +92,7 @@ export class ListTransactionsToolUseCase implements ListTransactionsToolPort {
       }
 
       let status: ListTransactionsToolInput["status"];
-      const rawStatus = input.status;
+      const rawStatus = ownValue(input, "status");
       if (rawStatus !== undefined) {
         if (
           typeof rawStatus !== "string" ||
@@ -100,7 +108,7 @@ export class ListTransactionsToolUseCase implements ListTransactionsToolPort {
         status = rawStatus as ListTransactionsToolInput["status"];
       }
 
-      const rawLimit = input.limit;
+      const rawLimit = ownValue(input, "limit");
       const limit =
         rawLimit === undefined ? DEFAULT_LIST_LIMIT : rawLimit;
       if (
@@ -118,7 +126,7 @@ export class ListTransactionsToolUseCase implements ListTransactionsToolPort {
         };
       }
 
-      const rawOffset = input.offset;
+      const rawOffset = ownValue(input, "offset");
       const offset = rawOffset === undefined ? 0 : rawOffset;
       if (
         typeof offset !== "number" ||

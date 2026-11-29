@@ -45,6 +45,14 @@ function isPlainObject(value: unknown): value is PlainObject {
   return true;
 }
 
+/**
+ * Reads an allowed field through its own data descriptor only, so values
+ * inherited from a prototype chain are never picked up.
+ */
+function ownValue(record: PlainObject, key: string): unknown {
+  return Object.getOwnPropertyDescriptor(record, key)?.value;
+}
+
 export const listTransactionsTool: ToolDefinition = {
   name: "hexagen_list_transactions",
   description: "List all transactions with optional status filter",
@@ -80,7 +88,7 @@ export const listTransactionsTool: ToolDefinition = {
       };
     }
 
-    const rawStatus = args.status;
+    const rawStatus = ownValue(args, "status");
     let status:
       | "pending"
       | "speculative"
@@ -103,7 +111,7 @@ export const listTransactionsTool: ToolDefinition = {
       status = rawStatus as "pending" | "speculative" | "committed" | "rolled_back";
     }
 
-    const rawLimit = args.limit;
+    const rawLimit = ownValue(args, "limit");
     if (rawLimit !== undefined) {
       if (
         typeof rawLimit !== "number" ||
@@ -124,7 +132,7 @@ export const listTransactionsTool: ToolDefinition = {
       }
     }
 
-    const rawOffset = args.offset;
+    const rawOffset = ownValue(args, "offset");
     if (rawOffset !== undefined) {
       if (
         typeof rawOffset !== "number" ||

@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { TransactionManagerPort } from "@hexagen/transaction-system";
-import { ListTransactionsToolUseCase } from "../../src/application/use-cases/list-transactions-tool.use-case.js";
+import { ListTransactionsToolUseCase, DEFAULT_LIST_LIMIT } from "../../src/application/use-cases/list-transactions-tool.use-case.js";
 import type { Transaction } from "@hexagen/transaction-system";
 
 function makeManager(
@@ -59,6 +59,32 @@ describe("ListTransactionsToolUseCase", () => {
     expect(result.success).toBe(true);
     expect(seen).toBe("pending");
     expect(result.success && result.value.filtered_by_status).toBe("pending");
+  });
+
+  it("ignores_inherited_status_limit_and_offset_values", async () => {
+    const useCase = new ListTransactionsToolUseCase(
+      makeManager((seenStatus) => {
+        expect(seenStatus).toBeUndefined();
+        return ITEMS;
+      }),
+    );
+    const proto = Object.prototype as unknown as Record<string, unknown>;
+    proto.status = "pending";
+    proto.limit = 10;
+    proto.offset = 5;
+    try {
+      const result = await useCase.execute({} as never);
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.value.limit).toBe(DEFAULT_LIST_LIMIT);
+      expect(result.value.offset).toBe(0);
+      expect(result.value.filtered_by_status).toBeUndefined();
+      expect(result.value.total).toBe(120);
+    } finally {
+      delete proto.status;
+      delete proto.limit;
+      delete proto.offset;
+    }
   });
 
   it("refuses_non_plain_object_null_and_throwing_getter_input", async () => {

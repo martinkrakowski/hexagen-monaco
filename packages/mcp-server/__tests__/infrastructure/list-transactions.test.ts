@@ -80,6 +80,28 @@ describe("listTransactionsTool.handler", () => {
     }
   });
 
+  it("handler_ignores_inherited_status_limit_and_offset_values", async () => {
+    const proto = Object.prototype as unknown as Record<string, unknown>;
+    proto.status = "pending";
+    proto.limit = 10;
+    proto.offset = 5;
+    try {
+      const { deps, execute } = makeDeps();
+      const response = await listTransactionsTool.handler({}, deps);
+      expect(response.isError).toBeUndefined();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledWith({
+        status: undefined,
+        limit: undefined,
+        offset: undefined,
+      });
+    } finally {
+      delete proto.status;
+      delete proto.limit;
+      delete proto.offset;
+    }
+  });
+
   it("handler_refuses_invalid_status_and_pagination_bounds", async () => {
     for (const args of [
       { status: "failed" },
