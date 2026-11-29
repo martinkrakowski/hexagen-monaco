@@ -270,20 +270,41 @@ function readTargetFilePinned(
       );
     }
     try {
-      const buffer = Buffer.alloc(targetStat.size);
+      // Read through EOF, not merely to the size captured by fstat: a
+      // concurrent append after the stat would otherwise be truncated off
+      // the comparison and could read as "converged" while the on-disk file
+      // has extra bytes. Past the stat size we keep reading (in chunks)
+      // until the descriptor reports EOF.
+      const parts: Buffer[] = [];
       let offset = 0;
-      while (offset < buffer.length) {
-        const bytesRead = readSync(
-          fd,
-          buffer,
-          offset,
-          buffer.length - offset,
-          offset,
-        );
+      for (;;) {
+        const remaining = targetStat.size - offset;
+        const length =
+          remaining > 0
+            ? Math.min(READ_CHUNK_BYTES, remaining)
+            : READ_CHUNK_BYTES;
+        const chunk = Buffer.alloc(length);
+        const bytesRead = readSync(fd, chunk, 0, length, offset);
         if (bytesRead === 0) break;
+        parts.push(chunk.subarray(0, bytesRead));
         offset += bytesRead;
       }
-      return ok({ exists: true, content: buffer.toString("utf8") });
+      // Strict UTF-8 decoding: lossy `Buffer.toString("utf8")` maps invalid
+      // bytes to the same U+FFFD as valid emitted content containing that
+      // character, so a corrupted file could compare equal. Malformed
+      // input fails closed instead of ever reading as "converged".
+      let content: string;
+      try {
+        content = new TextDecoder("utf8", { fatal: true }).decode(
+          Buffer.concat(parts),
+        );
+      } catch {
+        return hostile(
+          relativePath,
+          "on-disk target is not valid UTF-8 (refusing lossy replacement-character decoding)",
+        );
+      }
+      return ok({ exists: true, content });
     } catch (cause) {
       return err(openError(cause, relativePath, "HOSTILE_INPUT"));
     }

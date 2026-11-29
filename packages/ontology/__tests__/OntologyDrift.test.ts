@@ -5,7 +5,8 @@
 // the SPECIFIC error code of its hostile path. Every failure path must fail
 // closed: the check never throws and never reports "converged" on an error.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { fstatSync } from "node:fs";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as nodePath from "node:path";
@@ -23,6 +24,14 @@ import {
   type EmittedFile,
   type TargetEmitterPort,
 } from "../src/index.js";
+
+// Passthrough mock of node:fs: every binding behaves exactly like the real
+// module except where a test explicitly overrides one call, which lets the
+// stat→read race (a file growing after fstat) be simulated deterministically.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, fstatSync: vi.fn(actual.fstatSync) };
+});
 
 const KNOWN_BOUNDED_CONTEXTS = new Set(["intake", "projects", "billing"]);
 const FIXTURE_PATH = fileURLToPath(
@@ -348,6 +357,74 @@ describe("ontology drift check (HXO7)", () => {
         await outDir.cleanup();
       }
     } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("drift_check_fails_closed_when_on_disk_target_is_not_valid_utf8", async () => {
+    const dir = await tempdir("bad-utf8");
+    try {
+      // Emitted content contains U+FFFD; the on-disk file is a lone invalid
+      // byte 0xFF, which lossy Buffer.toString("utf8") would decode to the
+      // same U+FFFD and falsely read as converged.
+      await writeFile(
+        nodePath.join(dir.path, "schema.ts"),
+        Buffer.from([0xff]),
+      );
+      const result = await checkOntologyDiskDrift({
+        ...diskDriftOptions(dir.path),
+        emitters: [
+          staticEmitter("utf8", [{ path: "schema.ts", content: "\uFFFD" }]),
+        ],
+      });
+      expectErr(result, "HOSTILE_INPUT");
+      expect((result as { error: OntologyCodecError }).error.path).toBe(
+        "schema.ts",
+      );
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("drift_check_detects_content_appended_after_fstat_instead_of_reading_converged", async () => {
+    const dir = await tempdir("growth");
+    try {
+      const emitted = "export {};\n";
+      // Simulate the race: the file on disk already contains the emitted
+      // content PLUS appended bytes, but fstat reports only the pre-append
+      // size, so a read capped at the stat size would compare as converged
+      // while the on-disk file has extra bytes.
+      await writeFile(
+        nodePath.join(dir.path, "schema.ts"),
+        emitted + "grew-after-stat",
+      );
+      const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(fstatSync).mockImplementationOnce((fd) => {
+        const stat = actual.fstatSync(fd as number);
+        stat.size = Buffer.byteLength(emitted);
+        return stat;
+      });
+      const result = await checkOntologyDiskDrift({
+        ...diskDriftOptions(dir.path),
+        emitters: [
+          staticEmitter("one", [{ path: "schema.ts", content: emitted }]),
+        ],
+      });
+      vi.mocked(fstatSync).mockReset();
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.value.status).toBe("drift");
+        expect(result.value.entries).toEqual([
+          {
+            path: "schema.ts",
+            kind: "modified",
+            expectedBytes: expect.any(Number),
+            actualBytes: expect.any(Number),
+          },
+        ]);
+      }
+    } finally {
+      vi.mocked(fstatSync).mockReset();
       await dir.cleanup();
     }
   });
