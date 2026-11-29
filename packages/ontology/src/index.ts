@@ -103,3 +103,13 @@ export {
   type WorkOrderBrief,
   type WorkOrderKind,
 } from "./core/WorkOrderTarget.js";
+export {
+  compileMcpReadTools,
+  createMcpReadToolEmitter,
+  deterministicPrettyJson,
+  McpReadToolEmitter,
+  type McpReadToolDescriptor,
+  type McpReadToolInputSchema,
+  type McpReadToolPropertySchema,
+  type McpReadToolTargetOptions,
+} from "./core/McpReadToolTarget.js";
