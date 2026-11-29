@@ -23,3 +23,8 @@ export function decodeOntologyFromNode(
 ): Result<Validated<OntologyDocument>> {
   return decodeOntology(raw, { ...options, isProxy: types.isProxy });
 }
+
+export {
+  checkOntologyDiskDrift,
+  type OntologyDiskDriftOptions,
+} from "./drift.js";
