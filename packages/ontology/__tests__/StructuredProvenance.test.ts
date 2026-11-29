@@ -751,7 +751,7 @@ describe("structured provenance — refusals", () => {
 
   it("refuses_oversized_forged_document", () => {
     // An ignored extra array carrying more nodes than the preflight node
-    // bound is refused by the clone walk before any unbounded work.
+    // bound is refused by the clone walk — the walk stops at the node bound.
     const entity = handBuiltEntity([tableEntry()]);
     (entity as Record<string, unknown>).extra = new Array(
       MAX_CLONE_NODES + 1,
@@ -761,6 +761,21 @@ describe("structured provenance — refusals", () => {
     expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
     const serializeThrown = serializeError(doc);
     expect(serializeThrown.code).toBe("HOSTILE_INPUT");
+  });
+
+  it("refuses_map_set_and_arraybuffer_in_ignored_field", () => {
+    // structuredClone would copy Map, Set and ArrayBuffer without the clone
+    // walk seeing their contents, so the preflight refuses them outright.
+    const cases: unknown[] = [new Map(), new Set(), new ArrayBuffer(8)];
+    for (const ignored of cases) {
+      const entity = handBuiltEntity([tableEntry()]);
+      (entity as Record<string, unknown>).extra = ignored;
+      const doc = handBuiltDoc(entity);
+      const normalizeThrown = normalizeError(doc);
+      expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+      const serializeThrown = serializeError(doc);
+      expect(serializeThrown.code).toBe("HOSTILE_INPUT");
+    }
   });
 
   it("refuses sparse structured_provenance array", () => {

@@ -2348,6 +2348,21 @@ function assertPlainData(
   if (value === null || typeof value !== "object") {
     return;
   }
+  // structuredClone would copy Map, Set, ArrayBuffer, typed arrays, Date and
+  // class instances without the walk seeing their contents, so anything whose
+  // prototype is not exactly a plain (or array) prototype is refused.
+  const proto = Object.getPrototypeOf(value);
+  if (
+    proto !== Object.prototype &&
+    proto !== Array.prototype &&
+    proto !== null
+  ) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      "document is not plain data",
+    );
+  }
   if (seen.has(value)) {
     return;
   }
