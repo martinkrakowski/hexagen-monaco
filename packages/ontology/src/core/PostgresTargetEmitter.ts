@@ -202,6 +202,34 @@ function ownValue(container: object, key: string, path: string): unknown {
   return desc.value;
 }
 
+/**
+ * Structural AST gate over OWN property descriptors only: an inherited
+ * getter is never invoked, and an unexpected prototype is refused outright.
+ */
+function hasOwnAstStructure(ast: object): boolean {
+  const proto = Object.getPrototypeOf(ast);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const read = (key: string): unknown => {
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(ast, key);
+    } catch {
+      return undefined;
+    }
+    if (!desc || "get" in desc || "set" in desc) return undefined;
+    return desc.value;
+  };
+  const access = read("access");
+  return (
+    read("schema_version") === "1.0" &&
+    access !== undefined &&
+    access !== null &&
+    Array.isArray(read("entities")) &&
+    Array.isArray(read("links")) &&
+    Array.isArray(read("kinetic_actions"))
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Naming
 // ---------------------------------------------------------------------------
@@ -917,17 +945,11 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
       );
     }
 
-    // 3. Unwrap via the descriptor, then check the required AST structure.
+    // 3. Unwrap via the descriptor, then check the required AST structure
+    //    through OWN property descriptors — an inherited getter is never
+    //    invoked and an unexpected prototype is refused outright.
     const ast = ownValue(doc, "value", "ontology") as OntologyDocument;
-    if (
-      !ast ||
-      typeof ast !== "object" ||
-      ast.schema_version !== "1.0" ||
-      !ast.access ||
-      !Array.isArray(ast.entities) ||
-      !Array.isArray(ast.links) ||
-      !Array.isArray(ast.kinetic_actions)
-    ) {
+    if (!ast || typeof ast !== "object" || !hasOwnAstStructure(ast)) {
       fail(
         "MALFORMED_ONTOLOGY",
         "ontology",

@@ -392,6 +392,26 @@ describe("PostgresTargetEmitter — fail-closed refusals", () => {
     expectErr(emitter.emit(badVersion), "MALFORMED_ONTOLOGY");
   });
 
+  it("postgres_emitter_never_invokes_inherited_ast_getters", () => {
+    // The structural check reads own-property descriptors only: an inherited
+    // getter must never be invoked (fail closed as MALFORMED_ONTOLOGY).
+    let getterInvoked = false;
+    const astProto = {
+      get schema_version(): string {
+        getterInvoked = true;
+        return "1.0";
+      },
+    };
+    const inherited = Object.assign(Object.create(astProto), {
+      access: { roles: { owner: ["general"] } },
+      entities: [],
+      links: [],
+      kinetic_actions: [],
+    }) as unknown as OntologyDocument;
+    expectErr(emitter.emit(markValidated(inherited)), "MALFORMED_ONTOLOGY");
+    expect(getterInvoked).toBe(false);
+  });
+
   it("postgres_emitter_fails_on_emitted_identifier_collision", () => {
     // `UserProfile` and `user_profile` both snake-case to `user_profile`.
     const colliding = markValidated(
