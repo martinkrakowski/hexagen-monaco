@@ -27,6 +27,7 @@
 import type {
   IsProxyDetector,
   OntologyCardinality,
+  OntologyCertificationStatus,
   OntologyDocument,
   OntologyEntity,
   OntologyInvariant,
@@ -128,6 +129,11 @@ const SUPPORTED_INVARIANT_OPS: ReadonlySet<string> = new Set([
   "lt",
   "lte",
   "in",
+]);
+
+const SUPPORTED_CERTIFICATION_STATUSES: ReadonlySet<string> = new Set([
+  "draft",
+  "certified",
 ]);
 
 const SCHEMA_VERSION = "1.0";
@@ -1184,6 +1190,31 @@ function validateOntologySemantics(
 // Decoding
 // ---------------------------------------------------------------------------
 
+/**
+ * Read the OPTIONAL `certification_status` field of an entity / property /
+ * link / kinetic action at the trust boundary. Absent means `"draft"` and is
+ * omitted from the AST so existing snapshots stay byte-identical.
+ */
+function readOptionalCertificationStatus(
+  raw: unknown,
+  path: string,
+  isProxy: IsProxyDetector | undefined,
+): Result<OntologyCertificationStatus | undefined> {
+  if (raw === undefined) return ok(undefined);
+  const gate = proxyGate(raw, path, isProxy);
+  if (gate) return err(gate);
+  if (typeof raw !== "string" || !SUPPORTED_CERTIFICATION_STATUSES.has(raw)) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `certification_status "${safeEcho(raw)}" is not a supported certification status`,
+      ),
+    );
+  }
+  return ok(raw as OntologyCertificationStatus);
+}
+
 function readProperties(
   raw: unknown,
   path: string,
@@ -1303,6 +1334,7 @@ function readProperties(
       type: OntologyPropertyType;
       enum_values?: readonly string[];
       description?: string;
+      certification_status?: OntologyCertificationStatus;
     } = {
       type: type as OntologyPropertyType,
     };
@@ -1316,6 +1348,15 @@ function readProperties(
       );
       if (!descResult.success) return descResult;
       prop.description = descResult.value;
+    }
+    const certResult = readOptionalCertificationStatus(
+      record["certification_status"],
+      `${propPath}.certification_status`,
+      isProxy,
+    );
+    if (!certResult.success) return certResult;
+    if (certResult.value !== undefined) {
+      prop.certification_status = certResult.value;
     }
     props[key] = prop;
   }
@@ -1551,6 +1592,12 @@ function readKineticAction(
     if (!invariant.success) return invariant;
     invariants.push(invariant.value);
   }
+  const certResult = readOptionalCertificationStatus(
+    record["certification_status"],
+    `${path}.certification_status`,
+    isProxy,
+  );
+  if (!certResult.success) return certResult;
   return ok({
     name: name.value,
     bounded_context: boundedContext.value,
@@ -1558,6 +1605,9 @@ function readKineticAction(
     allowed_roles: allowedRoles,
     payload: payload.value,
     invariants,
+    ...(certResult.value !== undefined
+      ? { certification_status: certResult.value }
+      : {}),
   });
 }
 
@@ -1763,6 +1813,12 @@ function readEntity(
     }
     structuredProvenance = entries;
   }
+  const certResult = readOptionalCertificationStatus(
+    record["certification_status"],
+    `${path}.certification_status`,
+    isProxy,
+  );
+  if (!certResult.success) return certResult;
   return ok({
     name: name.value,
     sensitivity_group: sensitivity.value,
@@ -1774,6 +1830,9 @@ function readEntity(
       : {}),
     ...(boundedContext !== undefined
       ? { bounded_context: boundedContext }
+      : {}),
+    ...(certResult.value !== undefined
+      ? { certification_status: certResult.value }
       : {}),
   });
 }
@@ -1840,12 +1899,21 @@ function readLink(
     isProxy,
   );
   if (!toField.success) return toField;
+  const certResult = readOptionalCertificationStatus(
+    record["certification_status"],
+    `${path}.certification_status`,
+    isProxy,
+  );
+  if (!certResult.success) return certResult;
   return ok({
     name: name.value,
     from: from.value,
     to: to.value,
     cardinality: cardinality as OntologyCardinality,
     join: { from_field: fromField.value, to_field: toField.value },
+    ...(certResult.value !== undefined
+      ? { certification_status: certResult.value }
+      : {}),
   });
 }
 
@@ -2425,6 +2493,7 @@ function normalizeProperty(
     type: OntologyPropertyType;
     enum_values?: readonly string[];
     description?: string;
+    certification_status?: OntologyCertificationStatus;
   } = {
     type: ownFieldValue(prop, "type", path) as OntologyPropertyType,
   };
@@ -2440,6 +2509,25 @@ function normalizeProperty(
   const description = optionalFieldValue(prop, "description", path);
   if (description !== undefined) {
     out.description = description as string;
+  }
+  const certificationStatus = optionalFieldValue(
+    prop,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+    out.certification_status =
+      certificationStatus as OntologyCertificationStatus;
   }
   return out;
 }
@@ -2588,6 +2676,7 @@ function normalizeEntity(
     provenance?: readonly string[];
     structured_provenance?: readonly OntologyStructuredProvenance[];
     bounded_context?: string;
+    certification_status?: OntologyCertificationStatus;
   } = {
     name: ownFieldValue(entity, "name", path) as string,
     sensitivity_group: ownFieldValue(
@@ -2628,6 +2717,25 @@ function normalizeEntity(
   if (boundedContext !== undefined) {
     out.bounded_context = boundedContext as string;
   }
+  const certificationStatus = optionalFieldValue(
+    entity,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+    out.certification_status =
+      certificationStatus as OntologyCertificationStatus;
+  }
   return out;
 }
 
@@ -2645,6 +2753,23 @@ function normalizeLink(link: object, path: string): OntologyLink {
       `${path}.join.to_field`,
     ) as string,
   };
+  const certificationStatus = optionalFieldValue(
+    link,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+  }
   return {
     name: ownFieldValue(link, "name", path) as string,
     from: ownFieldValue(link, "from", `${path}.from`) as string,
@@ -2655,6 +2780,12 @@ function normalizeLink(link: object, path: string): OntologyLink {
       `${path}.cardinality`,
     ) as OntologyCardinality,
     join,
+    ...(certificationStatus !== undefined
+      ? {
+          certification_status:
+            certificationStatus as OntologyCertificationStatus,
+        }
+      : {}),
   };
 }
 
@@ -2735,6 +2866,23 @@ function normalizeKineticAction(
       ),
     );
   }
+  const certificationStatus = optionalFieldValue(
+    action,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+  }
   return {
     name: ownFieldValue(action, "name", path) as string,
     bounded_context: ownFieldValue(
@@ -2753,6 +2901,12 @@ function normalizeKineticAction(
     invariants: invariants.sort((a, b) =>
       compareCodePoint(invariantSortKey(a), invariantSortKey(b)),
     ),
+    ...(certificationStatus !== undefined
+      ? {
+          certification_status:
+            certificationStatus as OntologyCertificationStatus,
+        }
+      : {}),
   };
 }
 
@@ -3036,7 +3190,27 @@ function writeProperty(
   bumpBudget(budget, path);
   const inner = `${indent}  `;
   const entries: string[] = [];
-  // Sorted field order: description, enum_values, type.
+  // Sorted field order: certification_status, description, enum_values, type.
+  const certificationStatus = optionalFieldValue(
+    value,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+    entries.push(
+      `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
+    );
+  }
   const description = optionalFieldValue(value, "description", path);
   if (description !== undefined) {
     entries.push(
@@ -3141,10 +3315,33 @@ function writeLink(
   checkDepth(depth, path);
   bumpBudget(budget, path);
   const inner = `${indent}  `;
-  // Sorted field order: cardinality, from, join, name, to.
+  // Sorted field order: cardinality, certification_status, from, join, name,
+  // to.
+  const certificationStatus = optionalFieldValue(
+    value,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+  }
   return wrapObject(
     [
       `${inner}"cardinality": ${writeLeaf(ownFieldValue(value, "cardinality", path), `${path}.cardinality`)}`,
+      ...(certificationStatus !== undefined
+        ? [
+            `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
+          ]
+        : []),
       `${inner}"from": ${writeLeaf(ownFieldValue(value, "from", `${path}.from`), `${path}.from`)}`,
       `${inner}"join": ${writeJoin(ownFieldValue(value, "join", `${path}.join`) as object, inner, depth + 1, budget, `${path}.join`)}`,
       `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
@@ -3235,12 +3432,32 @@ function writeEntity(
   bumpBudget(budget, path);
   const inner = `${indent}  `;
   const entries: string[] = [];
-  // Sorted field order: bounded_context, identity_keys, name, properties,
-  // provenance, sensitivity_group, structured_provenance.
+  // Sorted field order: bounded_context, certification_status, identity_keys,
+  // name, properties, provenance, sensitivity_group, structured_provenance.
   const boundedContext = optionalFieldValue(value, "bounded_context", path);
   if (boundedContext !== undefined) {
     entries.push(
       `${inner}"bounded_context": ${writeLeaf(boundedContext, `${path}.bounded_context`)}`,
+    );
+  }
+  const certificationStatus = optionalFieldValue(
+    value,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+    entries.push(
+      `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
     );
   }
   entries.push(
@@ -3284,12 +3501,34 @@ function writeAction(
   checkDepth(depth, path);
   bumpBudget(budget, path);
   const inner = `${indent}  `;
-  // Sorted field order: allowed_roles, bounded_context, invariants, name,
-  // payload, target.
+  // Sorted field order: allowed_roles, bounded_context, certification_status,
+  // invariants, name, payload, target.
+  const certificationStatus = optionalFieldValue(
+    value,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+  }
   return wrapObject(
     [
       `${inner}"allowed_roles": ${writeLeafArray(ownFieldValue(value, "allowed_roles", `${path}.allowed_roles`), inner, depth + 1, budget, `${path}.allowed_roles`, MAX_ALLOWED_ROLES)}`,
       `${inner}"bounded_context": ${writeLeaf(ownFieldValue(value, "bounded_context", `${path}.bounded_context`), `${path}.bounded_context`)}`,
+      ...(certificationStatus !== undefined
+        ? [
+            `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
+          ]
+        : []),
       `${inner}"invariants": ${writeList(ownFieldValue(value, "invariants", `${path}.invariants`), inner, depth + 1, budget, `${path}.invariants`, writeInvariant)}`,
       `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
       `${inner}"payload": ${writePropertyRecord(ownFieldValue(value, "payload", `${path}.payload`), inner, depth + 1, budget, `${path}.payload`)}`,
