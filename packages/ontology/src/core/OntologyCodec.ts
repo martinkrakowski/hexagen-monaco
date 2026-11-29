@@ -2310,7 +2310,7 @@ function cloneValidatedAst(
     // before the clone, so structuredClone cannot reach one. This scan is
     // itself untrusted input — any throw (a hostile Proxy trap) is refused
     // below with the same HOSTILE_INPUT.
-    assertPlainData(ast, path, new Set());
+    assertPlainData(ast, path, new Set(), 0, { nodes: 0 });
     return structuredClone(ast);
   } catch {
     throw new OntologyCodecError(
@@ -2325,7 +2325,26 @@ function assertPlainData(
   value: unknown,
   path: string,
   seen: Set<object>,
+  depth: number,
+  counts: { nodes: number },
 ): void {
+  // Bounds are checked BEFORE any descent, so a forged deep / wide tree is
+  // refused instead of exhausting the stack or the clock.
+  counts.nodes += 1;
+  if (counts.nodes > MAX_CLONE_NODES) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      "document is not plain data",
+    );
+  }
+  if (depth > MAX_CLONE_DEPTH) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      "document is not plain data",
+    );
+  }
   if (value === null || typeof value !== "object") {
     return;
   }
@@ -2334,6 +2353,20 @@ function assertPlainData(
   }
   seen.add(value);
   for (const key of Reflect.ownKeys(value)) {
+    // Array `length` is a non-enumerable own key BY DESIGN; skipping it here
+    // does not weaken the refusal below for real non-enumerable data fields.
+    if (Array.isArray(value) && key === "length") {
+      continue;
+    }
+    // structuredClone silently drops symbol-keyed properties, so they must
+    // be refused before the clone.
+    if (typeof key === "symbol") {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
     const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
     if (descriptor !== undefined) {
       if ("get" in descriptor || "set" in descriptor) {
@@ -2343,7 +2376,16 @@ function assertPlainData(
           "document is not plain data",
         );
       }
-      assertPlainData(descriptor.value, path, seen);
+      // structuredClone silently drops non-enumerable properties, so they
+      // must be refused before the clone.
+      if (descriptor.enumerable === false) {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          "document is not plain data",
+        );
+      }
+      assertPlainData(descriptor.value, path, seen, depth + 1, counts);
     }
   }
 }
@@ -2802,6 +2844,17 @@ export function normalizeOntologyAst(
  */
 export const MAX_SERIALIZE_DEPTH = 32;
 export const MAX_SERIALIZE_NODES = 2048;
+
+/**
+ * Preflight (pre-clone) walk bounds. MAX_SERIALIZE_NODES is NOT reusable
+ * here: the walk below counts every visited node (containers AND leaves) of
+ * the whole document, including ignored extra fields the serializer never
+ * touches, so a serializer-legal document can exceed 2048 nodes. These
+ * bounds only cap the preflight against runaway work / stack overflow on a
+ * forged tree; a decoder-produced document stays far below both.
+ */
+export const MAX_CLONE_DEPTH = 64;
+export const MAX_CLONE_NODES = 200000;
 
 interface SerializeBudget {
   nodes: number;

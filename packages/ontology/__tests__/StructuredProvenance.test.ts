@@ -28,6 +28,7 @@ import {
   type WorkOrderBrief,
 } from "../src/index.js";
 import { markValidated } from "../src/core/OntologyAst.js";
+import { MAX_CLONE_DEPTH, MAX_CLONE_NODES } from "../src/core/OntologyCodec.js";
 
 const KNOWN_BOUNDED_CONTEXTS = new Set(["intake", "projects", "billing"]);
 const FIXTURE_URL = new URL(
@@ -691,6 +692,75 @@ describe("structured provenance — refusals", () => {
     const serializeThrown = serializeError(doc);
     expect(serializeThrown.code).toBe("HOSTILE_INPUT");
     expect(serializeThrown.path).toContain("ontology");
+  });
+
+  it("refuses_non_enumerable_field_holding_proxy", () => {
+    // structuredClone silently DROPS non-enumerable own properties, so a
+    // forged document can hide a hostile value in one; the preflight must
+    // refuse the field (HOSTILE_INPUT) in both walks, never drop it.
+    const entity = handBuiltEntity([tableEntry()]);
+    const hidden = new Proxy([tableEntry()], {
+      getOwnPropertyDescriptor(target, key) {
+        const d = Reflect.getOwnPropertyDescriptor(target, key);
+        return key === "length" ? { ...d, value: 0 } : d;
+      },
+    });
+    Object.defineProperty(entity, "structured_provenance", {
+      value: hidden,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+    const doc = handBuiltDoc(entity);
+    const normalizeThrown = normalizeError(doc);
+    expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+    expect(normalizeThrown.path).toContain("ontology");
+    const serializeThrown = serializeError(doc);
+    expect(serializeThrown.code).toBe("HOSTILE_INPUT");
+    expect(serializeThrown.path).toContain("ontology");
+  });
+
+  it("refuses_symbol_keyed_property_in_document", () => {
+    // structuredClone silently DROPS symbol-keyed own properties; the
+    // preflight must refuse them instead of letting the clone truncate.
+    const entity = handBuiltEntity([tableEntry()]);
+    const smug = Symbol("smuggled");
+    (entity as Record<string | symbol, unknown>)[smug] = { evil: true };
+    const doc = handBuiltDoc(entity);
+    const normalizeThrown = normalizeError(doc);
+    expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+    const serializeThrown = serializeError(doc);
+    expect(serializeThrown.code).toBe("HOSTILE_INPUT");
+  });
+
+  it("refuses_overdeep_forged_document", () => {
+    // An ignored extra field nested deeper than the preflight depth bound
+    // is still refused by the clone walk (the serializer never visits it).
+    let nested: unknown = "bottom";
+    for (let i = 0; i <= MAX_CLONE_DEPTH; i += 1) {
+      nested = { next: nested };
+    }
+    const entity = handBuiltEntity([tableEntry()]);
+    (entity as Record<string, unknown>).extra = nested;
+    const doc = handBuiltDoc(entity);
+    const normalizeThrown = normalizeError(doc);
+    expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+    const serializeThrown = serializeError(doc);
+    expect(serializeThrown.code).toBe("HOSTILE_INPUT");
+  });
+
+  it("refuses_oversized_forged_document", () => {
+    // An ignored extra array carrying more nodes than the preflight node
+    // bound is refused by the clone walk before any unbounded work.
+    const entity = handBuiltEntity([tableEntry()]);
+    (entity as Record<string, unknown>).extra = new Array(
+      MAX_CLONE_NODES + 1,
+    ).fill(null);
+    const doc = handBuiltDoc(entity);
+    const normalizeThrown = normalizeError(doc);
+    expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+    const serializeThrown = serializeError(doc);
+    expect(serializeThrown.code).toBe("HOSTILE_INPUT");
   });
 
   it("refuses sparse structured_provenance array", () => {
