@@ -11,6 +11,10 @@
  */
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import yaml from "js-yaml";
 import type { EventBusPort } from "@hexagen/messaging";
 import type { Result } from "@hexagen/shared";
 import { InMemoryTransactionManager } from "@hexagen/transaction-system";
@@ -24,6 +28,8 @@ import {
 } from "../../src/infrastructure/adapters/tools/registry.js";
 import { RemoveAdapterToolUseCase } from "../../src/application/use-cases/remove-adapter-tool.use-case.js";
 import { RemoveDependencyToolUseCase } from "../../src/application/use-cases/remove-dependency-tool.use-case.js";
+import { RemovePortToolUseCase } from "../../src/application/use-cases/remove-port-tool.use-case.js";
+import { ManifestWriteAdapter } from "../../src/infrastructure/adapters/manifest-write.adapter.js";
 import { AcceptTransactionToolUseCase } from "../../src/application/use-cases/accept-transaction-tool.use-case.js";
 import { PENDING_MANIFEST_MUTATION_KEY } from "../../src/application/pending-manifest-mutation.js";
 import {
@@ -53,6 +59,33 @@ class ManifestWriteSpy implements ManifestWritePort {
   }> = [];
   removeDependencyCalls: Array<{ sourceModule: string; targetModule: string }> =
     [];
+  validateRemovePortCalls: Array<{
+    contextName: string;
+    portName: string;
+    direction: string;
+  }> = [];
+  validateRemoveAdapterCalls: Array<{
+    contextName: string;
+    adapterName: string;
+    portName: string;
+  }> = [];
+  validateRemoveDependencyCalls: Array<{
+    sourceModule: string;
+    targetModule: string;
+  }> = [];
+  validateRemovePortResult: Result<{
+    valid: boolean;
+    wouldRemove: boolean;
+    errors: string[];
+  }> = { success: true, value: { valid: true, wouldRemove: true, errors: [] } };
+  validateRemoveAdapterResult: Result<{ valid: boolean; errors: string[] }> = {
+    success: true,
+    value: { valid: true, errors: [] },
+  };
+  validateRemoveDependencyResult: Result<{
+    valid: boolean;
+    errors: string[];
+  }> = { success: true, value: { valid: true, errors: [] } };
   removeAdapterResult: Result<{ removed: boolean }, Error> = {
     success: true,
     value: { removed: true },
@@ -63,6 +96,30 @@ class ManifestWriteSpy implements ManifestWritePort {
   };
   async validateDependency() {
     return { success: true as const, value: { valid: true, errors: [] } };
+  }
+  async validateRemovePort(command: {
+    contextName: string;
+    portName: string;
+    direction: string;
+  }) {
+    // Read-only: recorded, but never pushed to `writes`.
+    this.validateRemovePortCalls.push(command);
+    return this.validateRemovePortResult;
+  }
+  async validateRemoveAdapter(command: {
+    contextName: string;
+    adapterName: string;
+    portName: string;
+  }) {
+    this.validateRemoveAdapterCalls.push(command);
+    return this.validateRemoveAdapterResult;
+  }
+  async validateRemoveDependency(command: {
+    sourceModule: string;
+    targetModule: string;
+  }) {
+    this.validateRemoveDependencyCalls.push(command);
+    return this.validateRemoveDependencyResult;
   }
   async addDependency() {
     return { success: true as const, value: { updated: true } };
@@ -191,9 +248,10 @@ function removalDeps(
   overrides: Partial<ManifestRemovalToolDependencies> = {},
 ): MCPServerAdapterDependencies {
   const tm = new InMemoryTransactionManager();
+  const write = new ManifestWriteSpy();
   return {
-    removeAdapterToolUseCase: new RemoveAdapterToolUseCase(tm),
-    removeDependencyToolUseCase: new RemoveDependencyToolUseCase(tm),
+    removeAdapterToolUseCase: new RemoveAdapterToolUseCase(tm, write),
+    removeDependencyToolUseCase: new RemoveDependencyToolUseCase(tm, write),
     ...overrides,
   } as unknown as MCPServerAdapterDependencies;
 }
@@ -226,7 +284,7 @@ describe("hexagen_remove_adapter dry-run", () => {
     const write = new ManifestWriteSpy();
     const tm = new InMemoryTransactionManager();
     const deps = removalDeps({
-      removeAdapterToolUseCase: new RemoveAdapterToolUseCase(tm),
+      removeAdapterToolUseCase: new RemoveAdapterToolUseCase(tm, write),
     });
     // Distinct field values so a handler that swaps fields fails.
     const result = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
@@ -245,6 +303,12 @@ describe("hexagen_remove_adapter dry-run", () => {
     assert.equal(tm.list().length, 0);
     assert.equal(write.writes.length, 0);
     assert.equal(write.removeAdapterCalls.length, 0);
+    assert.equal(write.validateRemoveAdapterCalls.length, 1);
+    assert.deepEqual(write.validateRemoveAdapterCalls[0], {
+      contextName: "alpha-context",
+      adapterName: "beta-adapter",
+      portName: "gamma-port",
+    });
   });
 });
 
@@ -253,7 +317,7 @@ describe("hexagen_remove_dependency dry-run", () => {
     const write = new ManifestWriteSpy();
     const tm = new InMemoryTransactionManager();
     const deps = removalDeps({
-      removeDependencyToolUseCase: new RemoveDependencyToolUseCase(tm),
+      removeDependencyToolUseCase: new RemoveDependencyToolUseCase(tm, write),
     });
     const result = await toolRegistry.get(REMOVE_DEPENDENCY)!.handler(
       {
@@ -270,6 +334,11 @@ describe("hexagen_remove_dependency dry-run", () => {
     assert.equal(tm.list().length, 0);
     assert.equal(write.writes.length, 0);
     assert.equal(write.removeDependencyCalls.length, 0);
+    assert.equal(write.validateRemoveDependencyCalls.length, 1);
+    assert.deepEqual(write.validateRemoveDependencyCalls[0], {
+      sourceModule: "alpha-source",
+      targetModule: "beta-target",
+    });
   });
 });
 
@@ -786,5 +855,600 @@ describe("hostile-input refusal", () => {
     assert.equal(result.isError, undefined);
     const parsed = parseContent(result);
     assert.equal(parsed.dryRun, true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Dry-run read-only manifest checks (remove-adapter / remove-dependency /
+// remove-port). Real ManifestWriteAdapter against a temp workspace manifest,
+// byte-captured before and after, plus direct use-case guard tests.
+// ---------------------------------------------------------------------------
+
+const DRY_RUN_MANIFEST = {
+  version: "1.0",
+  bounded_contexts: [
+    {
+      name: "billing",
+      type: "core" as const,
+      description: "",
+      depends_on: ["shipping"],
+      layers: {
+        domain: {},
+        application: { ports: { in: [], out: ["PaymentPort"] } },
+        infrastructure: { adapters: ["PaymentAdapter"] },
+      },
+    },
+    {
+      name: "shipping",
+      type: "core" as const,
+      description: "",
+      layers: {
+        domain: {},
+        application: { ports: { in: [], out: [] } },
+        infrastructure: { adapters: [] },
+      },
+    },
+  ],
+};
+
+async function withDryRunWorkspace<T>(
+  manifest: Record<string, unknown> | null,
+  fn: (workspaceRoot: string, manifestPath: string) => Promise<T>,
+): Promise<T> {
+  const tmpDir = await fs.mkdtemp(
+    path.join(os.tmpdir(), "removal-dry-run-test-"),
+  );
+  const manifestPath = path.join(tmpDir, ".architecture", "manifest.yaml");
+  if (manifest !== null) {
+    await fs.mkdir(path.join(tmpDir, ".architecture"), { recursive: true });
+    await fs.writeFile(
+      manifestPath,
+      yaml.dump(manifest, { indent: 2, sortKeys: false, lineWidth: 0 }),
+      "utf-8",
+    );
+  }
+  try {
+    return await fn(tmpDir, manifestPath);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function manifestBytes(manifestPath: string): Promise<Buffer> {
+  return fs.readFile(manifestPath);
+}
+
+function msg(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+describe("removal dry-run against a real manifest", () => {
+  it("dry-run succeeds on valid removal for all three tools, invokes read-only validation, and leaves manifest bytes unchanged", async () => {
+    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
+      const before = await manifestBytes(manifestPath);
+      const adapter = new ManifestWriteAdapter(workspaceRoot);
+      const tm = new InMemoryTransactionManager();
+      const adapterUseCase = new RemoveAdapterToolUseCase(tm, adapter);
+      const dependencyUseCase = new RemoveDependencyToolUseCase(tm, adapter);
+      const portUseCase = new RemovePortToolUseCase(tm, adapter);
+
+      const adapterResult = await adapterUseCase.execute({
+        context_name: "billing",
+        adapter_name: "PaymentAdapter",
+        port_name: "PaymentPort",
+        dry_run: true,
+      });
+      assert.equal(adapterResult.dryRun, true);
+      assert.equal(adapterResult.removed, false);
+
+      const dependencyResult = await dependencyUseCase.execute({
+        source_module: "billing",
+        target_module: "shipping",
+        dry_run: true,
+      });
+      assert.equal(dependencyResult.dryRun, true);
+      assert.equal(dependencyResult.removed, false);
+
+      const portResult = await portUseCase.execute({
+        context_name: "billing",
+        port_name: "PaymentPort",
+        direction: "outbound",
+        dry_run: true,
+      });
+      assert.equal(portResult.dryRun, true);
+      assert.equal(portResult.removed, false);
+
+      // Read-only: no transaction was ever begun and the manifest bytes
+      // on disk are exactly what they were before the dry-runs.
+      assert.equal(tm.list().length, 0);
+      const after = await manifestBytes(manifestPath);
+      assert.ok(before.equals(after));
+
+      // Same dry-runs through a spy port: the read-only validation method
+      // is invoked once per tool and no write method ever runs.
+      const spy = new ManifestWriteSpy();
+      const spyTm = new InMemoryTransactionManager();
+      await new RemoveAdapterToolUseCase(spyTm, spy).execute({
+        context_name: "billing",
+        adapter_name: "PaymentAdapter",
+        port_name: "PaymentPort",
+        dry_run: true,
+      });
+      await new RemoveDependencyToolUseCase(spyTm, spy).execute({
+        source_module: "billing",
+        target_module: "shipping",
+        dry_run: true,
+      });
+      await new RemovePortToolUseCase(spyTm, spy).execute({
+        context_name: "billing",
+        port_name: "PaymentPort",
+        direction: "outbound",
+        dry_run: true,
+      });
+      assert.equal(spy.validateRemoveAdapterCalls.length, 1);
+      assert.deepEqual(spy.validateRemoveAdapterCalls[0], {
+        contextName: "billing",
+        adapterName: "PaymentAdapter",
+        portName: "PaymentPort",
+      });
+      assert.equal(spy.validateRemoveDependencyCalls.length, 1);
+      assert.deepEqual(spy.validateRemoveDependencyCalls[0], {
+        sourceModule: "billing",
+        targetModule: "shipping",
+      });
+      assert.equal(spy.validateRemovePortCalls.length, 1);
+      assert.deepEqual(spy.validateRemovePortCalls[0], {
+        contextName: "billing",
+        portName: "PaymentPort",
+        direction: "out",
+      });
+      assert.equal(spy.writes.length, 0);
+    });
+  });
+
+  it("dry-run refuses adapter removal when manifest state would fail accept and leaves bytes unchanged", async () => {
+    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
+      const before = await manifestBytes(manifestPath);
+      const adapter = new ManifestWriteAdapter(workspaceRoot);
+      const useCase = new RemoveAdapterToolUseCase(
+        new InMemoryTransactionManager(),
+        adapter,
+      );
+      await assert.rejects(
+        () =>
+          useCase.execute({
+            context_name: "billing",
+            adapter_name: "GhostAdapter",
+            port_name: "PaymentPort",
+            dry_run: true,
+          }),
+        (error: unknown) => {
+          assert.match(
+            msg(error),
+            /Adapter not found in context billing: GhostAdapter\./,
+          );
+          return true;
+        },
+      );
+      const after = await manifestBytes(manifestPath);
+      assert.ok(before.equals(after));
+    });
+  });
+
+  it("dry-run refuses dependency removal when manifest state would fail accept and leaves bytes unchanged", async () => {
+    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
+      const before = await manifestBytes(manifestPath);
+      const adapter = new ManifestWriteAdapter(workspaceRoot);
+      const useCase = new RemoveDependencyToolUseCase(
+        new InMemoryTransactionManager(),
+        adapter,
+      );
+      await assert.rejects(
+        () =>
+          useCase.execute({
+            source_module: "shipping",
+            target_module: "billing",
+            dry_run: true,
+          }),
+        (error: unknown) => {
+          assert.match(
+            msg(error),
+            /Dependency not found: shipping does not depend on billing\./,
+          );
+          return true;
+        },
+      );
+      const after = await manifestBytes(manifestPath);
+      assert.ok(before.equals(after));
+    });
+  });
+
+  it("dry-run refuses port removal when context is missing and leaves bytes unchanged", async () => {
+    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
+      const before = await manifestBytes(manifestPath);
+      const adapter = new ManifestWriteAdapter(workspaceRoot);
+      const useCase = new RemovePortToolUseCase(
+        new InMemoryTransactionManager(),
+        adapter,
+      );
+      await assert.rejects(
+        () =>
+          useCase.execute({
+            context_name: "nope",
+            port_name: "PaymentPort",
+            direction: "outbound",
+            dry_run: true,
+          }),
+        (error: unknown) => {
+          assert.equal(msg(error), "Bounded context not found: nope");
+          return true;
+        },
+      );
+      const after = await manifestBytes(manifestPath);
+      assert.ok(before.equals(after));
+    });
+  });
+
+  it("dry-run refuses when manifest file cannot be read for all three removal tools", async () => {
+    await withDryRunWorkspace(null, async (workspaceRoot) => {
+      const adapter = new ManifestWriteAdapter(workspaceRoot);
+      const tm = new InMemoryTransactionManager();
+      const cases = [
+        new RemoveAdapterToolUseCase(tm, adapter).execute({
+          context_name: "billing",
+          adapter_name: "PaymentAdapter",
+          port_name: "PaymentPort",
+          dry_run: true,
+        }),
+        new RemoveDependencyToolUseCase(tm, adapter).execute({
+          source_module: "billing",
+          target_module: "shipping",
+          dry_run: true,
+        }),
+        new RemovePortToolUseCase(tm, adapter).execute({
+          context_name: "billing",
+          port_name: "PaymentPort",
+          direction: "outbound",
+          dry_run: true,
+        }),
+      ];
+      for (const [index, run] of cases.entries()) {
+        await assert.rejects(
+          () => run,
+          (error: unknown) => {
+            assert.match(msg(error), /ENOENT/, `case ${index}`);
+            return true;
+          },
+        );
+      }
+    });
+  });
+
+  it("dry-run refuses when manifest collection is not an array", async () => {
+    // A top-level non-array is refused earlier by the manifest schema; the
+    // reachable in-class refusal through the real adapter is the overlength
+    // array, which the schema passes and assertRealArray refuses.
+    const contexts = Array.from({ length: 4097 }, (_, i) => ({
+      name: `ctx-${i}`,
+    }));
+    await withDryRunWorkspace(
+      { version: "1.0", bounded_contexts: contexts },
+      async (workspaceRoot, manifestPath) => {
+        const before = await manifestBytes(manifestPath);
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const tm = new InMemoryTransactionManager();
+        await assert.rejects(
+          () =>
+            new RemoveAdapterToolUseCase(tm, adapter).execute({
+              context_name: "ctx-0",
+              adapter_name: "PaymentAdapter",
+              port_name: "PaymentPort",
+              dry_run: true,
+            }),
+          (error: unknown) => {
+            assert.equal(
+              msg(error),
+              "bounded_contexts exceeds maximum length of 4096.",
+            );
+            return true;
+          },
+        );
+        await assert.rejects(
+          () =>
+            new RemoveDependencyToolUseCase(tm, adapter).execute({
+              source_module: "ctx-0",
+              target_module: "ctx-1",
+              dry_run: true,
+            }),
+          (error: unknown) => {
+            assert.equal(
+              msg(error),
+              "bounded_contexts exceeds maximum length of 4096.",
+            );
+            return true;
+          },
+        );
+        const after = await manifestBytes(manifestPath);
+        assert.ok(before.equals(after));
+      },
+    );
+  });
+
+  it("dry-run refuses when manifest read port returns failure or rejects", async () => {
+    const tm = new InMemoryTransactionManager();
+    const failing = new ManifestWriteSpy();
+    failing.validateRemoveAdapterResult = {
+      success: false,
+      error: new Error("manifest read failed"),
+    };
+    await assert.rejects(
+      () =>
+        new RemoveAdapterToolUseCase(tm, failing).execute({
+          context_name: "billing",
+          adapter_name: "PaymentAdapter",
+          port_name: "PaymentPort",
+          dry_run: true,
+        }),
+      (error: unknown) => {
+        assert.equal(msg(error), "manifest read failed");
+        return true;
+      },
+    );
+    const rejecting = new ManifestWriteSpy();
+    rejecting.validateRemoveDependency = async () => {
+      throw new Error("port read rejected");
+    };
+    await assert.rejects(
+      () =>
+        new RemoveDependencyToolUseCase(tm, rejecting).execute({
+          source_module: "billing",
+          target_module: "shipping",
+          dry_run: true,
+        }),
+      (error: unknown) => {
+        assert.equal(msg(error), "port read rejected");
+        return true;
+      },
+    );
+  });
+
+  it("dry-run refuses when ManifestWritePort or its validation method is missing", async () => {
+    const tm = new InMemoryTransactionManager();
+    const cases = [
+      {
+        run: () =>
+          new RemoveAdapterToolUseCase(tm).execute({
+            context_name: "billing",
+            adapter_name: "PaymentAdapter",
+            port_name: "PaymentPort",
+            dry_run: true,
+          }),
+        method: "validateRemoveAdapter",
+      },
+      {
+        run: () =>
+          new RemoveDependencyToolUseCase(tm, {} as never).execute({
+            source_module: "billing",
+            target_module: "shipping",
+            dry_run: true,
+          }),
+        method: "validateRemoveDependency",
+      },
+      {
+        run: () =>
+          new RemovePortToolUseCase(tm, {} as never).execute({
+            context_name: "billing",
+            port_name: "PaymentPort",
+            direction: "outbound",
+            dry_run: true,
+          }),
+        method: "validateRemovePort",
+      },
+    ];
+    for (const [index, testCase] of cases.entries()) {
+      await assert.rejects(
+        testCase.run,
+        (error: unknown) => {
+          assert.equal(
+            msg(error),
+            `Dry-run check could not be run: ManifestWritePort.${testCase.method} is not available.`,
+            `case ${index}`,
+          );
+          return true;
+        },
+      );
+    }
+  });
+
+  it("dry-run reports no-op when port is not declared in context and leaves bytes unchanged", async () => {
+    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
+      const before = await manifestBytes(manifestPath);
+      const adapter = new ManifestWriteAdapter(workspaceRoot);
+      const useCase = new RemovePortToolUseCase(
+        new InMemoryTransactionManager(),
+        adapter,
+      );
+      const result = await useCase.execute({
+        context_name: "billing",
+        port_name: "GhostPort",
+        direction: "inbound",
+        dry_run: true,
+      });
+      assert.equal(result.dryRun, true);
+      assert.equal(result.removed, false);
+      assert.equal(
+        result.message,
+        "Dry-run: port GhostPort is not declared in billing.",
+      );
+      const after = await manifestBytes(manifestPath);
+      assert.ok(before.equals(after));
+    });
+  });
+
+  it("dry-run refuses a split index manifest layout for all three tools", async () => {
+    await withDryRunWorkspace(
+      {
+        version: "2.0",
+        description: "Test index manifest",
+        bounded_contexts: [
+          {
+            name: "billing",
+            file: "contexts/core/billing/context.yaml",
+          },
+        ],
+      },
+      async (workspaceRoot, manifestPath) => {
+        await fs.mkdir(
+          path.join(workspaceRoot, ".architecture", "contexts", "core", "billing"),
+          { recursive: true },
+        );
+        await fs.writeFile(
+          path.join(
+            workspaceRoot,
+            ".architecture",
+            "contexts",
+            "core",
+            "billing",
+            "context.yaml",
+          ),
+          yaml.dump(DRY_RUN_MANIFEST.bounded_contexts[0], {
+            indent: 2,
+            sortKeys: false,
+            lineWidth: 0,
+          }),
+          "utf-8",
+        );
+        const before = await manifestBytes(manifestPath);
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const tm = new InMemoryTransactionManager();
+        const cases = [
+          () =>
+            new RemoveAdapterToolUseCase(tm, adapter).execute({
+              context_name: "billing",
+              adapter_name: "PaymentAdapter",
+              port_name: "PaymentPort",
+              dry_run: true,
+            }),
+          () =>
+            new RemoveDependencyToolUseCase(tm, adapter).execute({
+              source_module: "billing",
+              target_module: "shipping",
+              dry_run: true,
+            }),
+          () =>
+            new RemovePortToolUseCase(tm, adapter).execute({
+              context_name: "billing",
+              port_name: "PaymentPort",
+              direction: "outbound",
+              dry_run: true,
+            }),
+        ];
+        for (const [index, run] of cases.entries()) {
+          await assert.rejects(
+            run,
+            (error: unknown) => {
+              assert.match(
+                msg(error),
+                /split \(v2\.0 index\) manifest/,
+                `case ${index}`,
+              );
+              return true;
+            },
+          );
+        }
+        const after = await manifestBytes(manifestPath);
+        assert.ok(before.equals(after));
+      },
+    );
+  });
+});
+
+describe("RemovePortToolUseCase direct input guards", () => {
+  it("refuses blank fields and invalid direction directly in RemovePortToolUseCase", async () => {
+    const tm = new InMemoryTransactionManager();
+    const useCase = new RemovePortToolUseCase(tm);
+    await assert.rejects(
+      () =>
+        useCase.execute({
+          context_name: "  ",
+          port_name: "PaymentPort",
+          direction: "outbound",
+        }),
+      (error: unknown) => {
+        assert.equal(msg(error), "context_name and port_name are required");
+        return true;
+      },
+    );
+    await assert.rejects(
+      () =>
+        useCase.execute({
+          context_name: "billing",
+          port_name: "",
+          direction: "outbound",
+        }),
+      (error: unknown) => {
+        assert.equal(msg(error), "context_name and port_name are required");
+        return true;
+      },
+    );
+    await assert.rejects(
+      () =>
+        useCase.execute({
+          context_name: "billing",
+          port_name: "PaymentPort",
+          direction: "sideways" as never,
+        }),
+      (error: unknown) => {
+        assert.equal(msg(error), "direction must be inbound or outbound");
+        return true;
+      },
+    );
+  });
+
+  it("refuses null, non-plain objects, and forbidden keys directly in RemovePortToolUseCase", async () => {
+    const tm = new InMemoryTransactionManager();
+    const useCase = new RemovePortToolUseCase(tm);
+    const polluting = JSON.parse(
+      `{"${POLLUTING_KEY}": {"v": 1}, "context_name": "c", "port_name": "p", "direction": "inbound"}`,
+    ) as Record<string, unknown>;
+    const cases: Array<[unknown, string]> = [
+      [null, "input must be a plain object"],
+      [undefined, "input must be a plain object"],
+      [["a"], "input must be a plain object"],
+      [{ length: 1, 0: "x" }, "input must be a plain object"],
+      [polluting, "input contains forbidden key"],
+    ];
+    for (const [index, [input, expected]] of cases.entries()) {
+      await assert.rejects(
+        () =>
+          (useCase.execute as (input: unknown) => Promise<unknown>)(input),
+        (error: unknown) => {
+          assert.equal(msg(error), expected, `case ${index}`);
+          return true;
+        },
+      );
+    }
+  });
+
+  it("never invokes a throwing getter when RemovePortToolUseCase is called directly", async () => {
+    const tm = new InMemoryTransactionManager();
+    const useCase = new RemovePortToolUseCase(tm);
+    let getterCalls = 0;
+    const hostile: Record<string, unknown> = {};
+    Object.defineProperty(hostile, "context_name", {
+      enumerable: true,
+      get() {
+        getterCalls += 1;
+        throw new Error("getter must never be invoked");
+      },
+    });
+    await assert.rejects(
+      () => (useCase.execute as (input: unknown) => Promise<unknown>)(hostile),
+      (error: unknown) => {
+        assert.equal(msg(error), "input must not contain accessor properties");
+        return true;
+      },
+    );
+    assert.equal(getterCalls, 0);
   });
 });

@@ -6,7 +6,17 @@ import { RemovePortToolUseCase } from "../../src/application/use-cases/remove-po
 
 describe("remove tools", () => {
   it("should return dryRun=true for RemovePortTool dry_run", async () => {
-    const useCase = new RemovePortToolUseCase(new InMemoryTransactionManager());
+    const useCase = new RemovePortToolUseCase(
+      new InMemoryTransactionManager(),
+      {
+        async validateRemovePort() {
+          return {
+            success: true as const,
+            value: { valid: true, wouldRemove: true, errors: [] },
+          };
+        },
+      } as never,
+    );
     const result = await useCase.execute({
       context_name: "billing",
       port_name: "PaymentPort",

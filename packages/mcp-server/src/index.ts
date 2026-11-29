@@ -160,15 +160,18 @@ export function createMCPServer(root: MCPCompositionRoot): MCPServerAdapter {
   );
   const removePortToolUseCase = new RemovePortToolUseCase(
     root.transactionManagerPort,
+    root.manifestWritePort,
   );
   const removeContextToolUseCase = new RemoveContextToolUseCase(
     root.transactionManagerPort,
   );
   const removeAdapterToolUseCase = new RemoveAdapterToolUseCase(
     root.transactionManagerPort,
+    root.manifestWritePort,
   );
   const removeDependencyToolUseCase = new RemoveDependencyToolUseCase(
     root.transactionManagerPort,
+    root.manifestWritePort,
   );
   const createContextToolUseCase = new CreateContextToolUseCase(
     root.transactionManagerPort,
