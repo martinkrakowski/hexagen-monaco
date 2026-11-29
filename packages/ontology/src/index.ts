@@ -69,7 +69,21 @@ export type {
   OntologyPreviewSummary,
 } from "./core/OntologyPreview.js";
 export { buildOntologyPreview } from "./core/OntologyPreview.js";
-export { decodeOntologyFromNode } from "./adapters/node/index.js";
+export type {
+  OntologyDriftEntry,
+  OntologyDriftKind,
+  OntologyDriftReport,
+} from "./core/OntologyDrift.js";
+export { checkOntologyDrift } from "./core/OntologyDrift.js";
+export type {
+  OntologyDiskFileRead,
+  OntologyFileReader,
+} from "./core/OntologyDrift.js";
+export {
+  checkOntologyDiskDrift,
+  decodeOntologyFromNode,
+  type OntologyDiskDriftOptions,
+} from "./adapters/node/index.js";
 export {
   compileWorkOrders,
   encodeBriefDataValue,

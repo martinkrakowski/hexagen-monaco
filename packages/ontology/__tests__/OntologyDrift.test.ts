@@ -1,0 +1,391 @@
+// packages/ontology/__tests__/OntologyDrift.test.ts
+//
+// HXO7: ontology output drift check — pure core comparator and Node disk
+// adapter. Each title states what the test asserts; each refusal test pins
+// the SPECIFIC error code of its hostile path. Every failure path must fail
+// closed: the check never throws and never reports "converged" on an error.
+
+import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import * as nodePath from "node:path";
+import { fileURLToPath } from "node:url";
+import { types } from "node:util";
+import {
+  checkOntologyDiskDrift,
+  checkOntologyDrift,
+  createPostgresTargetEmitter,
+  decodeOntologySource,
+  err,
+  MAX_ONTOLOGY_SOURCE_BYTES,
+  ok,
+  OntologyCodecError,
+  type EmittedFile,
+  type TargetEmitterPort,
+} from "../src/index.js";
+
+const KNOWN_BOUNDED_CONTEXTS = new Set(["intake", "projects", "billing"]);
+const FIXTURE_PATH = fileURLToPath(
+  new URL("./fixtures/customer-project.ontology.json", import.meta.url),
+);
+
+function expectErr(
+  result: { success: boolean; error?: unknown },
+  code: string,
+): OntologyCodecError {
+  expect(result.success).toBe(false);
+  const error = result.error as OntologyCodecError;
+  expect(error).toBeInstanceOf(OntologyCodecError);
+  expect(error.code).toBe(code);
+  return error;
+}
+
+/** Static emitter emitting a fixed file list (test double). */
+function staticEmitter(
+  targetId: string,
+  files: readonly EmittedFile[],
+): TargetEmitterPort {
+  return { targetId, emit: () => ok(files) };
+}
+
+interface TempDir {
+  readonly path: string;
+  cleanup(): Promise<void>;
+}
+
+async function tempdir(prefix: string): Promise<TempDir> {
+  const path = await mkdtemp(nodePath.join(tmpdir(), `hxo7-${prefix}-`));
+  return { path, cleanup: () => rm(path, { recursive: true, force: true }) };
+}
+
+/** Decode the Customer/Project fixture through the boundary codec. */
+async function decodeFixture(): Promise<
+  Parameters<typeof checkOntologyDrift>[0]
+> {
+  const source = await readFile(FIXTURE_PATH, "utf8");
+  const result = decodeOntologySource(source, {
+    parse: JSON.parse,
+    isProxy: types.isProxy,
+    knownBoundedContexts: KNOWN_BOUNDED_CONTEXTS,
+  });
+  if (!result.success) {
+    throw new Error(`fixture refused: ${String(result.error)}`);
+  }
+  return result.value;
+}
+
+/** Write emitter output for the fixture into a fresh temp outDir. */
+async function stageOutput(
+  outDir: string,
+  mutate?: (path: string, content: string) => string | null,
+): Promise<readonly EmittedFile[]> {
+  const doc = await decodeFixture();
+  const emitter = createPostgresTargetEmitter({ isProxy: types.isProxy });
+  const emitted = emitter.emit(doc);
+  if (!emitted.success)
+    throw new Error(`emitter refused: ${String(emitted.error)}`);
+  for (const file of emitted.value) {
+    const content = mutate ? mutate(file.path, file.content) : file.content;
+    if (content !== null) {
+      await writeFile(nodePath.join(outDir, file.path), content);
+    }
+  }
+  return emitted.value;
+}
+
+function diskDriftOptions(
+  outDir: string,
+  emitters?: readonly TargetEmitterPort[],
+) {
+  return {
+    ontologyPath: FIXTURE_PATH,
+    outDir,
+    knownBoundedContexts: KNOWN_BOUNDED_CONTEXTS,
+    ...(emitters ? { emitters } : {}),
+  };
+}
+
+describe("ontology drift check (HXO7)", () => {
+  it("drift_check_returns_converged_when_disk_matches_emitted_postgres_output", async () => {
+    const dir = await tempdir("converged");
+    try {
+      await stageOutput(dir.path);
+      const result = await checkOntologyDiskDrift(diskDriftOptions(dir.path));
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.value.status).toBe("converged");
+        expect(result.value.entries).toEqual([]);
+        expect(result.value.checkedPaths).toEqual([
+          "contracts.ts",
+          "schema.ts",
+        ]);
+      }
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("drift_check_fails_with_modified_when_disk_differs_by_one_byte", async () => {
+    const dir = await tempdir("modified");
+    try {
+      await stageOutput(dir.path, (path, content) =>
+        path === "schema.ts" ? content.replace("e", "E") : content,
+      );
+      const result = await checkOntologyDiskDrift(diskDriftOptions(dir.path));
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.value.status).toBe("drift");
+        expect(result.value.entries).toEqual([
+          {
+            path: "schema.ts",
+            kind: "modified",
+            expectedBytes: expect.any(Number),
+            actualBytes: expect.any(Number),
+          },
+        ]);
+      }
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("drift_check_fails_with_missing_when_emitted_file_is_absent_on_disk", async () => {
+    const dir = await tempdir("missing");
+    try {
+      await stageOutput(dir.path, (path, content) =>
+        path === "contracts.ts" ? null : content,
+      );
+      const result = await checkOntologyDiskDrift(diskDriftOptions(dir.path));
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.value.status).toBe("drift");
+        expect(result.value.entries).toEqual([
+          {
+            path: "contracts.ts",
+            kind: "missing",
+            expectedBytes: expect.any(Number),
+            actualBytes: null,
+          },
+        ]);
+      }
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("drift_check_fails_closed_on_empty_emitters_and_duplicate_paths", async () => {
+    const doc = await decodeFixture();
+    const noopReader = () => ({ exists: false }) as const;
+
+    const empty = checkOntologyDrift(doc, [], noopReader);
+    expectErr(empty, "MALFORMED_ONTOLOGY");
+    expect((empty as { error: OntologyCodecError }).error.path).toBe(
+      "emitters",
+    );
+
+    const duplicate = checkOntologyDrift(
+      doc,
+      [
+        staticEmitter("a", [{ path: "schema.ts", content: "export {};\n" }]),
+        staticEmitter("b", [{ path: "schema.ts", content: "export {};\n" }]),
+      ],
+      noopReader,
+    );
+    expectErr(duplicate, "DUPLICATE_NAME");
+    expect((duplicate as { error: OntologyCodecError }).error.path).toBe(
+      "schema.ts",
+    );
+  });
+
+  it("drift_check_fails_closed_on_path_traversal_and_symlinks", async () => {
+    const doc = await decodeFixture();
+    const noopReader = () => ({ exists: false }) as const;
+
+    // Path traversal in an emitted path is refused outright.
+    const traversal = checkOntologyDrift(
+      doc,
+      [staticEmitter("escape", [{ path: "../escape.ts", content: "x" }])],
+      noopReader,
+    );
+    expectErr(traversal, "INVALID_IDENTIFIER");
+
+    // A symlinked ON-disk leaf is refused (O_NOFOLLOW at open time).
+    const dir = await tempdir("leaf-symlink");
+    try {
+      await stageOutput(dir.path);
+      const secret = nodePath.join(dir.path, "secret.ts");
+      await writeFile(secret, "stolen");
+      await rm(nodePath.join(dir.path, "schema.ts"));
+      await symlink(secret, nodePath.join(dir.path, "schema.ts"));
+      const leaf = await checkOntologyDiskDrift(diskDriftOptions(dir.path));
+      expectErr(leaf, "HOSTILE_INPUT");
+    } finally {
+      await dir.cleanup();
+    }
+
+    // A symlinked ontologyPath is refused atomically at open time.
+    const srcDir = await tempdir("src-symlink");
+    try {
+      const realOntology = nodePath.join(srcDir.path, "real.ontology.json");
+      await writeFile(realOntology, await readFile(FIXTURE_PATH, "utf8"));
+      const link = nodePath.join(srcDir.path, "link.ontology.json");
+      await symlink(realOntology, link);
+      const outDir = await tempdir("out");
+      try {
+        const viaSymlink = await checkOntologyDiskDrift({
+          ...diskDriftOptions(outDir.path),
+          ontologyPath: link,
+        });
+        expectErr(viaSymlink, "HOSTILE_INPUT");
+      } finally {
+        await outDir.cleanup();
+      }
+    } finally {
+      await srcDir.cleanup();
+    }
+
+    // A symlinked outDir is refused atomically at open time.
+    const linkDir = await tempdir("outsymlink");
+    try {
+      const realOut = await tempdir("realout");
+      try {
+        const link = nodePath.join(linkDir.path, "out-link");
+        await symlink(realOut.path, link);
+        const viaSymlink = await checkOntologyDiskDrift(diskDriftOptions(link));
+        expectErr(viaSymlink, "HOSTILE_INPUT");
+      } finally {
+        await realOut.cleanup();
+      }
+    } finally {
+      await linkDir.cleanup();
+    }
+  });
+
+  it("drift_check_fails_closed_on_nested_directory_symlink", async () => {
+    const dir = await tempdir("nested-symlink");
+    try {
+      // A directory OUTSIDE outDir holding a regular schema.ts.
+      const outside = await tempdir("outside");
+      try {
+        await writeFile(
+          nodePath.join(outside.path, "schema.ts"),
+          "export const nested = true;\n",
+        );
+        // outDir/nested is a symlink to that outside directory.
+        await symlink(outside.path, nodePath.join(dir.path, "nested"));
+        const result = await checkOntologyDiskDrift({
+          ...diskDriftOptions(dir.path),
+          emitters: [
+            staticEmitter("nested", [
+              {
+                path: "nested/dir/schema.ts",
+                content: "export const nested = true;\n",
+              },
+            ]),
+          ],
+        });
+        expectErr(result, "HOSTILE_INPUT");
+      } finally {
+        await outside.cleanup();
+      }
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("drift_check_fails_closed_on_oversized_or_malformed_ontology_file", async () => {
+    const dir = await tempdir("bounds");
+    try {
+      const outDir = await tempdir("out");
+      try {
+        // Oversized source: refused BEFORE the parser runs.
+        const oversized = nodePath.join(dir.path, "oversized.ontology.json");
+        await writeFile(
+          oversized,
+          `{"schema_version":"1.0","pad":"${"a".repeat(MAX_ONTOLOGY_SOURCE_BYTES + 1024)}"}`,
+        );
+        const tooBig = await checkOntologyDiskDrift({
+          ...diskDriftOptions(outDir.path),
+          ontologyPath: oversized,
+        });
+        expectErr(tooBig, "BOUNDS_EXCEEDED");
+
+        // Invalid JSON: the injected parser throws -> MALFORMED_ONTOLOGY.
+        const invalid = nodePath.join(dir.path, "invalid.ontology.json");
+        await writeFile(invalid, "{not json");
+        const malformed = await checkOntologyDiskDrift({
+          ...diskDriftOptions(outDir.path),
+          ontologyPath: invalid,
+        });
+        expectErr(malformed, "MALFORMED_ONTOLOGY");
+
+        // Unknown bounded context: semantic refusal from the codec.
+        const unknownCtx = nodePath.join(dir.path, "unknown.ontology.json");
+        await writeFile(
+          unknownCtx,
+          JSON.stringify({
+            schema_version: "1.0",
+            access: { roles: { owner: ["general"] } },
+            entities: [
+              {
+                name: "Customer",
+                bounded_context: "nope",
+                sensitivity_group: "general",
+                identity_keys: ["id"],
+                properties: { id: { type: "uuid" } },
+              },
+            ],
+            links: [],
+            kinetic_actions: [],
+          }),
+        );
+        const unknown = await checkOntologyDiskDrift({
+          ...diskDriftOptions(outDir.path),
+          ontologyPath: unknownCtx,
+        });
+        expectErr(unknown, "UNKNOWN_BOUNDED_CONTEXT");
+      } finally {
+        await outDir.cleanup();
+      }
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("drift_check_propagates_emitter_error_without_throwing", async () => {
+    const doc = await decodeFixture();
+    const noopReader = () => ({ exists: false }) as const;
+
+    // A THROWING emitter is wrapped as UNSUPPORTED_TYPE, never propagated
+    // as an exception.
+    const throwing: TargetEmitterPort = {
+      targetId: "boom",
+      emit: () => {
+        throw new Error("boom");
+      },
+    };
+    const thrown = checkOntologyDrift(doc, [throwing], noopReader);
+    expectErr(thrown, "UNSUPPORTED_TYPE");
+    expect((thrown as { error: OntologyCodecError }).error.path).toBe("boom");
+
+    // An err-returning emitter propagates its refusal unchanged.
+    const refusing: TargetEmitterPort = {
+      targetId: "refuser",
+      emit: () =>
+        err(new OntologyCodecError("BOUNDS_EXCEEDED", "refuser", "refused")),
+    };
+    const refused = checkOntologyDrift(doc, [refusing], noopReader);
+    expectErr(refused, "BOUNDS_EXCEEDED");
+
+    // A throwing reader also fails closed (never "missing", never throws).
+    const badReader = () => {
+      throw new Error("disk gone");
+    };
+    const readerThrew = checkOntologyDrift(
+      doc,
+      [staticEmitter("a", [{ path: "schema.ts", content: "x" }])],
+      badReader,
+    );
+    expectErr(readerThrew, "HOSTILE_INPUT");
+  });
+});

@@ -26,10 +26,16 @@ layers:
       - TargetEmitterPort
       - PostgresTargetEmitter
       - createPostgresTargetEmitter
+      - checkOntologyDrift
+      - OntologyDriftReport
+      - OntologyDriftEntry
+      - OntologyDriftKind
   infrastructure:
     adapters:
       - decodeOntologyFromNode
       - previewOntologySource
       - toEditorPreviewFiles
+      - checkOntologyDiskDrift
+      - OntologyDiskDriftOptions
 depends_on: []
 plane: core
