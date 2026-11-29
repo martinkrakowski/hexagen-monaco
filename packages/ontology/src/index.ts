@@ -169,3 +169,20 @@ export {
   type McpKineticToolInvariant,
   type McpKineticToolTargetOptions,
 } from "./core/McpKineticToolTarget.js";
+export {
+  detectSourceChanges,
+  serializeSourceChangeReport,
+  MAX_SOURCE_CHANGES,
+  MAX_SOURCE_DIFF_BUDGET_MS,
+} from "./core/SourceChangeDetection.js";
+export type {
+  SourceChangeKind,
+  SourceSchemaChange,
+  ProvenanceMatchKind,
+  AffectedOntologyEntity,
+  AffectedOntologyLink,
+  AffectedOntologyAction,
+  SourceChangeReport,
+  SourceChangeDetectionOptions,
+  SerializeSourceChangeReportOptions,
+} from "./core/SourceChangeDetection.js";

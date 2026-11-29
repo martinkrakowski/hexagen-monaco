@@ -171,7 +171,7 @@ interface NodeCounter {
  * Primitives (including `null`) pass through untouched and keep the existing
  * checks. Returns `null` when traversal may proceed.
  */
-function proxyGate(
+export function proxyGate(
   value: unknown,
   path: string,
   isProxy: IsProxyDetector | undefined,

@@ -15,3 +15,4 @@ export * from "./McpReadToolTarget.js";
 export * from "./LinkProposals.js";
 export * from "./McpKineticToolTarget.js";
 export * from "./OntologyMigration.js";
+export * from "./SourceChangeDetection.js";
