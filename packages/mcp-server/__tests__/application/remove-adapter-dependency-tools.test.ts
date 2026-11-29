@@ -924,169 +924,181 @@ function msg(error: unknown): string {
 
 describe("removal dry-run against a real manifest", () => {
   it("dry-run succeeds on valid removal for all three tools, invokes read-only validation, and leaves manifest bytes unchanged", async () => {
-    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
-      const before = await manifestBytes(manifestPath);
-      const adapter = new ManifestWriteAdapter(workspaceRoot);
-      const tm = new InMemoryTransactionManager();
-      const adapterUseCase = new RemoveAdapterToolUseCase(tm, adapter);
-      const dependencyUseCase = new RemoveDependencyToolUseCase(tm, adapter);
-      const portUseCase = new RemovePortToolUseCase(tm, adapter);
+    await withDryRunWorkspace(
+      DRY_RUN_MANIFEST,
+      async (workspaceRoot, manifestPath) => {
+        const before = await manifestBytes(manifestPath);
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const tm = new InMemoryTransactionManager();
+        const adapterUseCase = new RemoveAdapterToolUseCase(tm, adapter);
+        const dependencyUseCase = new RemoveDependencyToolUseCase(tm, adapter);
+        const portUseCase = new RemovePortToolUseCase(tm, adapter);
 
-      const adapterResult = await adapterUseCase.execute({
-        context_name: "billing",
-        adapter_name: "PaymentAdapter",
-        port_name: "PaymentPort",
-        dry_run: true,
-      });
-      assert.equal(adapterResult.dryRun, true);
-      assert.equal(adapterResult.removed, false);
+        const adapterResult = await adapterUseCase.execute({
+          context_name: "billing",
+          adapter_name: "PaymentAdapter",
+          port_name: "PaymentPort",
+          dry_run: true,
+        });
+        assert.equal(adapterResult.dryRun, true);
+        assert.equal(adapterResult.removed, false);
 
-      const dependencyResult = await dependencyUseCase.execute({
-        source_module: "billing",
-        target_module: "shipping",
-        dry_run: true,
-      });
-      assert.equal(dependencyResult.dryRun, true);
-      assert.equal(dependencyResult.removed, false);
+        const dependencyResult = await dependencyUseCase.execute({
+          source_module: "billing",
+          target_module: "shipping",
+          dry_run: true,
+        });
+        assert.equal(dependencyResult.dryRun, true);
+        assert.equal(dependencyResult.removed, false);
 
-      const portResult = await portUseCase.execute({
-        context_name: "billing",
-        port_name: "PaymentPort",
-        direction: "outbound",
-        dry_run: true,
-      });
-      assert.equal(portResult.dryRun, true);
-      assert.equal(portResult.removed, false);
+        const portResult = await portUseCase.execute({
+          context_name: "billing",
+          port_name: "PaymentPort",
+          direction: "outbound",
+          dry_run: true,
+        });
+        assert.equal(portResult.dryRun, true);
+        assert.equal(portResult.removed, false);
 
-      // Read-only: no transaction was ever begun and the manifest bytes
-      // on disk are exactly what they were before the dry-runs.
-      assert.equal(tm.list().length, 0);
-      const after = await manifestBytes(manifestPath);
-      assert.ok(before.equals(after));
+        // Read-only: no transaction was ever begun and the manifest bytes
+        // on disk are exactly what they were before the dry-runs.
+        assert.equal(tm.list().length, 0);
+        const after = await manifestBytes(manifestPath);
+        assert.ok(before.equals(after));
 
-      // Same dry-runs through a spy port: the read-only validation method
-      // is invoked once per tool and no write method ever runs.
-      const spy = new ManifestWriteSpy();
-      const spyTm = new InMemoryTransactionManager();
-      await new RemoveAdapterToolUseCase(spyTm, spy).execute({
-        context_name: "billing",
-        adapter_name: "PaymentAdapter",
-        port_name: "PaymentPort",
-        dry_run: true,
-      });
-      await new RemoveDependencyToolUseCase(spyTm, spy).execute({
-        source_module: "billing",
-        target_module: "shipping",
-        dry_run: true,
-      });
-      await new RemovePortToolUseCase(spyTm, spy).execute({
-        context_name: "billing",
-        port_name: "PaymentPort",
-        direction: "outbound",
-        dry_run: true,
-      });
-      assert.equal(spy.validateRemoveAdapterCalls.length, 1);
-      assert.deepEqual(spy.validateRemoveAdapterCalls[0], {
-        contextName: "billing",
-        adapterName: "PaymentAdapter",
-        portName: "PaymentPort",
-      });
-      assert.equal(spy.validateRemoveDependencyCalls.length, 1);
-      assert.deepEqual(spy.validateRemoveDependencyCalls[0], {
-        sourceModule: "billing",
-        targetModule: "shipping",
-      });
-      assert.equal(spy.validateRemovePortCalls.length, 1);
-      assert.deepEqual(spy.validateRemovePortCalls[0], {
-        contextName: "billing",
-        portName: "PaymentPort",
-        direction: "out",
-      });
-      assert.equal(spy.writes.length, 0);
-    });
+        // Same dry-runs through a spy port: the read-only validation method
+        // is invoked once per tool and no write method ever runs.
+        const spy = new ManifestWriteSpy();
+        const spyTm = new InMemoryTransactionManager();
+        await new RemoveAdapterToolUseCase(spyTm, spy).execute({
+          context_name: "billing",
+          adapter_name: "PaymentAdapter",
+          port_name: "PaymentPort",
+          dry_run: true,
+        });
+        await new RemoveDependencyToolUseCase(spyTm, spy).execute({
+          source_module: "billing",
+          target_module: "shipping",
+          dry_run: true,
+        });
+        await new RemovePortToolUseCase(spyTm, spy).execute({
+          context_name: "billing",
+          port_name: "PaymentPort",
+          direction: "outbound",
+          dry_run: true,
+        });
+        assert.equal(spy.validateRemoveAdapterCalls.length, 1);
+        assert.deepEqual(spy.validateRemoveAdapterCalls[0], {
+          contextName: "billing",
+          adapterName: "PaymentAdapter",
+          portName: "PaymentPort",
+        });
+        assert.equal(spy.validateRemoveDependencyCalls.length, 1);
+        assert.deepEqual(spy.validateRemoveDependencyCalls[0], {
+          sourceModule: "billing",
+          targetModule: "shipping",
+        });
+        assert.equal(spy.validateRemovePortCalls.length, 1);
+        assert.deepEqual(spy.validateRemovePortCalls[0], {
+          contextName: "billing",
+          portName: "PaymentPort",
+          direction: "out",
+        });
+        assert.equal(spy.writes.length, 0);
+      },
+    );
   });
 
   it("dry-run refuses adapter removal when manifest state would fail accept and leaves bytes unchanged", async () => {
-    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
-      const before = await manifestBytes(manifestPath);
-      const adapter = new ManifestWriteAdapter(workspaceRoot);
-      const useCase = new RemoveAdapterToolUseCase(
-        new InMemoryTransactionManager(),
-        adapter,
-      );
-      await assert.rejects(
-        () =>
-          useCase.execute({
-            context_name: "billing",
-            adapter_name: "GhostAdapter",
-            port_name: "PaymentPort",
-            dry_run: true,
-          }),
-        (error: unknown) => {
-          assert.match(
-            msg(error),
-            /Adapter not found in context billing: GhostAdapter\./,
-          );
-          return true;
-        },
-      );
-      const after = await manifestBytes(manifestPath);
-      assert.ok(before.equals(after));
-    });
+    await withDryRunWorkspace(
+      DRY_RUN_MANIFEST,
+      async (workspaceRoot, manifestPath) => {
+        const before = await manifestBytes(manifestPath);
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const useCase = new RemoveAdapterToolUseCase(
+          new InMemoryTransactionManager(),
+          adapter,
+        );
+        await assert.rejects(
+          () =>
+            useCase.execute({
+              context_name: "billing",
+              adapter_name: "GhostAdapter",
+              port_name: "PaymentPort",
+              dry_run: true,
+            }),
+          (error: unknown) => {
+            assert.match(
+              msg(error),
+              /Adapter not found in context billing: GhostAdapter\./,
+            );
+            return true;
+          },
+        );
+        const after = await manifestBytes(manifestPath);
+        assert.ok(before.equals(after));
+      },
+    );
   });
 
   it("dry-run refuses dependency removal when manifest state would fail accept and leaves bytes unchanged", async () => {
-    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
-      const before = await manifestBytes(manifestPath);
-      const adapter = new ManifestWriteAdapter(workspaceRoot);
-      const useCase = new RemoveDependencyToolUseCase(
-        new InMemoryTransactionManager(),
-        adapter,
-      );
-      await assert.rejects(
-        () =>
-          useCase.execute({
-            source_module: "shipping",
-            target_module: "billing",
-            dry_run: true,
-          }),
-        (error: unknown) => {
-          assert.match(
-            msg(error),
-            /Dependency not found: shipping does not depend on billing\./,
-          );
-          return true;
-        },
-      );
-      const after = await manifestBytes(manifestPath);
-      assert.ok(before.equals(after));
-    });
+    await withDryRunWorkspace(
+      DRY_RUN_MANIFEST,
+      async (workspaceRoot, manifestPath) => {
+        const before = await manifestBytes(manifestPath);
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const useCase = new RemoveDependencyToolUseCase(
+          new InMemoryTransactionManager(),
+          adapter,
+        );
+        await assert.rejects(
+          () =>
+            useCase.execute({
+              source_module: "shipping",
+              target_module: "billing",
+              dry_run: true,
+            }),
+          (error: unknown) => {
+            assert.match(
+              msg(error),
+              /Dependency not found: shipping does not depend on billing\./,
+            );
+            return true;
+          },
+        );
+        const after = await manifestBytes(manifestPath);
+        assert.ok(before.equals(after));
+      },
+    );
   });
 
   it("dry-run refuses port removal when context is missing and leaves bytes unchanged", async () => {
-    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
-      const before = await manifestBytes(manifestPath);
-      const adapter = new ManifestWriteAdapter(workspaceRoot);
-      const useCase = new RemovePortToolUseCase(
-        new InMemoryTransactionManager(),
-        adapter,
-      );
-      await assert.rejects(
-        () =>
-          useCase.execute({
-            context_name: "nope",
-            port_name: "PaymentPort",
-            direction: "outbound",
-            dry_run: true,
-          }),
-        (error: unknown) => {
-          assert.equal(msg(error), "Bounded context not found: nope");
-          return true;
-        },
-      );
-      const after = await manifestBytes(manifestPath);
-      assert.ok(before.equals(after));
-    });
+    await withDryRunWorkspace(
+      DRY_RUN_MANIFEST,
+      async (workspaceRoot, manifestPath) => {
+        const before = await manifestBytes(manifestPath);
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const useCase = new RemovePortToolUseCase(
+          new InMemoryTransactionManager(),
+          adapter,
+        );
+        await assert.rejects(
+          () =>
+            useCase.execute({
+              context_name: "nope",
+              port_name: "PaymentPort",
+              direction: "outbound",
+              dry_run: true,
+            }),
+          (error: unknown) => {
+            assert.equal(msg(error), "Bounded context not found: nope");
+            return true;
+          },
+        );
+        const after = await manifestBytes(manifestPath);
+        assert.ok(before.equals(after));
+      },
+    );
   });
 
   it("dry-run refuses when manifest file cannot be read for all three removal tools", async () => {
@@ -1246,43 +1258,43 @@ describe("removal dry-run against a real manifest", () => {
       },
     ];
     for (const [index, testCase] of cases.entries()) {
-      await assert.rejects(
-        testCase.run,
-        (error: unknown) => {
-          assert.equal(
-            msg(error),
-            `Dry-run check could not be run: ManifestWritePort.${testCase.method} is not available.`,
-            `case ${index}`,
-          );
-          return true;
-        },
-      );
+      await assert.rejects(testCase.run, (error: unknown) => {
+        assert.equal(
+          msg(error),
+          `Dry-run check could not be run: ManifestWritePort.${testCase.method} is not available.`,
+          `case ${index}`,
+        );
+        return true;
+      });
     }
   });
 
   it("dry-run reports no-op when port is not declared in context and leaves bytes unchanged", async () => {
-    await withDryRunWorkspace(DRY_RUN_MANIFEST, async (workspaceRoot, manifestPath) => {
-      const before = await manifestBytes(manifestPath);
-      const adapter = new ManifestWriteAdapter(workspaceRoot);
-      const useCase = new RemovePortToolUseCase(
-        new InMemoryTransactionManager(),
-        adapter,
-      );
-      const result = await useCase.execute({
-        context_name: "billing",
-        port_name: "GhostPort",
-        direction: "inbound",
-        dry_run: true,
-      });
-      assert.equal(result.dryRun, true);
-      assert.equal(result.removed, false);
-      assert.equal(
-        result.message,
-        "Dry-run: port GhostPort is not declared in billing.",
-      );
-      const after = await manifestBytes(manifestPath);
-      assert.ok(before.equals(after));
-    });
+    await withDryRunWorkspace(
+      DRY_RUN_MANIFEST,
+      async (workspaceRoot, manifestPath) => {
+        const before = await manifestBytes(manifestPath);
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const useCase = new RemovePortToolUseCase(
+          new InMemoryTransactionManager(),
+          adapter,
+        );
+        const result = await useCase.execute({
+          context_name: "billing",
+          port_name: "GhostPort",
+          direction: "inbound",
+          dry_run: true,
+        });
+        assert.equal(result.dryRun, true);
+        assert.equal(result.removed, false);
+        assert.equal(
+          result.message,
+          "Dry-run: port GhostPort is not declared in billing.",
+        );
+        const after = await manifestBytes(manifestPath);
+        assert.ok(before.equals(after));
+      },
+    );
   });
 
   it("dry-run refuses a split index manifest layout for all three tools", async () => {
@@ -1299,7 +1311,13 @@ describe("removal dry-run against a real manifest", () => {
       },
       async (workspaceRoot, manifestPath) => {
         await fs.mkdir(
-          path.join(workspaceRoot, ".architecture", "contexts", "core", "billing"),
+          path.join(
+            workspaceRoot,
+            ".architecture",
+            "contexts",
+            "core",
+            "billing",
+          ),
           { recursive: true },
         );
         await fs.writeFile(
@@ -1344,17 +1362,14 @@ describe("removal dry-run against a real manifest", () => {
             }),
         ];
         for (const [index, run] of cases.entries()) {
-          await assert.rejects(
-            run,
-            (error: unknown) => {
-              assert.match(
-                msg(error),
-                /split \(v2\.0 index\) manifest/,
-                `case ${index}`,
-              );
-              return true;
-            },
-          );
+          await assert.rejects(run, (error: unknown) => {
+            assert.match(
+              msg(error),
+              /split \(v2\.0 index\) manifest/,
+              `case ${index}`,
+            );
+            return true;
+          });
         }
         const after = await manifestBytes(manifestPath);
         assert.ok(before.equals(after));
@@ -1420,8 +1435,7 @@ describe("RemovePortToolUseCase direct input guards", () => {
     ];
     for (const [index, [input, expected]] of cases.entries()) {
       await assert.rejects(
-        () =>
-          (useCase.execute as (input: unknown) => Promise<unknown>)(input),
+        () => (useCase.execute as (input: unknown) => Promise<unknown>)(input),
         (error: unknown) => {
           assert.equal(msg(error), expected, `case ${index}`);
           return true;

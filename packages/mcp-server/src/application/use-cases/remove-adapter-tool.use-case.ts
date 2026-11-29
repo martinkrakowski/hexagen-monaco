@@ -60,9 +60,7 @@ export class RemoveAdapterToolUseCase implements RemoveAdapterToolPort {
         throw check.error;
       }
       if (!check.value.valid) {
-        throw new Error(
-          check.value.errors.join("; ") || "Dry-run refused.",
-        );
+        throw new Error(check.value.errors.join("; ") || "Dry-run refused.");
       }
       return {
         dryRun: true,

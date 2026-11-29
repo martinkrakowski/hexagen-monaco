@@ -75,7 +75,9 @@ export interface ManifestWritePort {
   // existing test doubles keep satisfying the interface.
   validateRemovePort?(
     command: RemovePortCommand,
-  ): Promise<Result<{ valid: boolean; wouldRemove: boolean; errors: string[] }>>;
+  ): Promise<
+    Result<{ valid: boolean; wouldRemove: boolean; errors: string[] }>
+  >;
   validateRemoveAdapter?(
     command: RemoveAdapterCommand,
   ): Promise<Result<{ valid: boolean; errors: string[] }>>;

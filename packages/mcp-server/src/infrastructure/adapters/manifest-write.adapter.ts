@@ -681,9 +681,7 @@ export class ManifestWriteAdapter implements ManifestWritePort {
    * Shared check for removeAdapter and validateRemoveAdapter: identical
    * validation and manifest reads for both paths, so they cannot diverge.
    */
-  private async checkRemoveAdapter(
-    command: RemoveAdapterCommand,
-  ): Promise<
+  private async checkRemoveAdapter(command: RemoveAdapterCommand): Promise<
     | {
         success: true;
         manifest: ManifestDocument;

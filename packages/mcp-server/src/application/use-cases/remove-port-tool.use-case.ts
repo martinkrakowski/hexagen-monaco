@@ -56,9 +56,7 @@ export class RemovePortToolUseCase implements RemovePortToolPort {
         throw check.error;
       }
       if (!check.value.valid) {
-        throw new Error(
-          check.value.errors.join("; ") || "Dry-run refused.",
-        );
+        throw new Error(check.value.errors.join("; ") || "Dry-run refused.");
       }
       // An undeclared port is a valid no-op at accept (removed: false), so
       // dry-run says so instead of claiming a removal would happen.
