@@ -312,6 +312,34 @@ describe("compileWorkOrders", () => {
     expect(crm.content.split('"name": "Customer"').length - 1).toBe(1);
   });
 
+  it("lists an entity only once in a connector brief when its provenance repeats the connector", () => {
+    const fixture = JSON.stringify({
+      schema_version: "1.0",
+      access: { roles: { operator: ["general"] } },
+      entities: [
+        {
+          name: "Customer",
+          bounded_context: "intake",
+          sensitivity_group: "general",
+          identity_keys: ["email"],
+          provenance: ["crm", "crm", "crm"],
+          properties: { email: { type: "uuid" } },
+        },
+      ],
+      links: [],
+      kinetic_actions: [],
+    });
+    const briefs = compileWorkOrders(decodeFixture(fixture));
+    const connectors = briefs.filter((b) => b.kind === "external_connector");
+    expect(connectors.map((b) => b.path)).toEqual([
+      "work-orders/connectors/crm.md",
+    ]);
+    // The repeated provenance entry must not duplicate the entity listing.
+    expect(connectors[0].content.split('"name": "Customer"').length - 1).toBe(
+      1,
+    );
+  });
+
   it("produces byte-identical briefs regardless of input declaration order", () => {
     const forward = compileWorkOrders(
       decodeFixture(buildGroupingFixture(false)),

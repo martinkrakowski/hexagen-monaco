@@ -17,7 +17,6 @@ export type {
 } from "./core/OntologyAst.js";
 export {
   err,
-  markValidated,
   ok,
   OntologyCodecError,
   validatedBrand,

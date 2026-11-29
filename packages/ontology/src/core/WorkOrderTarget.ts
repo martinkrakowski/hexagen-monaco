@@ -324,17 +324,23 @@ export function compileWorkOrders(
     );
   }
 
-  // Deduplicate every unique provenance string across all entities.
+  // Deduplicate every unique provenance string across all entities. An entity
+  // listing the same connector more than once must appear only once in that
+  // connector's brief, so membership is tracked per connector by entity name.
   const connectorEntities = new Map<string, OntologyEntity[]>();
+  const connectorEntityNames = new Map<string, Set<string>>();
   for (const entity of ast.entities) {
     if (entity.provenance === undefined) continue;
     for (const connector of entity.provenance) {
-      const existing = connectorEntities.get(connector);
-      if (existing === undefined) {
-        connectorEntities.set(connector, [entity]);
-      } else {
-        existing.push(entity);
+      let names = connectorEntityNames.get(connector);
+      if (names === undefined) {
+        names = new Set<string>();
+        connectorEntityNames.set(connector, names);
+        connectorEntities.set(connector, []);
       }
+      if (names.has(entity.name)) continue;
+      names.add(entity.name);
+      (connectorEntities.get(connector) as OntologyEntity[]).push(entity);
     }
   }
   for (const connector of [...connectorEntities.keys()].sort(
