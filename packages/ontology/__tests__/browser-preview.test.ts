@@ -409,11 +409,12 @@ describe("buildOntologyPreview with PostgresTargetEmitter", () => {
       serializeOntologyAst(normalizeOntologyAst(preview.document)),
     );
 
-    // The PostgreSQL emitter contributed BOTH generated files, sorted by path.
+    // The PostgreSQL emitter contributed ALL generated files, sorted by path.
     const paths = preview.files.map((file) => file.path);
     expect(paths).toEqual([
       "contracts.ts",
       "ontology.canonical.json",
+      "rls.sql",
       "schema.ts",
     ]);
     const schema = preview.files.find((file) => file.path === "schema.ts");

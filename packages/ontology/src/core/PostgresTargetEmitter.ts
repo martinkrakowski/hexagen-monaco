@@ -12,6 +12,7 @@
 // input documents that differ only in key/array order emit byte-identical
 // files.
 
+import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
 import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
 import type {
   IsProxyDetector,
@@ -978,7 +979,14 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
       );
     }
 
-    // 6. Identifier planning with collision + type + bound checks.
+    // 6. Row-level security script (fail closed on any refusal).
+    const rlsResult = compilePostgresRlsPolicies(normalized, {
+      isProxy: this.isProxy,
+    });
+    if (!rlsResult.success) throw rlsResult.error;
+    const rlsFile: EmittedFile = { path: "rls.sql", content: rlsResult.value };
+
+    // 7. Identifier planning with collision + type + bound checks.
     const registry = new NameRegistry();
     const plans = canonical.entities.map((entity) =>
       buildTablePlan(entity, registry),
@@ -986,7 +994,7 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
     plans.sort((a, b) => compareCodePoint(a.tableId, b.tableId));
     planLinks(canonical.links, plans, registry);
 
-    // 7. Deterministic emission, sorted by path.
+    // 8. Deterministic emission, sorted by path.
     const schemaFile: EmittedFile = {
       path: "schema.ts",
       content: renderSchema(plans),
@@ -995,7 +1003,7 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
       path: "contracts.ts",
       content: renderContracts(plans, canonical.kinetic_actions, registry),
     };
-    return [contractsFile, schemaFile].sort((a, b) =>
+    return [contractsFile, rlsFile, schemaFile].sort((a, b) =>
       compareCodePoint(a.path, b.path),
     );
   }

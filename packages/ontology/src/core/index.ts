@@ -12,4 +12,5 @@ export * from "./OntologyDrift.js";
 export * from "./OntologyCertification.js";
 export * from "./OntologyAnswerability.js";
 export * from "./McpReadToolTarget.js";
+export * from "./PostgresRlsPolicies.js";
 export * from "./LinkProposals.js";

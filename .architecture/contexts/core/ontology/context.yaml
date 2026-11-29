@@ -46,6 +46,10 @@ layers:
       - McpReadToolTargetOptions
       - McpReadToolEmitter
       - createMcpReadToolEmitter
+      - compilePostgresRlsPolicies
+      - DEFAULT_TENANT_CLAIM
+      - DEFAULT_ROLE_CLAIM
+      - PostgresRlsPoliciesOptions
       - compileMcpReadTools
       - decodeSchemaSnapshot
       - proposeLinks
