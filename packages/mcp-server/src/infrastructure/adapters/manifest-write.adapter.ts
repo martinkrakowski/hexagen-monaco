@@ -818,7 +818,14 @@ export class ManifestWriteAdapter implements ManifestWritePort {
     };
 
     check.manifest.bounded_contexts = check.contexts;
-    await this.atomicWrite(check.manifest as Record<string, unknown>);
+    try {
+      await this.atomicWrite(check.manifest as Record<string, unknown>);
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
 
     return {
       success: true,
@@ -949,7 +956,14 @@ export class ManifestWriteAdapter implements ManifestWritePort {
       (d) => d !== check.targetModule,
     );
 
-    await this.atomicWrite(check.manifest as Record<string, unknown>);
+    try {
+      await this.atomicWrite(check.manifest as Record<string, unknown>);
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
     return {
       success: true,
       value: { removed: true },
