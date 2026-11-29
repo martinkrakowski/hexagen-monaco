@@ -133,6 +133,17 @@ export {
   MAX_PROPOSALS,
 } from "./core/LinkProposals.js";
 export type {
+  DestructiveAllowance,
+  OntologyMigrationChange,
+  OntologyMigrationChangeKind,
+  OntologyMigrationOptions,
+  OntologyMigrationPlan,
+} from "./core/OntologyMigration.js";
+export {
+  diffOntologyMigrations,
+  sqlStringLiteral,
+} from "./core/OntologyMigration.js";
+export type {
   LinkEvidenceKind,
   LinkProposal,
   LinkProposalEvidence,
