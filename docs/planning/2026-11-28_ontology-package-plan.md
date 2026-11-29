@@ -1,94 +1,126 @@
 # Plan: `@hexagen/ontology`, one domain ontology compiled to several targets
 
-*Draft, 2026-11-28. Owner decisions D1–D4 were taken on 2026-11-28; D5–D8 are open.*
+_Revised 2026-11-29 to match the code on `main`. Owner decisions D1–D4 were taken on 2026-11-28 and D5–D8 on 2026-11-29._
 
 ## Summary
 
-This plan adds a workspace package, `packages/ontology`. It reads one domain ontology from `.architecture/ontology.yaml`, decodes it at the boundary into a validated AST, and compiles that AST through emitter ports into deterministic output files. The first production target is a PostgreSQL schema (Drizzle), Zod contracts and MCP tool stubs. A discovery-format target and a work-order target follow.
+This plan adds a workspace package, `packages/ontology`. It reads one domain ontology from `.architecture/ontology.yaml`, decodes it at the boundary into a validated AST, and compiles that AST through emitter ports into deterministic output files. The package is `@hexagen/ontology`.
+
+On `main`: the boundary codec, the PostgreSQL target's Drizzle schema and Zod contracts, the preview core with its browser adapter, the drift check and the work-order target. Not built yet: row-level security, MCP read tools, kinetic tools and approval gates, and migrations.
 
 The package follows the existing HexaGen layout:
+
 - `core/` is environment-agnostic, with no Node, filesystem or network imports, so it runs the same way in the Monaco editor, in the browser and in the CLI;
 - adapters live under `adapters/node` and `adapters/browser`.
 
 ## Decisions
 
-| Id | Decision | Status |
-|----|----------|--------|
-| D1 | Every predicate and field reference is structured data (`{ entity, field }`; `{ scope, field, op, value }` with `op` in `eq, neq, gt, gte, lt, lte, in`). There is no string expression language anywhere, and no emitter evaluates text. | Decided 2026-11-28 |
-| D2 | The generic compiler and the contract schema live in this repository. Domain-specific packs (templates, connector adapters, fixtures for particular industries) live outside it. Nothing here names a vertical or a client; fixtures stay generic. | Decided 2026-11-28 |
-| D3 | The ontology carries an explicit `access` model: a claim mapping plus roles mapped to sensitivity groups. Every entity carries provenance (source system, source record id, source location) into the generated schema. | Decided 2026-11-28 |
-| D4 | A work-order target emits one frozen implementation brief per kinetic action and per external connector. | Decided 2026-11-28 |
-| D5 | Where the ontology schema sits in HexaGen's manifest contract: a sibling `ontology.yaml` versus a section of `manifest.yaml`. Recommended: a sibling file, referenced from the manifest, so manifests without an ontology are unchanged. | Open |
-| D6 | Migrations across `schema_version`: a generated Drizzle migration from the v1→v2 AST diff, versus regeneration plus a hand-written migration. Recommended: generated, refusing destructive changes without an explicit `allow_destructive` entry per field. | Open |
-| D7 | Discovery-format target: whether to ship a third-party discovery format at all. Recommended: only behind `TargetEmitterPort`, after its format and redistribution terms are confirmed. | Open |
-| D8 | Tenant isolation: every generated entity table carries `tenant_id`, and every RLS policy keys on the tenant claim. This is an invariant of the PostgreSQL target, not a manifest option. | Recommended; confirm |
+| Id  | Decision                                                                                                                                                                                                                                           | Status                                                               |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| D1  | Every predicate and field reference is structured data (`{ entity, field }`; `{ scope, field, op, value }` with `op` in `eq, neq, gt, gte, lt, lte, in`). There is no string expression language anywhere, and no emitter evaluates text.          | Decided 2026-11-28                                                   |
+| D2  | The generic compiler and the contract schema live in this repository. Domain-specific packs (templates, connector adapters, fixtures for particular industries) live outside it. Nothing here names a vertical or a client; fixtures stay generic. | Decided 2026-11-28                                                   |
+| D3  | The ontology carries an explicit `access` model: a claim mapping plus roles mapped to sensitivity groups. Every entity carries provenance (source system, source record id, source location) into the generated schema.                            | Decided 2026-11-28                                                   |
+| D4  | A work-order target emits one frozen implementation brief per kinetic action and per external connector.                                                                                                                                           | Decided 2026-11-28                                                   |
+| D5  | The ontology is a sibling file, `.architecture/ontology.yaml`, referenced from the manifest, so manifests without an ontology are unchanged.                                                                                                       | Decided 2026-11-29                                                   |
+| D6  | Migrations across ontology versions are generated from the AST diff and refuse destructive changes without an explicit `allow_destructive` entry per field.                                                                                        | Decided 2026-11-29                                                   |
+| D7  | A third-party format ships only behind `TargetEmitterPort`, after its format and redistribution terms are confirmed.                                                                                                                               | Decided 2026-11-29                                                   |
+| D8  | Tenant isolation: every generated entity table carries `tenant_id`, and every RLS policy keys on the tenant claim. This is an invariant of the PostgreSQL target, not a manifest option.                                                           | Decided 2026-11-29; the column is on `main`, policies come with HXO4 |
 
-## Contract (`.architecture/ontology.yaml`, schema version 1)
+## Contract (`.architecture/ontology.yaml`, `schema_version: "1.0"`)
 
-```yaml
-schema_version: 1
-ontology_id: customer-project-core
+The types in `packages/ontology/src/core/OntologyAst.ts` are the contract. The package ships no parser: the caller injects one into `decodeOntologySource`, and passes the known bounded contexts. The golden fixture, as JSON:
 
-access:
-  claim_mapping:
-    tenant_claim: app.current_tenant
-    role_claim: app.caller_role
-  roles:
-    owner: [general, restricted, finance]
-    analyst: [general, restricted]
-    finance_clerk: [general, finance]
-
-entities:
-  - name: Customer
-    bounded_context: intake
-    sensitivity_group: general
-    identity_keys: [email]
-    provenance:
-      - { source_connector: postgres, source_table: public.customers, primary_key_column: customer_uuid }
-    properties:
-      email: { type: string, required: true }
-      full_name: { type: string, required: true }
-
-  - name: Project
-    bounded_context: projects
-    sensitivity_group: restricted
-    identity_keys: [project_code]
-    provenance:
-      - { source_connector: postgres, source_table: public.projects, primary_key_column: project_uuid }
-      - { source_connector: documents, document_set: project-documents }
-    properties:
-      project_code: { type: string, required: true }
-      customer_id: { type: uuid, required: true }
-      status: { type: enum, values: [open, closed], required: true }
-
-links:
-  - name: HAS_PROJECT
-    from: Customer
-    to: Project
-    cardinality: one_to_many
-    join:
-      left: { entity: Customer, field: id }
-      op: eq
-      right: { entity: Project, field: customer_id }
-
-kinetic_actions:
-  - name: stage_invoice_entry
-    bounded_context: billing
-    target_entity: Project
-    allowed_roles: [owner, finance_clerk]
-    requires_hitl: true
-    payload:
-      amount: { type: number, required: true }
-    invariants:
-      - { scope: payload, field: amount, op: gt, value: 0 }
-      - { scope: target, field: status, op: neq, value: closed }
+```json
+{
+  "schema_version": "1.0",
+  "access": {
+    "roles": {
+      "owner": ["general", "restricted"],
+      "finance_clerk": ["general"]
+    }
+  },
+  "entities": [
+    {
+      "name": "Customer",
+      "bounded_context": "intake",
+      "sensitivity_group": "general",
+      "identity_keys": ["email"],
+      "provenance": ["seed"],
+      "properties": {
+        "id": { "type": "uuid" },
+        "email": { "type": "string" },
+        "display_name": { "type": "string" },
+        "is_active": { "type": "boolean" }
+      }
+    },
+    {
+      "name": "Project",
+      "bounded_context": "projects",
+      "sensitivity_group": "restricted",
+      "identity_keys": ["project_code"],
+      "provenance": ["seed"],
+      "properties": {
+        "id": { "type": "uuid" },
+        "project_code": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "enum", "enum_values": ["open", "closed"] },
+        "budget": { "type": "number" }
+      }
+    }
+  ],
+  "links": [
+    {
+      "name": "HAS_PROJECT",
+      "from": "Customer",
+      "to": "Project",
+      "cardinality": "many_to_many",
+      "join": { "from_field": "id", "to_field": "id" }
+    }
+  ],
+  "kinetic_actions": [
+    {
+      "name": "stage_invoice_entry",
+      "bounded_context": "billing",
+      "target": "Project",
+      "allowed_roles": ["owner", "finance_clerk"],
+      "payload": {
+        "invoice_ref": { "type": "string" },
+        "amount": { "type": "number" }
+      },
+      "invariants": [
+        {
+          "scope": "target",
+          "field": "status",
+          "op": "neq",
+          "value": "closed"
+        },
+        { "scope": "entity", "field": "amount", "op": "gt", "value": 0 }
+      ]
+    }
+  ]
+}
 ```
+
+- An invariant with `scope: entity` names a payload field; `scope: target` names a field of the target entity.
+- `provenance` is a list of strings.
+
+### Not in the contract yet
+
+| Addition                                                             | Arrives with |
+| -------------------------------------------------------------------- | ------------ |
+| `access.claim_mapping` (tenant and role claims)                      | HXO4         |
+| Human-approval flag on kinetic actions                               | HXO6         |
+| Structured provenance (connector, table or document set, key column) | HXO13        |
+| Certification status                                                 | HXO11        |
+
+An optional addition keeps `schema_version: "1.0"` while no other workspace package depends on this one. Each addition updates the types, decoder, normaliser and serialiser together, because a field they do not know is not carried through.
 
 ## Codec rules (the boundary)
 
 The ontology is untrusted input to a generator that writes SQL and TypeScript. The decoder returns `Validated<OntologyDocument>` or a typed refusal, following the hostile-input rules already used by `packages/sync`: own-property reads only, dense arrays only, prototype-polluting keys refused, and explicit size bounds.
 
 A refusal carries a typed code and never echoes input beyond a bounded, escaped fragment. It is returned when:
+
 - a `bounded_context` is not in `manifest.yaml`;
 - a role in `allowed_roles` is not in `access.roles`, or a sensitivity group no role can read;
 - a predicate or join names an entity or field that does not exist;
@@ -102,17 +134,26 @@ Cycles between entities are allowed: ontologies are graphs.
 
 ## Slices
 
-| Id | Slice | Depends | Tier |
-|----|-------|---------|------|
-| HXO1 | Package scaffold, `OntologyAst.ts`, `OntologyCodec.ts` (the rules above), golden Customer/Project fixture, unit tests including the hostile-input cases | — | 2 |
-| HXO2 | PostgreSQL target, part 1: Drizzle schema and Zod contracts, with byte-stable golden snapshots | HXO1 | 2 |
-| HXO3 | Browser preview adapter for the editor | HXO1 | 1 |
-| HXO4 | Row-level security from `access` and D8 | HXO2, D8 | 2 |
-| HXO5 | MCP read tools with provenance citations | HXO2 | 2 |
-| HXO6 | Kinetic tools and human-approval gates from `kinetic_actions` | HXO5 | 2 |
-| HXO7 | Drift check: generated ontology output covered by `sync:check` | HXO2 | 1 |
-| HXO8 | Work-order target (D4) | HXO1 | 1 |
-| HXO9 | Schema-version diff and migrations (D6) | HXO2, D6 | 2 |
+| Id    | Slice                                                                                                                                                                                                         | Depends      | Tier |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---- |
+| HXO1  | Package scaffold, `OntologyAst.ts`, `OntologyCodec.ts` (the rules above), golden Customer/Project fixture, unit tests including the hostile-input cases                                                       | —            | 2    |
+| HXO2  | PostgreSQL target, part 1: Drizzle schema and Zod contracts, with byte-stable golden snapshots                                                                                                                | HXO1         | 2    |
+| HXO3  | Browser preview adapter for the editor                                                                                                                                                                        | HXO1         | 1    |
+| HXO4  | Row-level security from `access` and D8                                                                                                                                                                       | HXO2, D8     | 2    |
+| HXO5  | MCP read tools with provenance citations                                                                                                                                                                      | HXO2         | 2    |
+| HXO6  | Kinetic tools and human-approval gates from `kinetic_actions`                                                                                                                                                 | HXO5         | 2    |
+| HXO7  | Drift check: generated ontology output covered by `sync:check`                                                                                                                                                | HXO2         | 1    |
+| HXO8  | Work-order target (D4)                                                                                                                                                                                        | HXO1         | 1    |
+| HXO9  | Schema-version diff and migrations (D6)                                                                                                                                                                       | HXO2, D6     | 2    |
+| HXO10 | Answerability check: a pure report of which structured references (entity, field, link, action) are covered, missing or not readable by a role. No natural language and no model calls                        | HXO1         | 2    |
+| HXO11 | Certification status (`draft`, `certified`; absent means draft) on entities, properties, links and actions; a changed certified element returns to draft; optionally only certified actions yield work orders | HXO8         | 2    |
+| HXO12 | Spike: exchange with Apache Ossie (specification, licence, what cannot be expressed), before any build                                                                                                        | D7           | 1    |
+| HXO13 | Structured provenance                                                                                                                                                                                         | HXO1         | 2    |
+| HXO14 | Plan for offline discovery inputs (schema dumps, samples)                                                                                                                                                     | —            | 0    |
+| HXO15 | Link proposals with evidence from offline inputs, written to a review file and never straight into the ontology; sample values never appear in output                                                         | HXO14        | 2    |
+| HXO16 | Source change detection: diff two schema snapshots and report the affected elements                                                                                                                           | HXO13, HXO14 | 2    |
+
+Build order for HXO10–HXO16: 10, 11, 12, 14, 13, 15, 16.
 
 Every slice ships byte-stable output for the same input, and golden snapshot tests that fail on any change to the output.
 
