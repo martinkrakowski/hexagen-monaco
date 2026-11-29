@@ -37,6 +37,7 @@ import type {
   OntologyLink,
   OntologyProperty,
   OntologyPropertyType,
+  OntologyStructuredProvenance,
   Result,
   Validated,
 } from "./OntologyAst.js";
@@ -1560,6 +1561,90 @@ function readKineticAction(
   });
 }
 
+/**
+ * Read ONE structured provenance entry: a plain object carrying `connector`,
+ * `key_column`, and exactly one of `table` / `document_set` — all validated
+ * identifiers. Presence is distinguished from an `undefined` value via
+ * `hasOwnDataProperty` so a present-but-undefined key is treated as absent.
+ */
+function readStructuredProvenanceEntry(
+  raw: unknown,
+  path: string,
+  isProxy: IsProxyDetector | undefined,
+  counter: NodeCounter,
+): Result<OntologyStructuredProvenance> {
+  const objResult = readPlainObject(raw, 8, path, isProxy, counter);
+  if (!objResult.success) return objResult;
+  const record = objResult.value.record;
+  const connector = readIdentifier(
+    record["connector"],
+    `${path}.connector`,
+    isProxy,
+  );
+  if (!connector.success) return connector;
+  const keyColumn = readIdentifier(
+    record["key_column"],
+    `${path}.key_column`,
+    isProxy,
+  );
+  if (!keyColumn.success) return keyColumn;
+  const tableHas = hasOwnDataProperty(
+    record,
+    "table",
+    `${path}.table`,
+    isProxy,
+  );
+  if (!tableHas.success) return tableHas;
+  const documentSetHas = hasOwnDataProperty(
+    record,
+    "document_set",
+    `${path}.document_set`,
+    isProxy,
+  );
+  if (!documentSetHas.success) return documentSetHas;
+  const tableDefined = tableHas.value && record["table"] !== undefined;
+  const documentSetDefined =
+    documentSetHas.value && record["document_set"] !== undefined;
+  if (tableDefined && documentSetDefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `structured provenance entry at ${path} declares both "table" and "document_set"`,
+      ),
+    );
+  }
+  if (!tableDefined && !documentSetDefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `structured provenance entry at ${path} declares neither "table" nor "document_set"`,
+      ),
+    );
+  }
+  if (tableDefined) {
+    const table = readIdentifier(record["table"], `${path}.table`, isProxy);
+    if (!table.success) return table;
+    return ok({
+      connector: connector.value,
+      table: table.value,
+      key_column: keyColumn.value,
+    });
+  }
+  const documentSet = readIdentifier(
+    record["document_set"],
+    `${path}.document_set`,
+    isProxy,
+  );
+  if (!documentSet.success) return documentSet;
+  return ok({
+    connector: connector.value,
+    document_set: documentSet.value,
+    key_column: keyColumn.value,
+  });
+}
+
 function readEntity(
   raw: unknown,
   path: string,
@@ -1654,12 +1739,39 @@ function readEntity(
     if (!bcResult.success) return bcResult;
     boundedContext = bcResult.value;
   }
+  let structuredProvenance: readonly OntologyStructuredProvenance[] | undefined;
+  const spRaw = record["structured_provenance"];
+  if (spRaw !== undefined) {
+    const spDense = readDenseArray(
+      spRaw,
+      MAX_PROVENANCE,
+      `${path}.structured_provenance`,
+      isProxy,
+      counter,
+    );
+    if (!spDense.success) return spDense;
+    const entries: OntologyStructuredProvenance[] = [];
+    for (let i = 0; i < spDense.value.length; i++) {
+      const entryResult = readStructuredProvenanceEntry(
+        spDense.value[i],
+        `${path}.structured_provenance[${i}]`,
+        isProxy,
+        counter,
+      );
+      if (!entryResult.success) return entryResult;
+      entries.push(entryResult.value);
+    }
+    structuredProvenance = entries;
+  }
   return ok({
     name: name.value,
     sensitivity_group: sensitivity.value,
     identity_keys: identityKeys,
     properties: properties.value,
     ...(provenance !== undefined ? { provenance } : {}),
+    ...(structuredProvenance !== undefined
+      ? { structured_provenance: structuredProvenance }
+      : {}),
     ...(boundedContext !== undefined
       ? { bounded_context: boundedContext }
       : {}),
@@ -2209,6 +2321,78 @@ function normalizeProperty(
   return out;
 }
 
+/** Deterministic sort key of a structured provenance entry. */
+function structuredProvenanceSortKey(
+  item: OntologyStructuredProvenance,
+): string {
+  return `${item.connector}\u0000${item.table ?? ""}\u0000${item.document_set ?? ""}\u0000${item.key_column}`;
+}
+
+/**
+ * Normalise a structured provenance list: bounded copy reading every field
+ * through its own data descriptor, sorted with the code-point order of
+ * `structuredProvenanceSortKey`. The shape is flat — no depth tracking; the
+ * budget is charged once for the array and once per element.
+ */
+function normalizeStructuredProvenance(
+  raw: unknown,
+  path: string,
+  budget: SerializeBudget,
+): OntologyStructuredProvenance[] {
+  if (typeof raw !== "object" || raw === null || !Array.isArray(raw)) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `expected an array at ${path}`,
+    );
+  }
+  const arr = raw as unknown[];
+  // Refuse an oversized array via its length BEFORE any per-element work.
+  if (arr.length > MAX_PROVENANCE) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `array at ${path} has ${arr.length} items, exceeding the per-array item bound (${MAX_PROVENANCE})`,
+    );
+  }
+  bumpBudget(budget, path);
+  const out: OntologyStructuredProvenance[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    // Every element is a node: charge the budget per element, not per array.
+    bumpBudget(budget, `${path}[${i}]`);
+    const item = ownFieldValue(raw, String(i), `${path}[${i}]`) as object;
+    const table = optionalFieldValue(item, "table", `${path}[${i}].table`);
+    const documentSet = optionalFieldValue(
+      item,
+      "document_set",
+      `${path}[${i}].document_set`,
+    );
+    out.push({
+      connector: ownFieldValue(
+        item,
+        "connector",
+        `${path}[${i}].connector`,
+      ) as string,
+      ...(table !== undefined ? { table: table as string } : {}),
+      ...(documentSet !== undefined
+        ? { document_set: documentSet as string }
+        : {}),
+      key_column: ownFieldValue(
+        item,
+        "key_column",
+        `${path}[${i}].key_column`,
+      ) as string,
+    });
+  }
+  out.sort((a, b) =>
+    compareCodePoint(
+      structuredProvenanceSortKey(a),
+      structuredProvenanceSortKey(b),
+    ),
+  );
+  return out;
+}
+
 function normalizeEntity(
   entity: object,
   path: string,
@@ -2237,6 +2421,7 @@ function normalizeEntity(
     identity_keys: readonly string[];
     properties: Record<string, OntologyProperty>;
     provenance?: readonly string[];
+    structured_provenance?: readonly OntologyStructuredProvenance[];
     bounded_context?: string;
   } = {
     name: ownFieldValue(entity, "name", path) as string,
@@ -2261,6 +2446,18 @@ function normalizeEntity(
       MAX_PROVENANCE,
       budget,
     ).sort(compareCodePoint);
+  }
+  const structuredProvenance = optionalFieldValue(
+    entity,
+    "structured_provenance",
+    path,
+  );
+  if (structuredProvenance !== undefined) {
+    out.structured_provenance = normalizeStructuredProvenance(
+      structuredProvenance,
+      `${path}.structured_provenance`,
+      budget,
+    );
   }
   const boundedContext = optionalFieldValue(entity, "bounded_context", path);
   if (boundedContext !== undefined) {
@@ -2781,6 +2978,84 @@ function writeLink(
   );
 }
 
+function writeStructuredProvenanceItem(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  // Sorted key order: connector, document_set, key_column, table.
+  const documentSet = optionalFieldValue(
+    value,
+    "document_set",
+    `${path}.document_set`,
+  );
+  const table = optionalFieldValue(value, "table", `${path}.table`);
+  return wrapObject(
+    [
+      `${inner}"connector": ${writeLeaf(ownFieldValue(value, "connector", `${path}.connector`), `${path}.connector`)}`,
+      ...(documentSet !== undefined
+        ? [
+            `${inner}"document_set": ${writeLeaf(documentSet, `${path}.document_set`)}`,
+          ]
+        : []),
+      `${inner}"key_column": ${writeLeaf(ownFieldValue(value, "key_column", `${path}.key_column`), `${path}.key_column`)}`,
+      ...(table !== undefined
+        ? [`${inner}"table": ${writeLeaf(table, `${path}.table`)}`]
+        : []),
+    ],
+    indent,
+  );
+}
+
+function writeStructuredProvenanceList(
+  value: unknown,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  if (typeof value !== "object" || value === null || !Array.isArray(value)) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `expected an array at ${path}`,
+    );
+  }
+  const arr = value as unknown[];
+  // Refuse an oversized array via its length BEFORE any per-element work.
+  if (arr.length > MAX_PROVENANCE) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `array at ${path} has ${arr.length} items, exceeding the per-array item bound (${MAX_PROVENANCE})`,
+    );
+  }
+  if (arr.length === 0) return "[]";
+  const inner = `${indent}  `;
+  const items: string[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    // Every element is a node: charge the budget per element, not per array.
+    bumpBudget(budget, `${path}[${i}]`);
+    items.push(
+      `${inner}${writeStructuredProvenanceItem(
+        ownFieldValue(value, String(i), `${path}[${i}]`) as object,
+        inner,
+        depth + 1,
+        budget,
+        `${path}[${i}]`,
+      )}`,
+    );
+  }
+  return `[\n${items.join(",\n")}\n${indent}]`;
+}
+
 function writeEntity(
   value: object,
   indent: string,
@@ -2793,7 +3068,7 @@ function writeEntity(
   const inner = `${indent}  `;
   const entries: string[] = [];
   // Sorted field order: bounded_context, identity_keys, name, properties,
-  // provenance, sensitivity_group.
+  // provenance, sensitivity_group, structured_provenance.
   const boundedContext = optionalFieldValue(value, "bounded_context", path);
   if (boundedContext !== undefined) {
     entries.push(
@@ -2818,6 +3093,16 @@ function writeEntity(
   entries.push(
     `${inner}"sensitivity_group": ${writeLeaf(ownFieldValue(value, "sensitivity_group", `${path}.sensitivity_group`), `${path}.sensitivity_group`)}`,
   );
+  const structuredProvenance = optionalFieldValue(
+    value,
+    "structured_provenance",
+    path,
+  );
+  if (structuredProvenance !== undefined) {
+    entries.push(
+      `${inner}"structured_provenance": ${writeStructuredProvenanceList(structuredProvenance, inner, depth + 1, budget, `${path}.structured_provenance`)}`,
+    );
+  }
   return wrapObject(entries, indent);
 }
 

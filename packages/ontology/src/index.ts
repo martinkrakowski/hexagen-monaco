@@ -12,6 +12,7 @@ export type {
   OntologyLink,
   OntologyProperty,
   OntologyPropertyType,
+  OntologyStructuredProvenance,
   Result,
   Validated,
 } from "./core/OntologyAst.js";

@@ -94,12 +94,25 @@ export interface OntologyProperty {
   readonly description?: string;
 }
 
+/**
+ * One structured provenance pointer: which connector supplied the entity's
+ * rows, from which physical table (or document set), keyed by which column.
+ * Exactly one of `table` / `document_set` must be present.
+ */
+export interface OntologyStructuredProvenance {
+  readonly connector: string;
+  readonly table?: string;
+  readonly document_set?: string;
+  readonly key_column: string;
+}
+
 export interface OntologyEntity {
   readonly name: string;
   readonly sensitivity_group: string;
   readonly identity_keys: readonly string[];
   readonly properties: Readonly<Record<string, OntologyProperty>>;
   readonly provenance?: readonly string[];
+  readonly structured_provenance?: readonly OntologyStructuredProvenance[];
   readonly bounded_context?: string;
 }
 
