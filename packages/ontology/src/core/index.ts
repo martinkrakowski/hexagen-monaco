@@ -16,3 +16,4 @@ export * from "./LinkProposals.js";
 export * from "./McpKineticToolTarget.js";
 export * from "./OntologyMigration.js";
 export * from "./SourceChangeDetection.js";
+export * from "./WorkOrderTarget.js";
