@@ -15,12 +15,7 @@ export type {
   Result,
   Validated,
 } from "./core/OntologyAst.js";
-export {
-  err,
-  ok,
-  OntologyCodecError,
-  validatedBrand,
-} from "./core/OntologyAst.js";
+export { err, ok, OntologyCodecError } from "./core/OntologyAst.js";
 export type { OntologyCodecErrorCode } from "./core/OntologyAst.js";
 export {
   compareCodePoint,
