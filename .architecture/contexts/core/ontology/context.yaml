@@ -40,6 +40,11 @@ layers:
       - AnswerabilityEntry
       - AnswerabilityCounts
       - AnswerabilityReport
+      - McpReadToolDescriptor
+      - McpReadToolTargetOptions
+      - McpReadToolEmitter
+      - createMcpReadToolEmitter
+      - compileMcpReadTools
   infrastructure:
     adapters:
       - decodeOntologyFromNode
