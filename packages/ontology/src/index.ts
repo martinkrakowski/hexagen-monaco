@@ -107,6 +107,7 @@ export {
   compileWorkOrders,
   encodeBriefDataValue,
   serializeBriefJson,
+  type CompileWorkOrdersOptions,
   type WorkOrderBrief,
   type WorkOrderKind,
 } from "./core/WorkOrderTarget.js";
