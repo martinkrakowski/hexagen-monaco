@@ -810,4 +810,30 @@ describe("ontology answerability check (HXO10)", () => {
     const printable64 = "a".repeat(64);
     expect(echoOf(`${printable64}\u0001`)).toBe(printable64);
   });
+
+  it("echo_of_oversized_input_returns_bounded_output_quickly", async () => {
+    const doc = await decodeFixture();
+    // A 5 MB string reaching the echo path must not be copied in full: the
+    // result is capped at 64 code points plus "..." and the echo finishes
+    // without scanning into a second, proportional copy.
+    const oversized = `${"a".repeat(2_500_000)}🙂${"a".repeat(2_500_000)}`;
+    const startedAt = Date.now();
+    const result = checkAnswerability(doc, [
+      { kind: oversized, entity: "Customer" },
+    ] as unknown as AnswerabilityQuery);
+    const elapsedMs = Date.now() - startedAt;
+    if (result.success) throw new Error("oversized kind accepted");
+    expect(result.error.code).toBe("UNSUPPORTED_TYPE");
+    const prefix = "unknown reference kind ";
+    const start = result.error.message.indexOf(prefix);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const echo = result.error.message.slice(
+      start + prefix.length,
+      result.error.message.indexOf(" at query[0].kind", start),
+    );
+    expect([...echo].length).toBeLessThanOrEqual(67);
+    expect(echo.endsWith("...")).toBe(true);
+    expect(echo.startsWith("a".repeat(64))).toBe(true);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });

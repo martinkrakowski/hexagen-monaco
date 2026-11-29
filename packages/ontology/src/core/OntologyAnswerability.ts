@@ -93,13 +93,16 @@ const POLLUTING_KEYS: ReadonlySet<string> = new Set([
 const MAX_ECHO_LENGTH = 64;
 
 /**
- * Bound and sanitise text destined for an error message: control characters
- * are stripped first, then the sanitised result is capped at
- * `MAX_ECHO_LENGTH` code points, with an ellipsis appended only when the
- * sanitised text actually exceeded the cap.
+ * Bound and sanitise text destined for an error message: the input is
+ * iterated once, control characters are skipped, printable code points are
+ * appended to the output buffer and iteration stops as soon as the
+ * `MAX_ECHO_LENGTH` cap is exceeded — the result is the first 64 printable
+ * code points plus `...`. No sanitised copy of the input is ever allocated,
+ * so the work stays proportional to the emitted output, not the input.
  */
 function truncateText(text: string): string {
-  let sanitised = "";
+  let out = "";
+  let count = 0;
   for (const char of text) {
     const code = char.codePointAt(0) ?? 0;
     if (
@@ -110,11 +113,6 @@ function truncateText(text: string): string {
     ) {
       continue;
     }
-    sanitised += char;
-  }
-  let out = "";
-  let count = 0;
-  for (const char of sanitised) {
     if (count >= MAX_ECHO_LENGTH) return `${out}...`;
     out += char;
     count += 1;
