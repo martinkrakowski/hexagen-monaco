@@ -14,12 +14,11 @@ import {
   OntologyCodecError,
   createPostgresTargetEmitter,
   decodeOntologySource,
-  markValidated,
-  validatedBrand,
   type OntologyDocument,
   type OntologyPropertyType,
   type Validated,
 } from "../src/index.js";
+import { markValidated, validatedBrand } from "../src/core/OntologyAst.js";
 
 const KNOWN_BOUNDED_CONTEXTS = new Set(["intake", "projects", "billing"]);
 const FIXTURE_URL = new URL(
