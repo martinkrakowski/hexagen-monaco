@@ -53,6 +53,15 @@ layers:
       - SchemaSnapshot
       - LinkProposal
       - LinkProposalReviewDocument
+      - McpKineticToolDescriptor
+      - McpKineticToolTargetOptions
+      - McpKineticApprovalGate
+      - McpKineticToolInputSchema
+      - McpKineticToolInvariant
+      - McpKineticToolEmitter
+      - createMcpKineticToolEmitter
+      - compileMcpKineticTools
+      - deterministicKineticToolJson
   infrastructure:
     adapters:
       - decodeOntologyFromNode
