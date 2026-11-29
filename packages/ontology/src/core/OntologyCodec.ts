@@ -2334,33 +2334,75 @@ function structuredProvenanceSortKey(
  * `structuredProvenanceSortKey`. The shape is flat — no depth tracking; the
  * budget is charged once for the array and once per element.
  */
-function normalizeStructuredProvenance(
-  raw: unknown,
-  path: string,
-  budget: SerializeBudget,
-): OntologyStructuredProvenance[] {
-  if (typeof raw !== "object" || raw === null || !Array.isArray(raw)) {
+/**
+ * Inspect an untrusted array's shape without tripping hostile traps.
+ * `Array.isArray` and the read of the own `length` data descriptor are both
+ * wrapped: a revoked Proxy makes `Array.isArray` throw a native TypeError,
+ * and a Proxy can throw on the `length` descriptor read. Returns the
+ * length, or refuses with HOSTILE_INPUT when reflection throws, the value
+ * is not an array, or the `length` descriptor is not a data property
+ * holding a non-negative safe integer.
+ */
+function inspectArrayShape(value: unknown, path: string): number {
+  let isArray: boolean;
+  let length: unknown;
+  try {
+    isArray = Array.isArray(value);
+    if (isArray) {
+      length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+    }
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while inspecting the array at ${path}`,
+    );
+  }
+  if (!isArray) {
     throw new OntologyCodecError(
       "HOSTILE_INPUT",
       path,
       `expected an array at ${path}`,
     );
   }
-  const arr = raw as unknown[];
+  if (
+    typeof length !== "number" ||
+    !Number.isSafeInteger(length) ||
+    length < 0
+  ) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `array at ${path} does not carry a plain numeric length`,
+    );
+  }
+  return length;
+}
+
+function normalizeStructuredProvenance(
+  raw: unknown,
+  path: string,
+  budget: SerializeBudget,
+): OntologyStructuredProvenance[] {
+  const length = inspectArrayShape(raw, path);
   // Refuse an oversized array via its length BEFORE any per-element work.
-  if (arr.length > MAX_PROVENANCE) {
+  if (length > MAX_PROVENANCE) {
     throw new OntologyCodecError(
       "BOUNDS_EXCEEDED",
       path,
-      `array at ${path} has ${arr.length} items, exceeding the per-array item bound (${MAX_PROVENANCE})`,
+      `array at ${path} has ${length} items, exceeding the per-array item bound (${MAX_PROVENANCE})`,
     );
   }
   bumpBudget(budget, path);
   const out: OntologyStructuredProvenance[] = [];
-  for (let i = 0; i < arr.length; i++) {
+  for (let i = 0; i < length; i++) {
     // Every element is a node: charge the budget per element, not per array.
     bumpBudget(budget, `${path}[${i}]`);
-    const item = ownFieldValue(raw, String(i), `${path}[${i}]`) as object;
+    const item = ownFieldValue(
+      raw as object,
+      String(i),
+      `${path}[${i}]`,
+    ) as object;
     const table = optionalFieldValue(item, "table", `${path}[${i}].table`);
     const documentSet = optionalFieldValue(
       item,
@@ -3021,31 +3063,23 @@ function writeStructuredProvenanceList(
 ): string {
   checkDepth(depth, path);
   bumpBudget(budget, path);
-  if (typeof value !== "object" || value === null || !Array.isArray(value)) {
-    throw new OntologyCodecError(
-      "HOSTILE_INPUT",
-      path,
-      `expected an array at ${path}`,
-    );
-  }
-  const arr = value as unknown[];
+  const length = inspectArrayShape(value, path);
   // Refuse an oversized array via its length BEFORE any per-element work.
-  if (arr.length > MAX_PROVENANCE) {
+  if (length > MAX_PROVENANCE) {
     throw new OntologyCodecError(
       "BOUNDS_EXCEEDED",
       path,
-      `array at ${path} has ${arr.length} items, exceeding the per-array item bound (${MAX_PROVENANCE})`,
+      `array at ${path} has ${length} items, exceeding the per-array item bound (${MAX_PROVENANCE})`,
     );
   }
-  if (arr.length === 0) return "[]";
+  if (length === 0) return "[]";
   const inner = `${indent}  `;
   const items: string[] = [];
-  for (let i = 0; i < arr.length; i++) {
-    // Every element is a node: charge the budget per element, not per array.
-    bumpBudget(budget, `${path}[${i}]`);
+  for (let i = 0; i < length; i++) {
+    // Each element is charged once by its item writer, as in `writeList`.
     items.push(
       `${inner}${writeStructuredProvenanceItem(
-        ownFieldValue(value, String(i), `${path}[${i}]`) as object,
+        ownFieldValue(value as object, String(i), `${path}[${i}]`) as object,
         inner,
         depth + 1,
         budget,

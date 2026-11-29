@@ -558,7 +558,7 @@ describe("structured provenance — backwards compatibility", () => {
 // ---------------------------------------------------------------------------
 
 describe("structured provenance — refusals", () => {
-  it("refuses missing isProxy detector on structured_provenance", () => {
+  it("refuses missing isProxy detector at the document root, not on structured_provenance", () => {
     const raw = rawDoc(baseEntity([tableEntry()]));
     // No detector: every object is refused, fail closed.
     const error = decodeRawError(raw, {
@@ -615,6 +615,33 @@ describe("structured provenance — refusals", () => {
       expect(serializeThrown.code).toBe("HOSTILE_INPUT");
       expect(serializeThrown.path).toContain("structured_provenance");
     }
+  });
+
+  it("refuses_revoked_proxy_provenance_array_in_normalise_and_serialise", () => {
+    // A revoked Proxy makes Array.isArray itself throw a native TypeError;
+    // both walks must refuse it as HOSTILE_INPUT instead of leaking that.
+    const revoked = Proxy.revocable([], {});
+    revoked.revoke();
+    const doc = handBuiltDoc(handBuiltEntity(revoked.proxy));
+    const normalizeThrown = normalizeError(doc);
+    expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+    const serializeThrown = serializeError(doc);
+    expect(serializeThrown.code).toBe("HOSTILE_INPUT");
+  });
+
+  it("refuses_proxy_provenance_array_whose_length_trap_throws_in_normalise_and_serialise", () => {
+    // A Proxy around an array whose length descriptor read throws must be
+    // refused as HOSTILE_INPUT, not surfaced as a native error.
+    const hostile = new Proxy([], {
+      getOwnPropertyDescriptor(): never {
+        throw new Error("length descriptor trap exploded");
+      },
+    });
+    const doc = handBuiltDoc(handBuiltEntity(hostile));
+    const normalizeThrown = normalizeError(doc);
+    expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+    const serializeThrown = serializeError(doc);
+    expect(serializeThrown.code).toBe("HOSTILE_INPUT");
   });
 
   it("refuses sparse structured_provenance array", () => {
