@@ -94,12 +94,13 @@ const MAX_ECHO_LENGTH = 64;
 
 /**
  * Bound and sanitise text destined for an error message: control characters
- * are stripped and the result is capped at `MAX_ECHO_LENGTH` characters.
+ * are stripped first, then the sanitised result is capped at
+ * `MAX_ECHO_LENGTH` code points, with an ellipsis appended only when the
+ * sanitised text actually exceeded the cap.
  */
 function truncateText(text: string): string {
-  let out = "";
+  let sanitised = "";
   for (const char of text) {
-    if (out.length >= MAX_ECHO_LENGTH) return `${out}...`;
     const code = char.codePointAt(0) ?? 0;
     if (
       code < 0x20 ||
@@ -109,7 +110,14 @@ function truncateText(text: string): string {
     ) {
       continue;
     }
+    sanitised += char;
+  }
+  let out = "";
+  let count = 0;
+  for (const char of sanitised) {
+    if (count >= MAX_ECHO_LENGTH) return `${out}...`;
     out += char;
+    count += 1;
   }
   return out;
 }

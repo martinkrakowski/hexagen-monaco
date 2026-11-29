@@ -780,4 +780,34 @@ describe("ontology answerability check (HXO10)", () => {
     }).not.toThrow();
     assertBounded(extraResult, "long extra key");
   });
+
+  it("echo_truncates_by_code_points_after_stripping_control_characters", async () => {
+    const doc = await decodeFixture();
+    // A long `kind` string is echoed verbatim inside the UNSUPPORTED_TYPE
+    // refusal message, so it exercises the echo truncation directly.
+    const echoOf = (kind: string): string | null => {
+      const result = checkAnswerability(doc, [
+        { kind, entity: "Customer" },
+      ] as unknown as AnswerabilityQuery);
+      if (result.success) throw new Error("long kind accepted");
+      if (result.error.code !== "UNSUPPORTED_TYPE") {
+        return null;
+      }
+      const prefix = "unknown reference kind ";
+      const start = result.error.message.indexOf(prefix);
+      if (start < 0) return null;
+      const end = result.error.message.indexOf(" at query[0].kind", start);
+      if (end < 0) return null;
+      return result.error.message.slice(start + prefix.length, end);
+    };
+    // (a) Exactly 64 emoji (one code point each): unchanged, no ellipsis.
+    const emoji64 = "🙂".repeat(64);
+    expect(echoOf(emoji64)).toBe(emoji64);
+    // (b) 65 emoji: truncated to 64 code points, then the ellipsis.
+    expect(echoOf("🙂".repeat(65))).toBe(`${emoji64}...`);
+    // (c) 64 printable characters followed by a control character: the
+    // control character is stripped and no ellipsis is appended.
+    const printable64 = "a".repeat(64);
+    expect(echoOf(`${printable64}\u0001`)).toBe(printable64);
+  });
 });
