@@ -62,6 +62,19 @@ layers:
       - createMcpKineticToolEmitter
       - compileMcpKineticTools
       - deterministicKineticToolJson
+      - detectSourceChanges
+      - serializeSourceChangeReport
+      - MAX_SOURCE_CHANGES
+      - MAX_SOURCE_DIFF_BUDGET_MS
+      - SourceChangeKind
+      - SourceSchemaChange
+      - ProvenanceMatchKind
+      - AffectedOntologyEntity
+      - AffectedOntologyLink
+      - AffectedOntologyAction
+      - SourceChangeReport
+      - SourceChangeDetectionOptions
+      - SerializeSourceChangeReportOptions
   infrastructure:
     adapters:
       - decodeOntologyFromNode

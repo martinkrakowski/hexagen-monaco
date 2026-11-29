@@ -170,7 +170,10 @@ const POLLUTING_NAMES: readonly string[] = [
  * enumerating arbitrary keys). Reflection that throws is a HOSTILE_INPUT
  * refusal, never an escaping exception.
  */
-function refusePollutingOwnKeys(obj: unknown, path: string): Result<null> {
+export function refusePollutingOwnKeys(
+  obj: unknown,
+  path: string,
+): Result<null> {
   if (obj === null || typeof obj !== "object") return ok(null);
   for (const key of POLLUTING_NAMES) {
     let desc: PropertyDescriptor | undefined;
@@ -198,18 +201,156 @@ function refusePollutingOwnKeys(obj: unknown, path: string): Result<null> {
   return ok(null);
 }
 
-interface DecodeClock {
+export interface DecodeClock {
   readonly now: () => number;
   readonly startMs: number;
 }
 
-function checkBudget(clock: DecodeClock): Result<null> {
-  if (clock.now() - clock.startMs > MAX_PARSE_BUDGET_MS) {
+/**
+ * Validate the injected `options` bag of a public entry point: the bag must be
+ * a plain non-null object (or `undefined` when the entry point allows it), its
+ * fields are read through own descriptors only (accessors and throwing
+ * reflection are refused), and the injected ports must be functions when
+ * present. `requireIsProxy` marks entry points whose `isProxy` detector is
+ * REQUIRED at runtime (e.g. `decodeSchemaSnapshot`).
+ */
+export function validateOptions(
+  options: unknown,
+  path: string,
+  requireIsProxy: boolean,
+): Result<{
+  isProxy: IsProxyDetector | undefined;
+  now: (() => number) | undefined;
+}> {
+  if (options === undefined) {
+    if (requireIsProxy) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          `${path} is required and must be a plain object with a function isProxy detector`,
+        ),
+      );
+    }
+    return ok({ isProxy: undefined, now: undefined });
+  }
+  if (
+    options === null ||
+    typeof options !== "object" ||
+    Array.isArray(options)
+  ) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path} must be a plain object, not ${options === null ? "null" : Array.isArray(options) ? "an array" : typeof options}`,
+      ),
+    );
+  }
+  const bag = options as object;
+  const polluting = refusePollutingOwnKeys(bag, path);
+  if (!polluting.success) return polluting;
+  let isProxy: unknown;
+  let now: unknown;
+  for (const key of ["isProxy", "now"] as const) {
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(bag, key);
+    } catch {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          `reflection threw while reading "${key}" at ${path}`,
+        ),
+      );
+    }
+    if (desc === undefined) continue;
+    if ("get" in desc || "set" in desc) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          `field "${key}" of ${path} is an accessor (getters are never invoked)`,
+        ),
+      );
+    }
+    if (key === "isProxy") isProxy = desc.value;
+    else now = desc.value;
+  }
+  if (requireIsProxy && typeof isProxy !== "function") {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path}.isProxy must be a function Proxy detector`,
+      ),
+    );
+  }
+  if (now !== undefined && typeof now !== "function") {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path}.now must be a function clock when provided`,
+      ),
+    );
+  }
+  return ok({
+    isProxy: isProxy as IsProxyDetector | undefined,
+    now: now as (() => number) | undefined,
+  });
+}
+
+/** Build the decode clock, refusing a throwing or non-finite injected clock. */
+export function buildClock(nowFn: () => number): Result<DecodeClock> {
+  let startMs: number;
+  try {
+    startMs = nowFn();
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "timeout",
+        "the injected clock threw while reading the start time",
+      ),
+    );
+  }
+  if (!Number.isFinite(startMs)) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "timeout",
+        "the injected clock returned a non-finite start time",
+      ),
+    );
+  }
+  return ok({ now: nowFn, startMs });
+}
+
+export function checkBudget(
+  clock: DecodeClock,
+  budgetMs: number,
+  path: string,
+): Result<null> {
+  let elapsed: number;
+  try {
+    elapsed = clock.now() - clock.startMs;
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "the injected clock threw while reading the time budget",
+      ),
+    );
+  }
+  if (!Number.isFinite(elapsed) || elapsed > budgetMs) {
     return err(
       new OntologyCodecError(
         "BOUNDS_EXCEEDED",
-        "timeout",
-        `discovery decode exceeded MAX_PARSE_BUDGET_MS (${MAX_PARSE_BUDGET_MS} ms)`,
+        path,
+        `injected clock exceeded the parse budget (${budgetMs} ms)`,
       ),
     );
   }
@@ -263,9 +404,17 @@ export function decodeSchemaSnapshot(
   raw: unknown,
   options: SchemaSnapshotDecodeOptions,
 ): Result<Validated<SchemaSnapshot>> {
-  const isProxy = options.isProxy;
-  const nowFn = options.now ?? Date.now;
-  const clock: DecodeClock = { now: nowFn, startMs: nowFn() };
+  const validatedOptions = validateOptions(
+    options,
+    "decodeSchemaSnapshot.options",
+    true,
+  );
+  if (!validatedOptions.success) return validatedOptions;
+  const isProxy = validatedOptions.value.isProxy;
+  const nowFn = validatedOptions.value.now ?? Date.now;
+  const clockResult = buildClock(nowFn);
+  if (!clockResult.success) return clockResult;
+  const clock = clockResult.value;
 
   if (raw === null || typeof raw !== "object") {
     return err(
@@ -312,7 +461,7 @@ export function decodeSchemaSnapshot(
 
   const tables: SchemaTable[] = [];
   for (let i = 0; i < tablesList.value.length; i++) {
-    const budget = checkBudget(clock);
+    const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
     if (!budget.success) return budget;
     const tablePath = `snapshot.tables[${i}]`;
     const table = tablesList.value[i];
@@ -388,7 +537,7 @@ export function decodeSchemaSnapshot(
     }
 
     // Budget wall after column processing.
-    const afterColumns = checkBudget(clock);
+    const afterColumns = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
     if (!afterColumns.success) return afterColumns;
 
     // Optional declared primary key.
@@ -509,7 +658,7 @@ export function decodeSchemaSnapshot(
     }
 
     // Budget wall after key processing.
-    const afterKeys = checkBudget(clock);
+    const afterKeys = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
     if (!afterKeys.success) return afterKeys;
 
     const decoded: SchemaTable = {
@@ -522,7 +671,7 @@ export function decodeSchemaSnapshot(
   }
 
   // Budget wall before reporting success.
-  const finalBudget = checkBudget(clock);
+  const finalBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
   if (!finalBudget.success) return finalBudget;
 
   return ok(
@@ -605,8 +754,16 @@ export function proposeLinks(
   snapshot: Validated<SchemaSnapshot>,
   options?: ProposeLinksOptions,
 ): Result<readonly LinkProposal[]> {
-  const nowFn = options?.now ?? Date.now;
-  const clock: DecodeClock = { now: nowFn, startMs: nowFn() };
+  const validatedOptions = validateOptions(
+    options,
+    "proposeLinks.options",
+    false,
+  );
+  if (!validatedOptions.success) return validatedOptions;
+  const nowFn = validatedOptions.value.now ?? Date.now;
+  const clockResult = buildClock(nowFn);
+  if (!clockResult.success) return clockResult;
+  const clock = clockResult.value;
   const doc: OntologyDocument = ontology.value;
   const snap: SchemaSnapshot = snapshot.value;
 
@@ -676,7 +833,7 @@ export function proposeLinks(
     const fromEntity = tableEntity.get(table.name);
     if (fromEntity === undefined || table.foreign_keys === undefined) continue;
     for (let f = 0; f < table.foreign_keys.length; f++) {
-      const budget = checkBudget(clock);
+      const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
       if (!budget.success) return budget;
       const fk = table.foreign_keys[f];
       const toEntity = matchEntity(fk.to_table, entitiesByName, entityIndex);
@@ -714,7 +871,7 @@ export function proposeLinks(
     if (fromEntity === undefined) continue;
     for (const column of tableA.columns) {
       for (const tableB of snap.tables) {
-        const budget = checkBudget(clock);
+        const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
         if (!budget.success) return budget;
         if (tableB.name === tableA.name) continue;
         const toEntity = tableEntity.get(tableB.name);
