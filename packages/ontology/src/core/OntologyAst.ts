@@ -40,9 +40,27 @@ export type Validated<T> = {
   readonly value: T;
 };
 
+/**
+ * Module-private registry of every wrapper created by `markValidated`.
+ * Branding alone is forgeable at runtime (any object can carry the symbol),
+ * so the codec additionally checks membership here before unwrapping.
+ */
+const validatedObjects = new WeakSet<object>();
+
 /** Wrap an already-validated AST value in the `Validated` brand. */
 export function markValidated<T>(value: T): Validated<T> {
-  return { [validatedBrand]: "OntologyAst", value } as Validated<T>;
+  const wrapped = { [validatedBrand]: "OntologyAst", value } as Validated<T>;
+  validatedObjects.add(wrapped);
+  return wrapped;
+}
+
+/**
+ * Type guard for the branded wrapper: true only for objects created by
+ * `markValidated` in this module. Forged look-alikes (plain objects carrying
+ * the brand symbol with a hostile `value` getter) are refused.
+ */
+export function isValidated(value: unknown): value is Validated<unknown> {
+  return typeof value === "object" && value !== null && validatedObjects.has(value);
 }
 
 /** Typed refusal reasons for the ontology trust boundary. */

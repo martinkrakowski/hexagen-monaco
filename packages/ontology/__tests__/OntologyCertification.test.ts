@@ -20,6 +20,7 @@ import {
   type OntologySourceDecodeOptions,
   type Validated,
 } from "../src/index.js";
+import { markValidated } from "../src/core/OntologyAst.js";
 
 const BOUND_OPTIONS: OntologyDecodeOptions = {
   isProxy: types.isProxy,
@@ -123,10 +124,10 @@ function certifiedOntology(): Record<string, unknown> {
   };
 }
 
-/** Forge a Validated brand over a plain document (the demotion function
- * re-normalises both inputs, so the brand alone is not trusted). */
+/** Register a document through the boundary brand (the demotion function
+ * re-normalises both inputs, so the wrapper must be registry-tracked). */
 function forgedValidated(doc: unknown): Validated<OntologyDocument> {
-  return { value: doc } as unknown as Validated<OntologyDocument>;
+  return markValidated(doc as OntologyDocument);
 }
 
 // ---------------------------------------------------------------------------
