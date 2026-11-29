@@ -170,6 +170,11 @@ export interface OntologyKineticAction {
   readonly payload: Readonly<Record<string, OntologyProperty>>;
   readonly invariants: readonly OntologyInvariant[];
   readonly certification_status?: OntologyCertificationStatus;
+  /**
+   * `undefined` (absent) means human approval IS required (fail closed).
+   * `false` marks an action that may run without approval.
+   */
+  readonly requires_approval?: boolean;
 }
 
 /** Tenant and role JWT claim names used for row-level security mapping. */

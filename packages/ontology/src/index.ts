@@ -147,3 +147,14 @@ export type {
   SchemaSnapshotDecodeOptions,
   SchemaTable,
 } from "./core/LinkProposals.js";
+export {
+  compileMcpKineticTools,
+  createMcpKineticToolEmitter,
+  deterministicKineticToolJson,
+  McpKineticToolEmitter,
+  type McpKineticApprovalGate,
+  type McpKineticToolDescriptor,
+  type McpKineticToolInputSchema,
+  type McpKineticToolInvariant,
+  type McpKineticToolTargetOptions,
+} from "./core/McpKineticToolTarget.js";

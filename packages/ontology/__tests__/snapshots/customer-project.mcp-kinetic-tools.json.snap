@@ -1,0 +1,50 @@
+[
+  {
+    "allowedRoles": [
+      "finance_clerk",
+      "owner"
+    ],
+    "approvalGate": {
+      "allowedRoles": [
+        "finance_clerk",
+        "owner"
+      ],
+      "required": true
+    },
+    "boundedContext": "billing",
+    "description": "Kinetic action stage_invoice_entry targeting Project. Human approval is required before execution. Supply every payload property.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "type": "number"
+        },
+        "invoice_ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "amount",
+        "invoice_ref"
+      ],
+      "type": "object"
+    },
+    "invariants": [
+      {
+        "field": "amount",
+        "op": "gt",
+        "scope": "entity",
+        "value": 0
+      },
+      {
+        "field": "status",
+        "op": "neq",
+        "scope": "target",
+        "value": "closed"
+      }
+    ],
+    "name": "stage_invoice_entry",
+    "readOnly": false,
+    "target": "Project"
+  }
+]
