@@ -2131,8 +2131,18 @@ function dataRecordKeys(container: object, path: string): string[] {
   return keys.sort(compareCodePoint);
 }
 
-/** Copy a leaf array reading every index through its own descriptor. */
-function copyLeafArray(value: unknown, path: string, bound: number): string[] {
+/** Copy a leaf array reading every index through its own descriptor.
+ *
+ * Mirrors `writeLeafArray`: the budget is charged ONCE for the array itself
+ * and ONCE PER ELEMENT, so oversized total leaf counts fail with
+ * BOUNDS_EXCEEDED against MAX_SERIALIZE_NODES even when every individual
+ * array stays inside its per-array bound. */
+function copyLeafArray(
+  value: unknown,
+  path: string,
+  bound: number,
+  budget: SerializeBudget,
+): string[] {
   if (typeof value !== "object" || value === null || !Array.isArray(value)) {
     throw new OntologyCodecError(
       "HOSTILE_INPUT",
@@ -2149,8 +2159,11 @@ function copyLeafArray(value: unknown, path: string, bound: number): string[] {
       `array at ${path} has ${arr.length} items, exceeding the per-array item bound (${bound})`,
     );
   }
+  bumpBudget(budget, path);
   const out: string[] = [];
   for (let i = 0; i < arr.length; i++) {
+    // Every element is a node: charge the budget per element, not per array.
+    bumpBudget(budget, `${path}[${i}]`);
     out.push(ownFieldValue(value, String(i), `${path}[${i}]`) as string);
   }
   return out;
@@ -2168,7 +2181,11 @@ function validatedValue(doc: Validated<OntologyDocument>): OntologyDocument {
   return ownFieldValue(doc, "value", "ontology") as OntologyDocument;
 }
 
-function normalizeProperty(prop: object, path: string): OntologyProperty {
+function normalizeProperty(
+  prop: object,
+  path: string,
+  budget: SerializeBudget,
+): OntologyProperty {
   const out: {
     type: OntologyPropertyType;
     enum_values?: readonly string[];
@@ -2182,6 +2199,7 @@ function normalizeProperty(prop: object, path: string): OntologyProperty {
       enumValues,
       `${path}.enum_values`,
       MAX_ENUM_VALUES,
+      budget,
     ).sort(compareCodePoint);
   }
   const description = optionalFieldValue(prop, "description", path);
@@ -2191,7 +2209,11 @@ function normalizeProperty(prop: object, path: string): OntologyProperty {
   return out;
 }
 
-function normalizeEntity(entity: object, path: string): OntologyEntity {
+function normalizeEntity(
+  entity: object,
+  path: string,
+  budget: SerializeBudget,
+): OntologyEntity {
   const properties: Record<string, OntologyProperty> = {};
   const propertiesRaw = ownFieldValue(
     entity,
@@ -2206,6 +2228,7 @@ function normalizeEntity(entity: object, path: string): OntologyEntity {
         `${path}.properties.${safeEcho(key)}`,
       ) as object,
       `${path}.properties.${safeEcho(key)}`,
+      budget,
     );
   }
   const out: {
@@ -2226,6 +2249,7 @@ function normalizeEntity(entity: object, path: string): OntologyEntity {
       ownFieldValue(entity, "identity_keys", `${path}.identity_keys`),
       `${path}.identity_keys`,
       MAX_IDENTITY_KEYS,
+      budget,
     ).sort(compareCodePoint),
     properties,
   };
@@ -2235,6 +2259,7 @@ function normalizeEntity(entity: object, path: string): OntologyEntity {
       provenance,
       `${path}.provenance`,
       MAX_PROVENANCE,
+      budget,
     ).sort(compareCodePoint);
   }
   const boundedContext = optionalFieldValue(entity, "bounded_context", path);
@@ -2294,6 +2319,7 @@ function invariantSortKey(invariant: OntologyInvariant): string {
 function normalizeKineticAction(
   action: object,
   path: string,
+  budget: SerializeBudget,
 ): OntologyKineticAction {
   const payload: Record<string, OntologyProperty> = {};
   const payloadRaw = ownFieldValue(
@@ -2309,6 +2335,7 @@ function normalizeKineticAction(
         `${path}.payload.${safeEcho(key)}`,
       ) as object,
       `${path}.payload.${safeEcho(key)}`,
+      budget,
     );
   }
   const invariantsRaw = ownFieldValue(
@@ -2341,6 +2368,7 @@ function normalizeKineticAction(
       ownFieldValue(action, "allowed_roles", `${path}.allowed_roles`),
       `${path}.allowed_roles`,
       MAX_ALLOWED_ROLES,
+      budget,
     ).sort(compareCodePoint),
     payload,
     invariants: invariants.sort((a, b) =>
@@ -2373,6 +2401,9 @@ export function normalizeOntologyAst(
   doc: Validated<OntologyDocument>,
 ): Validated<OntologyDocument> {
   const ast = validatedValue(doc);
+  // Node budget for the normalisation walk: mirrored from writeLeafArray so
+  // an oversized leaf-array total is refused with BOUNDS_EXCEEDED here too.
+  const budget: SerializeBudget = { nodes: 0 };
   const rolesRaw = ownFieldValue(
     ast.access,
     "roles",
@@ -2384,6 +2415,7 @@ export function normalizeOntologyAst(
       ownFieldValue(rolesRaw, role, `ontology.access.roles.${safeEcho(role)}`),
       `ontology.access.roles.${safeEcho(role)}`,
       MAX_GROUPS_PER_ROLE,
+      budget,
     ).sort(compareCodePoint);
   }
   const entitiesRaw = ownFieldValue(
@@ -2401,6 +2433,7 @@ export function normalizeOntologyAst(
           `ontology.entities[${i}]`,
         ) as object,
         `ontology.entities[${i}]`,
+        budget,
       ),
     );
   }
@@ -2431,6 +2464,7 @@ export function normalizeOntologyAst(
           `ontology.kinetic_actions[${i}]`,
         ) as object,
         `ontology.kinetic_actions[${i}]`,
+        budget,
       ),
     );
   }
