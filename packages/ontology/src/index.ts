@@ -2,6 +2,8 @@ export type {
   IsProxyDetector,
   OntologyAccess,
   OntologyCardinality,
+  OntologyCertificationStatus,
+  OntologyClaimMapping,
   OntologyDocument,
   OntologyEntity,
   OntologyInvariant,
@@ -12,6 +14,7 @@ export type {
   OntologyLink,
   OntologyProperty,
   OntologyPropertyType,
+  OntologyStructuredProvenance,
   Result,
   Validated,
 } from "./core/OntologyAst.js";
@@ -69,6 +72,10 @@ export type {
   OntologyPreviewSummary,
 } from "./core/OntologyPreview.js";
 export { buildOntologyPreview } from "./core/OntologyPreview.js";
+export {
+  demoteChangedCertifiedElements,
+  effectiveCertificationStatus,
+} from "./core/OntologyCertification.js";
 export type {
   OntologyDriftEntry,
   OntologyDriftKind,
@@ -79,6 +86,18 @@ export type {
   OntologyDiskFileRead,
   OntologyFileReader,
 } from "./core/OntologyDrift.js";
+export {
+  checkAnswerability,
+  MAX_ANSWERABILITY_REFS,
+  type AnswerabilityCounts,
+  type AnswerabilityEntry,
+  type AnswerabilityQuery,
+  type AnswerabilityRef,
+  type AnswerabilityRefKind,
+  type AnswerabilityRefStatus,
+  type AnswerabilityReport,
+  type AnswerabilitySummaryStatus,
+} from "./core/OntologyAnswerability.js";
 export {
   checkOntologyDiskDrift,
   decodeOntologyFromNode,
@@ -91,3 +110,40 @@ export {
   type WorkOrderBrief,
   type WorkOrderKind,
 } from "./core/WorkOrderTarget.js";
+export {
+  compileMcpReadTools,
+  createMcpReadToolEmitter,
+  deterministicPrettyJson,
+  McpReadToolEmitter,
+  type McpReadToolDescriptor,
+  type McpReadToolInputSchema,
+  type McpReadToolPropertySchema,
+  type McpReadToolTargetOptions,
+} from "./core/McpReadToolTarget.js";
+export {
+  DISCOVERY_DATA_ONLY_NOTICE,
+  decodeSchemaSnapshot,
+  proposeLinks,
+  serializeLinkProposalReview,
+  LINK_PROPOSAL_REVIEW_TARGET,
+  MAX_COLUMNS_PER_TABLE,
+  MAX_DISCOVERY_TABLES,
+  MAX_EVIDENCE_PER_PROPOSAL,
+  MAX_PARSE_BUDGET_MS,
+  MAX_PROPOSALS,
+} from "./core/LinkProposals.js";
+export type {
+  LinkEvidenceKind,
+  LinkProposal,
+  LinkProposalEvidence,
+  LinkProposalJoin,
+  LinkProposalProvenance,
+  LinkProposalReviewDocument,
+  LinkProposalStatus,
+  ProposeLinksOptions,
+  SchemaColumn,
+  SchemaForeignKey,
+  SchemaSnapshot,
+  SchemaSnapshotDecodeOptions,
+  SchemaTable,
+} from "./core/LinkProposals.js";

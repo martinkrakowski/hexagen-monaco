@@ -27,6 +27,8 @@
 import type {
   IsProxyDetector,
   OntologyCardinality,
+  OntologyCertificationStatus,
+  OntologyClaimMapping,
   OntologyDocument,
   OntologyEntity,
   OntologyInvariant,
@@ -37,6 +39,7 @@ import type {
   OntologyLink,
   OntologyProperty,
   OntologyPropertyType,
+  OntologyStructuredProvenance,
   Result,
   Validated,
 } from "./OntologyAst.js";
@@ -99,6 +102,14 @@ export const MAX_OBJECT_FIELDS = 64;
 /** Identifiers: ontology names must be safe in code, SQL and URLs. */
 const IDENTIFIER_RE = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
 
+/**
+ * Claim names: PostgreSQL GUC / JWT claim paths such as
+ * `request.jwt.claim.tenant_id` or `app.tenant_id` contain dots, so the
+ * claim grammar is wider than IDENTIFIER_RE but still refuses whitespace,
+ * SQL metacharacters, path traversal (".."), and leading/trailing dots.
+ */
+const CLAIM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.]{0,62}$/;
+
 const SUPPORTED_PROPERTY_TYPES: ReadonlySet<string> = new Set([
   "string",
   "uuid",
@@ -127,6 +138,11 @@ const SUPPORTED_INVARIANT_OPS: ReadonlySet<string> = new Set([
   "lt",
   "lte",
   "in",
+]);
+
+const SUPPORTED_CERTIFICATION_STATUSES: ReadonlySet<string> = new Set([
+  "draft",
+  "certified",
 ]);
 
 const SCHEMA_VERSION = "1.0";
@@ -699,6 +715,35 @@ export function readIdentifier(
   return ok(value);
 }
 
+/**
+ * Read a JWT / PostgreSQL GUC claim name: a bounded non-empty string that
+ * matches CLAIM_NAME_RE and carries no path traversal. Fails closed with the
+ * same error taxonomy as `readIdentifier`.
+ */
+function readClaimName(
+  raw: unknown,
+  path: string,
+  isProxy?: IsProxyDetector,
+): Result<string> {
+  const strResult = readBoundedString(raw, path, isProxy);
+  if (!strResult.success) return strResult;
+  const value = strResult.value;
+  if (
+    !CLAIM_NAME_RE.test(value) ||
+    value.includes("..") ||
+    value.endsWith(".")
+  ) {
+    return err(
+      new OntologyCodecError(
+        "INVALID_IDENTIFIER",
+        path,
+        `claim name "${safeEcho(value)}" at ${path} fails ^[A-Za-z_][A-Za-z0-9_.]{0,62}$ (no "..", no trailing ".")`,
+      ),
+    );
+  }
+  return ok(value);
+}
+
 /** Read a finite, safe-integer-or-float number (NaN and Infinity are refused). */
 export function readFiniteNumber(
   raw: unknown,
@@ -1183,6 +1228,31 @@ function validateOntologySemantics(
 // Decoding
 // ---------------------------------------------------------------------------
 
+/**
+ * Read the OPTIONAL `certification_status` field of an entity / property /
+ * link / kinetic action at the trust boundary. Absent means `"draft"` and is
+ * omitted from the AST so existing snapshots stay byte-identical.
+ */
+function readOptionalCertificationStatus(
+  raw: unknown,
+  path: string,
+  isProxy: IsProxyDetector | undefined,
+): Result<OntologyCertificationStatus | undefined> {
+  if (raw === undefined) return ok(undefined);
+  const gate = proxyGate(raw, path, isProxy);
+  if (gate) return err(gate);
+  if (typeof raw !== "string" || !SUPPORTED_CERTIFICATION_STATUSES.has(raw)) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `certification_status "${safeEcho(raw)}" is not a supported certification status`,
+      ),
+    );
+  }
+  return ok(raw as OntologyCertificationStatus);
+}
+
 function readProperties(
   raw: unknown,
   path: string,
@@ -1302,6 +1372,7 @@ function readProperties(
       type: OntologyPropertyType;
       enum_values?: readonly string[];
       description?: string;
+      certification_status?: OntologyCertificationStatus;
     } = {
       type: type as OntologyPropertyType,
     };
@@ -1315,6 +1386,15 @@ function readProperties(
       );
       if (!descResult.success) return descResult;
       prop.description = descResult.value;
+    }
+    const certResult = readOptionalCertificationStatus(
+      record["certification_status"],
+      `${propPath}.certification_status`,
+      isProxy,
+    );
+    if (!certResult.success) return certResult;
+    if (certResult.value !== undefined) {
+      prop.certification_status = certResult.value;
     }
     props[key] = prop;
   }
@@ -1550,6 +1630,12 @@ function readKineticAction(
     if (!invariant.success) return invariant;
     invariants.push(invariant.value);
   }
+  const certResult = readOptionalCertificationStatus(
+    record["certification_status"],
+    `${path}.certification_status`,
+    isProxy,
+  );
+  if (!certResult.success) return certResult;
   return ok({
     name: name.value,
     bounded_context: boundedContext.value,
@@ -1557,6 +1643,93 @@ function readKineticAction(
     allowed_roles: allowedRoles,
     payload: payload.value,
     invariants,
+    ...(certResult.value !== undefined
+      ? { certification_status: certResult.value }
+      : {}),
+  });
+}
+
+/**
+ * Read ONE structured provenance entry: a plain object carrying `connector`,
+ * `key_column`, and exactly one of `table` / `document_set` — all validated
+ * identifiers. Presence is distinguished from an `undefined` value via
+ * `hasOwnDataProperty` so a present-but-undefined key is treated as absent.
+ */
+function readStructuredProvenanceEntry(
+  raw: unknown,
+  path: string,
+  isProxy: IsProxyDetector | undefined,
+  counter: NodeCounter,
+): Result<OntologyStructuredProvenance> {
+  const objResult = readPlainObject(raw, 8, path, isProxy, counter);
+  if (!objResult.success) return objResult;
+  const record = objResult.value.record;
+  const connector = readIdentifier(
+    record["connector"],
+    `${path}.connector`,
+    isProxy,
+  );
+  if (!connector.success) return connector;
+  const keyColumn = readIdentifier(
+    record["key_column"],
+    `${path}.key_column`,
+    isProxy,
+  );
+  if (!keyColumn.success) return keyColumn;
+  const tableHas = hasOwnDataProperty(
+    record,
+    "table",
+    `${path}.table`,
+    isProxy,
+  );
+  if (!tableHas.success) return tableHas;
+  const documentSetHas = hasOwnDataProperty(
+    record,
+    "document_set",
+    `${path}.document_set`,
+    isProxy,
+  );
+  if (!documentSetHas.success) return documentSetHas;
+  const tableDefined = tableHas.value && record["table"] !== undefined;
+  const documentSetDefined =
+    documentSetHas.value && record["document_set"] !== undefined;
+  if (tableDefined && documentSetDefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `structured provenance entry at ${path} declares both "table" and "document_set"`,
+      ),
+    );
+  }
+  if (!tableDefined && !documentSetDefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `structured provenance entry at ${path} declares neither "table" nor "document_set"`,
+      ),
+    );
+  }
+  if (tableDefined) {
+    const table = readIdentifier(record["table"], `${path}.table`, isProxy);
+    if (!table.success) return table;
+    return ok({
+      connector: connector.value,
+      table: table.value,
+      key_column: keyColumn.value,
+    });
+  }
+  const documentSet = readIdentifier(
+    record["document_set"],
+    `${path}.document_set`,
+    isProxy,
+  );
+  if (!documentSet.success) return documentSet;
+  return ok({
+    connector: connector.value,
+    document_set: documentSet.value,
+    key_column: keyColumn.value,
   });
 }
 
@@ -1654,14 +1827,50 @@ function readEntity(
     if (!bcResult.success) return bcResult;
     boundedContext = bcResult.value;
   }
+  let structuredProvenance: readonly OntologyStructuredProvenance[] | undefined;
+  const spRaw = record["structured_provenance"];
+  if (spRaw !== undefined) {
+    const spDense = readDenseArray(
+      spRaw,
+      MAX_PROVENANCE,
+      `${path}.structured_provenance`,
+      isProxy,
+      counter,
+    );
+    if (!spDense.success) return spDense;
+    const entries: OntologyStructuredProvenance[] = [];
+    for (let i = 0; i < spDense.value.length; i++) {
+      const entryResult = readStructuredProvenanceEntry(
+        spDense.value[i],
+        `${path}.structured_provenance[${i}]`,
+        isProxy,
+        counter,
+      );
+      if (!entryResult.success) return entryResult;
+      entries.push(entryResult.value);
+    }
+    structuredProvenance = entries;
+  }
+  const certResult = readOptionalCertificationStatus(
+    record["certification_status"],
+    `${path}.certification_status`,
+    isProxy,
+  );
+  if (!certResult.success) return certResult;
   return ok({
     name: name.value,
     sensitivity_group: sensitivity.value,
     identity_keys: identityKeys,
     properties: properties.value,
     ...(provenance !== undefined ? { provenance } : {}),
+    ...(structuredProvenance !== undefined
+      ? { structured_provenance: structuredProvenance }
+      : {}),
     ...(boundedContext !== undefined
       ? { bounded_context: boundedContext }
+      : {}),
+    ...(certResult.value !== undefined
+      ? { certification_status: certResult.value }
       : {}),
   });
 }
@@ -1728,12 +1937,21 @@ function readLink(
     isProxy,
   );
   if (!toField.success) return toField;
+  const certResult = readOptionalCertificationStatus(
+    record["certification_status"],
+    `${path}.certification_status`,
+    isProxy,
+  );
+  if (!certResult.success) return certResult;
   return ok({
     name: name.value,
     from: from.value,
     to: to.value,
     cardinality: cardinality as OntologyCardinality,
     join: { from_field: fromField.value, to_field: toField.value },
+    ...(certResult.value !== undefined
+      ? { certification_status: certResult.value }
+      : {}),
   });
 }
 
@@ -1831,6 +2049,76 @@ export function decodeOntology(
       groups.push(groupResult.value);
     }
     roles[roleKey] = groups;
+  }
+
+  const claimMappingPresent = hasOwnDataProperty(
+    accessResult.value.record,
+    "claim_mapping",
+    "ontology.access.claim_mapping",
+    isProxy,
+  );
+  if (!claimMappingPresent.success) return claimMappingPresent;
+  let claimMapping: { tenant_claim: string; role_claim: string } | undefined;
+  if (claimMappingPresent.value) {
+    const claimMappingRaw = accessResult.value.record["claim_mapping"];
+    const claimMappingResult = readPlainObject(
+      claimMappingRaw,
+      2,
+      "ontology.access.claim_mapping",
+      isProxy,
+      counter,
+    );
+    if (!claimMappingResult.success) return claimMappingResult;
+    const claimRecord = claimMappingResult.value.record;
+    if (
+      !Object.prototype.hasOwnProperty.call(claimRecord, "tenant_claim") ||
+      claimRecord["tenant_claim"] === undefined
+    ) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          "ontology.access.claim_mapping.tenant_claim",
+          `claim mapping at ontology.access.claim_mapping is missing "tenant_claim"`,
+        ),
+      );
+    }
+    if (
+      !Object.prototype.hasOwnProperty.call(claimRecord, "role_claim") ||
+      claimRecord["role_claim"] === undefined
+    ) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          "ontology.access.claim_mapping.role_claim",
+          `claim mapping at ontology.access.claim_mapping is missing "role_claim"`,
+        ),
+      );
+    }
+    const tenantClaim = readClaimName(
+      claimRecord["tenant_claim"],
+      "ontology.access.claim_mapping.tenant_claim",
+      isProxy,
+    );
+    if (!tenantClaim.success) return tenantClaim;
+    const roleClaim = readClaimName(
+      claimRecord["role_claim"],
+      "ontology.access.claim_mapping.role_claim",
+      isProxy,
+    );
+    if (!roleClaim.success) return roleClaim;
+    if (tenantClaim.value === roleClaim.value) {
+      return err(
+        new OntologyCodecError(
+          "DUPLICATE_NAME",
+          "ontology.access.claim_mapping.role_claim",
+          "tenant_claim and role_claim must be distinct",
+        ),
+      );
+    }
+    claimMapping = {
+      tenant_claim: tenantClaim.value,
+      role_claim: roleClaim.value,
+    };
   }
 
   const entitiesRaw = root["entities"];
@@ -1931,7 +2219,10 @@ export function decodeOntology(
 
   const doc: OntologyDocument = {
     schema_version: SCHEMA_VERSION as "1.0",
-    access: { roles },
+    access: {
+      roles,
+      ...(claimMapping !== undefined ? { claim_mapping: claimMapping } : {}),
+    },
     entities,
     links,
     kinetic_actions: actions,
@@ -2181,6 +2472,129 @@ function validatedValue(doc: Validated<OntologyDocument>): OntologyDocument {
   return ownFieldValue(doc, "value", "ontology") as OntologyDocument;
 }
 
+/**
+ * Deep-copy the validated AST before walking it: a transparent Proxy
+ * (e.g. one answering a false `length` descriptor) can hide data from
+ * `Array.isArray` and descriptor reads, so a forged document could be
+ * silently truncated. `structuredClone` sees through such a Proxy only by
+ * failing — it throws a DataCloneError — so on any throw the input is
+ * refused as HOSTILE_INPUT. The original error is never echoed.
+ */
+function cloneValidatedAst(
+  ast: OntologyDocument,
+  path: string,
+): OntologyDocument {
+  try {
+    // Getters are never invoked: an accessor anywhere in the tree is refused
+    // before the clone, so structuredClone cannot reach one. This scan is
+    // itself untrusted input — any throw (a hostile Proxy trap) is refused
+    // below with the same HOSTILE_INPUT.
+    assertPlainData(ast, path, new Set(), 0, { nodes: 0 });
+    return structuredClone(ast);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      "document is not plain data",
+    );
+  }
+}
+
+function assertPlainData(
+  value: unknown,
+  path: string,
+  seen: Set<object>,
+  depth: number,
+  counts: { nodes: number },
+): void {
+  // Bounds are checked BEFORE any descent, so a forged deep / wide tree is
+  // refused instead of exhausting the stack or the clock.
+  counts.nodes += 1;
+  if (counts.nodes > MAX_CLONE_NODES) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      "document is not plain data",
+    );
+  }
+  if (depth > MAX_CLONE_DEPTH) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      "document is not plain data",
+    );
+  }
+  if (value === null || typeof value !== "object") {
+    return;
+  }
+  // structuredClone would copy Map, Set, ArrayBuffer, typed arrays, Date and
+  // class instances without the walk seeing their contents, so anything whose
+  // prototype is not exactly a plain (or array) prototype is refused.
+  const proto = Object.getPrototypeOf(value);
+  if (
+    proto !== Object.prototype &&
+    proto !== Array.prototype &&
+    proto !== null
+  ) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      "document is not plain data",
+    );
+  }
+  if (seen.has(value)) {
+    return;
+  }
+  seen.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    // Array `length` is a non-enumerable own key BY DESIGN; skipping it here
+    // does not weaken the refusal below for real non-enumerable data fields.
+    if (Array.isArray(value) && key === "length") {
+      continue;
+    }
+    // structuredClone silently drops symbol-keyed properties, so they must
+    // be refused before the clone.
+    if (typeof key === "symbol") {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+    // An own prototype-polluting key on a plain object is refused outright:
+    // normalisation (and any later property assignment onto the clone) would
+    // hit the `__proto__` prototype setter, silently dropping the forged
+    // entry instead of propagating it. Reject before any descriptor read.
+    if (!Array.isArray(value) && POLLUTING_KEYS.has(key)) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+    const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+    if (descriptor !== undefined) {
+      if ("get" in descriptor || "set" in descriptor) {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          "document is not plain data",
+        );
+      }
+      // structuredClone silently drops non-enumerable properties, so they
+      // must be refused before the clone.
+      if (descriptor.enumerable === false) {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          "document is not plain data",
+        );
+      }
+      assertPlainData(descriptor.value, path, seen, depth + 1, counts);
+    }
+  }
+}
+
 function normalizeProperty(
   prop: object,
   path: string,
@@ -2190,6 +2604,7 @@ function normalizeProperty(
     type: OntologyPropertyType;
     enum_values?: readonly string[];
     description?: string;
+    certification_status?: OntologyCertificationStatus;
   } = {
     type: ownFieldValue(prop, "type", path) as OntologyPropertyType,
   };
@@ -2206,6 +2621,139 @@ function normalizeProperty(
   if (description !== undefined) {
     out.description = description as string;
   }
+  const certificationStatus = optionalFieldValue(
+    prop,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+    out.certification_status =
+      certificationStatus as OntologyCertificationStatus;
+  }
+  return out;
+}
+
+/** Deterministic sort key of a structured provenance entry. */
+function structuredProvenanceSortKey(
+  item: OntologyStructuredProvenance,
+): string {
+  return `${item.connector}\u0000${item.table ?? ""}\u0000${item.document_set ?? ""}\u0000${item.key_column}`;
+}
+
+/**
+ * Normalise a structured provenance list: bounded copy reading every field
+ * through its own data descriptor, sorted with the code-point order of
+ * `structuredProvenanceSortKey`. The shape is flat — no depth tracking; the
+ * budget is charged once for the array and once per element.
+ */
+/**
+ * Inspect an untrusted array's shape without tripping hostile traps.
+ * `Array.isArray` and the read of the own `length` data descriptor are both
+ * wrapped: a revoked Proxy makes `Array.isArray` throw a native TypeError,
+ * and a Proxy can throw on the `length` descriptor read. Returns the
+ * length, or refuses with HOSTILE_INPUT when reflection throws, the value
+ * is not an array, or the `length` descriptor is not a data property
+ * holding a non-negative safe integer.
+ */
+function inspectArrayShape(value: unknown, path: string): number {
+  let isArray: boolean;
+  let length: unknown;
+  try {
+    isArray = Array.isArray(value);
+    if (isArray) {
+      length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+    }
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while inspecting the array at ${path}`,
+    );
+  }
+  if (!isArray) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `expected an array at ${path}`,
+    );
+  }
+  if (
+    typeof length !== "number" ||
+    !Number.isSafeInteger(length) ||
+    length < 0
+  ) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `array at ${path} does not carry a plain numeric length`,
+    );
+  }
+  return length;
+}
+
+function normalizeStructuredProvenance(
+  raw: unknown,
+  path: string,
+  budget: SerializeBudget,
+): OntologyStructuredProvenance[] {
+  const length = inspectArrayShape(raw, path);
+  // Refuse an oversized array via its length BEFORE any per-element work.
+  if (length > MAX_PROVENANCE) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `array at ${path} has ${length} items, exceeding the per-array item bound (${MAX_PROVENANCE})`,
+    );
+  }
+  bumpBudget(budget, path);
+  const out: OntologyStructuredProvenance[] = [];
+  for (let i = 0; i < length; i++) {
+    // Every element is a node: charge the budget per element, not per array.
+    bumpBudget(budget, `${path}[${i}]`);
+    const item = ownFieldValue(
+      raw as object,
+      String(i),
+      `${path}[${i}]`,
+    ) as object;
+    const table = optionalFieldValue(item, "table", `${path}[${i}].table`);
+    const documentSet = optionalFieldValue(
+      item,
+      "document_set",
+      `${path}[${i}].document_set`,
+    );
+    out.push({
+      connector: ownFieldValue(
+        item,
+        "connector",
+        `${path}[${i}].connector`,
+      ) as string,
+      ...(table !== undefined ? { table: table as string } : {}),
+      ...(documentSet !== undefined
+        ? { document_set: documentSet as string }
+        : {}),
+      key_column: ownFieldValue(
+        item,
+        "key_column",
+        `${path}[${i}].key_column`,
+      ) as string,
+    });
+  }
+  out.sort((a, b) =>
+    compareCodePoint(
+      structuredProvenanceSortKey(a),
+      structuredProvenanceSortKey(b),
+    ),
+  );
   return out;
 }
 
@@ -2237,7 +2785,9 @@ function normalizeEntity(
     identity_keys: readonly string[];
     properties: Record<string, OntologyProperty>;
     provenance?: readonly string[];
+    structured_provenance?: readonly OntologyStructuredProvenance[];
     bounded_context?: string;
+    certification_status?: OntologyCertificationStatus;
   } = {
     name: ownFieldValue(entity, "name", path) as string,
     sensitivity_group: ownFieldValue(
@@ -2262,9 +2812,40 @@ function normalizeEntity(
       budget,
     ).sort(compareCodePoint);
   }
+  const structuredProvenance = optionalFieldValue(
+    entity,
+    "structured_provenance",
+    path,
+  );
+  if (structuredProvenance !== undefined) {
+    out.structured_provenance = normalizeStructuredProvenance(
+      structuredProvenance,
+      `${path}.structured_provenance`,
+      budget,
+    );
+  }
   const boundedContext = optionalFieldValue(entity, "bounded_context", path);
   if (boundedContext !== undefined) {
     out.bounded_context = boundedContext as string;
+  }
+  const certificationStatus = optionalFieldValue(
+    entity,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+    out.certification_status =
+      certificationStatus as OntologyCertificationStatus;
   }
   return out;
 }
@@ -2283,6 +2864,23 @@ function normalizeLink(link: object, path: string): OntologyLink {
       `${path}.join.to_field`,
     ) as string,
   };
+  const certificationStatus = optionalFieldValue(
+    link,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+  }
   return {
     name: ownFieldValue(link, "name", path) as string,
     from: ownFieldValue(link, "from", `${path}.from`) as string,
@@ -2293,6 +2891,12 @@ function normalizeLink(link: object, path: string): OntologyLink {
       `${path}.cardinality`,
     ) as OntologyCardinality,
     join,
+    ...(certificationStatus !== undefined
+      ? {
+          certification_status:
+            certificationStatus as OntologyCertificationStatus,
+        }
+      : {}),
   };
 }
 
@@ -2373,6 +2977,23 @@ function normalizeKineticAction(
       ),
     );
   }
+  const certificationStatus = optionalFieldValue(
+    action,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+  }
   return {
     name: ownFieldValue(action, "name", path) as string,
     bounded_context: ownFieldValue(
@@ -2391,6 +3012,12 @@ function normalizeKineticAction(
     invariants: invariants.sort((a, b) =>
       compareCodePoint(invariantSortKey(a), invariantSortKey(b)),
     ),
+    ...(certificationStatus !== undefined
+      ? {
+          certification_status:
+            certificationStatus as OntologyCertificationStatus,
+        }
+      : {}),
   };
 }
 
@@ -2418,12 +3045,13 @@ function normalizeKineticAction(
 export function normalizeOntologyAst(
   doc: Validated<OntologyDocument>,
 ): Validated<OntologyDocument> {
-  const ast = validatedValue(doc);
+  const ast = cloneValidatedAst(validatedValue(doc), "ontology");
   // Node budget for the normalisation walk: mirrored from writeLeafArray so
   // an oversized leaf-array total is refused with BOUNDS_EXCEEDED here too.
   const budget: SerializeBudget = { nodes: 0 };
+  const accessRaw = ownFieldValue(ast, "access", "ontology.access") as object;
   const rolesRaw = ownFieldValue(
-    ast.access,
+    accessRaw,
     "roles",
     "ontology.access.roles",
   ) as object;
@@ -2435,6 +3063,44 @@ export function normalizeOntologyAst(
       MAX_GROUPS_PER_ROLE,
       budget,
     ).sort(compareCodePoint);
+  }
+  const claimMappingRaw = optionalFieldValue(
+    accessRaw,
+    "claim_mapping",
+    "ontology.access.claim_mapping",
+  );
+  let claimMapping: OntologyClaimMapping | undefined;
+  if (claimMappingRaw !== undefined) {
+    if (
+      typeof claimMappingRaw !== "object" ||
+      claimMappingRaw === null ||
+      Array.isArray(claimMappingRaw)
+    ) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "ontology.access.claim_mapping",
+        `expected a plain object at ontology.access.claim_mapping`,
+      );
+    }
+    bumpBudget(budget, "ontology.access.claim_mapping");
+    const tenantClaim = ownFieldValue(
+      claimMappingRaw,
+      "tenant_claim",
+      "ontology.access.claim_mapping.tenant_claim",
+    );
+    const roleClaim = ownFieldValue(
+      claimMappingRaw,
+      "role_claim",
+      "ontology.access.claim_mapping.role_claim",
+    );
+    if (typeof tenantClaim !== "string" || typeof roleClaim !== "string") {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "ontology.access.claim_mapping",
+        "claim mapping fields must be strings",
+      );
+    }
+    claimMapping = { tenant_claim: tenantClaim, role_claim: roleClaim };
   }
   const entitiesRaw = ownFieldValue(
     ast,
@@ -2493,7 +3159,10 @@ export function normalizeOntologyAst(
       "schema_version",
       "ontology.schema_version",
     ) as "1.0",
-    access: { roles },
+    access: {
+      roles,
+      ...(claimMapping !== undefined ? { claim_mapping: claimMapping } : {}),
+    },
     entities,
     links,
     kinetic_actions: kineticActions,
@@ -2508,6 +3177,17 @@ export function normalizeOntologyAst(
  */
 export const MAX_SERIALIZE_DEPTH = 32;
 export const MAX_SERIALIZE_NODES = 2048;
+
+/**
+ * Preflight (pre-clone) walk bounds. MAX_SERIALIZE_NODES is NOT reusable
+ * here: the walk below counts every visited node (containers AND leaves) of
+ * the whole document, including ignored extra fields the serializer never
+ * touches, so a serializer-legal document can exceed 2048 nodes. These
+ * bounds only cap the preflight against runaway work / stack overflow on a
+ * forged tree; a decoder-produced document stays far below both.
+ */
+export const MAX_CLONE_DEPTH = 64;
+export const MAX_CLONE_NODES = 200000;
 
 interface SerializeBudget {
   nodes: number;
@@ -2663,7 +3343,27 @@ function writeProperty(
   bumpBudget(budget, path);
   const inner = `${indent}  `;
   const entries: string[] = [];
-  // Sorted field order: description, enum_values, type.
+  // Sorted field order: certification_status, description, enum_values, type.
+  const certificationStatus = optionalFieldValue(
+    value,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+    entries.push(
+      `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
+    );
+  }
   const description = optionalFieldValue(value, "description", path);
   if (description !== undefined) {
     entries.push(
@@ -2768,10 +3468,33 @@ function writeLink(
   checkDepth(depth, path);
   bumpBudget(budget, path);
   const inner = `${indent}  `;
-  // Sorted field order: cardinality, from, join, name, to.
+  // Sorted field order: cardinality, certification_status, from, join, name,
+  // to.
+  const certificationStatus = optionalFieldValue(
+    value,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+  }
   return wrapObject(
     [
       `${inner}"cardinality": ${writeLeaf(ownFieldValue(value, "cardinality", path), `${path}.cardinality`)}`,
+      ...(certificationStatus !== undefined
+        ? [
+            `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
+          ]
+        : []),
       `${inner}"from": ${writeLeaf(ownFieldValue(value, "from", `${path}.from`), `${path}.from`)}`,
       `${inner}"join": ${writeJoin(ownFieldValue(value, "join", `${path}.join`) as object, inner, depth + 1, budget, `${path}.join`)}`,
       `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
@@ -2779,6 +3502,76 @@ function writeLink(
     ],
     indent,
   );
+}
+
+function writeStructuredProvenanceItem(
+  value: object,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const inner = `${indent}  `;
+  // Sorted key order: connector, document_set, key_column, table.
+  const documentSet = optionalFieldValue(
+    value,
+    "document_set",
+    `${path}.document_set`,
+  );
+  const table = optionalFieldValue(value, "table", `${path}.table`);
+  return wrapObject(
+    [
+      `${inner}"connector": ${writeLeaf(ownFieldValue(value, "connector", `${path}.connector`), `${path}.connector`)}`,
+      ...(documentSet !== undefined
+        ? [
+            `${inner}"document_set": ${writeLeaf(documentSet, `${path}.document_set`)}`,
+          ]
+        : []),
+      `${inner}"key_column": ${writeLeaf(ownFieldValue(value, "key_column", `${path}.key_column`), `${path}.key_column`)}`,
+      ...(table !== undefined
+        ? [`${inner}"table": ${writeLeaf(table, `${path}.table`)}`]
+        : []),
+    ],
+    indent,
+  );
+}
+
+function writeStructuredProvenanceList(
+  value: unknown,
+  indent: string,
+  depth: number,
+  budget: SerializeBudget,
+  path: string,
+): string {
+  checkDepth(depth, path);
+  bumpBudget(budget, path);
+  const length = inspectArrayShape(value, path);
+  // Refuse an oversized array via its length BEFORE any per-element work.
+  if (length > MAX_PROVENANCE) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `array at ${path} has ${length} items, exceeding the per-array item bound (${MAX_PROVENANCE})`,
+    );
+  }
+  if (length === 0) return "[]";
+  const inner = `${indent}  `;
+  const items: string[] = [];
+  for (let i = 0; i < length; i++) {
+    // Each element is charged once by its item writer, as in `writeList`.
+    items.push(
+      `${inner}${writeStructuredProvenanceItem(
+        ownFieldValue(value as object, String(i), `${path}[${i}]`) as object,
+        inner,
+        depth + 1,
+        budget,
+        `${path}[${i}]`,
+      )}`,
+    );
+  }
+  return `[\n${items.join(",\n")}\n${indent}]`;
 }
 
 function writeEntity(
@@ -2792,12 +3585,32 @@ function writeEntity(
   bumpBudget(budget, path);
   const inner = `${indent}  `;
   const entries: string[] = [];
-  // Sorted field order: bounded_context, identity_keys, name, properties,
-  // provenance, sensitivity_group.
+  // Sorted field order: bounded_context, certification_status, identity_keys,
+  // name, properties, provenance, sensitivity_group, structured_provenance.
   const boundedContext = optionalFieldValue(value, "bounded_context", path);
   if (boundedContext !== undefined) {
     entries.push(
       `${inner}"bounded_context": ${writeLeaf(boundedContext, `${path}.bounded_context`)}`,
+    );
+  }
+  const certificationStatus = optionalFieldValue(
+    value,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+    entries.push(
+      `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
     );
   }
   entries.push(
@@ -2818,6 +3631,16 @@ function writeEntity(
   entries.push(
     `${inner}"sensitivity_group": ${writeLeaf(ownFieldValue(value, "sensitivity_group", `${path}.sensitivity_group`), `${path}.sensitivity_group`)}`,
   );
+  const structuredProvenance = optionalFieldValue(
+    value,
+    "structured_provenance",
+    path,
+  );
+  if (structuredProvenance !== undefined) {
+    entries.push(
+      `${inner}"structured_provenance": ${writeStructuredProvenanceList(structuredProvenance, inner, depth + 1, budget, `${path}.structured_provenance`)}`,
+    );
+  }
   return wrapObject(entries, indent);
 }
 
@@ -2831,12 +3654,34 @@ function writeAction(
   checkDepth(depth, path);
   bumpBudget(budget, path);
   const inner = `${indent}  `;
-  // Sorted field order: allowed_roles, bounded_context, invariants, name,
-  // payload, target.
+  // Sorted field order: allowed_roles, bounded_context, certification_status,
+  // invariants, name, payload, target.
+  const certificationStatus = optionalFieldValue(
+    value,
+    "certification_status",
+    path,
+  );
+  if (certificationStatus !== undefined) {
+    if (
+      typeof certificationStatus !== "string" ||
+      !SUPPORTED_CERTIFICATION_STATUSES.has(certificationStatus)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.certification_status`,
+        `certification_status "${safeEcho(certificationStatus)}" is not a supported certification status`,
+      );
+    }
+  }
   return wrapObject(
     [
       `${inner}"allowed_roles": ${writeLeafArray(ownFieldValue(value, "allowed_roles", `${path}.allowed_roles`), inner, depth + 1, budget, `${path}.allowed_roles`, MAX_ALLOWED_ROLES)}`,
       `${inner}"bounded_context": ${writeLeaf(ownFieldValue(value, "bounded_context", `${path}.bounded_context`), `${path}.bounded_context`)}`,
+      ...(certificationStatus !== undefined
+        ? [
+            `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
+          ]
+        : []),
       `${inner}"invariants": ${writeList(ownFieldValue(value, "invariants", `${path}.invariants`), inner, depth + 1, budget, `${path}.invariants`, writeInvariant)}`,
       `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
       `${inner}"payload": ${writePropertyRecord(ownFieldValue(value, "payload", `${path}.payload`), inner, depth + 1, budget, `${path}.payload`)}`,
@@ -2864,6 +3709,33 @@ function writeAccess(
       `expected a record at ${path}.roles`,
     );
   }
+  const claimMapping = optionalFieldValue(
+    value,
+    "claim_mapping",
+    `${path}.claim_mapping`,
+  );
+  let claimMappingEntries: string[] = [];
+  if (claimMapping !== undefined) {
+    checkDepth(depth + 1, `${path}.claim_mapping`);
+    bumpBudget(budget, `${path}.claim_mapping`);
+    if (
+      typeof claimMapping !== "object" ||
+      claimMapping === null ||
+      Array.isArray(claimMapping)
+    ) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        `${path}.claim_mapping`,
+        `expected a plain object at ${path}.claim_mapping`,
+      );
+    }
+    const claimInner = `${inner}  `;
+    // Code-point sorted key order: role_claim before tenant_claim.
+    claimMappingEntries = [
+      `${claimInner}"role_claim": ${writeLeaf(ownFieldValue(claimMapping, "role_claim", `${path}.claim_mapping.role_claim`), `${path}.claim_mapping.role_claim`)}`,
+      `${claimInner}"tenant_claim": ${writeLeaf(ownFieldValue(claimMapping, "tenant_claim", `${path}.claim_mapping.tenant_claim`), `${path}.claim_mapping.tenant_claim`)}`,
+    ];
+  }
   const roleEntries: string[] = [];
   const roleInner = `${inner}  `;
   for (const role of dataRecordKeys(roles, `${path}.roles`)) {
@@ -2878,10 +3750,14 @@ function writeAccess(
       )}`,
     );
   }
-  return wrapObject(
-    [`${inner}"roles": ${wrapObject(roleEntries, inner)}`],
-    indent,
-  );
+  // Code-point sorted field order: claim_mapping before roles.
+  const accessEntries: string[] = [
+    ...(claimMapping !== undefined
+      ? [`${inner}"claim_mapping": ${wrapObject(claimMappingEntries, inner)}`]
+      : []),
+    `${inner}"roles": ${wrapObject(roleEntries, inner)}`,
+  ];
+  return wrapObject(accessEntries, indent);
 }
 
 function writeDocument(
@@ -2921,6 +3797,6 @@ function writeDocument(
  * handed in.
  */
 export function serializeOntologyAst(doc: Validated<OntologyDocument>): string {
-  const ast = validatedValue(doc);
+  const ast = cloneValidatedAst(validatedValue(doc), "ontology");
   return writeDocument(ast, "", 0, { nodes: 0 }, "ontology");
 }

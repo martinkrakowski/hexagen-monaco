@@ -88,10 +88,29 @@ export type OntologyPropertyType =
   | "boolean"
   | "enum";
 
+/**
+ * Certification status of a contract element. Absent means `"draft"` — the
+ * field is omitted from the AST so existing snapshots stay byte-identical.
+ */
+export type OntologyCertificationStatus = "draft" | "certified";
+
 export interface OntologyProperty {
   readonly type: OntologyPropertyType;
   readonly enum_values?: readonly string[];
   readonly description?: string;
+  readonly certification_status?: OntologyCertificationStatus;
+}
+
+/**
+ * One structured provenance pointer: which connector supplied the entity's
+ * rows, from which physical table (or document set), keyed by which column.
+ * Exactly one of `table` / `document_set` must be present.
+ */
+export interface OntologyStructuredProvenance {
+  readonly connector: string;
+  readonly table?: string;
+  readonly document_set?: string;
+  readonly key_column: string;
 }
 
 export interface OntologyEntity {
@@ -100,7 +119,9 @@ export interface OntologyEntity {
   readonly identity_keys: readonly string[];
   readonly properties: Readonly<Record<string, OntologyProperty>>;
   readonly provenance?: readonly string[];
+  readonly structured_provenance?: readonly OntologyStructuredProvenance[];
   readonly bounded_context?: string;
+  readonly certification_status?: OntologyCertificationStatus;
 }
 
 export type OntologyCardinality =
@@ -120,6 +141,7 @@ export interface OntologyLink {
   readonly to: string;
   readonly cardinality: OntologyCardinality;
   readonly join: OntologyJoin;
+  readonly certification_status?: OntologyCertificationStatus;
 }
 
 export type OntologyInvariantScope = "entity" | "target";
@@ -147,10 +169,18 @@ export interface OntologyKineticAction {
   readonly allowed_roles: readonly string[];
   readonly payload: Readonly<Record<string, OntologyProperty>>;
   readonly invariants: readonly OntologyInvariant[];
+  readonly certification_status?: OntologyCertificationStatus;
+}
+
+/** Tenant and role JWT claim names used for row-level security mapping. */
+export interface OntologyClaimMapping {
+  readonly tenant_claim: string;
+  readonly role_claim: string;
 }
 
 export interface OntologyAccess {
   readonly roles: Readonly<Record<string, readonly string[]>>;
+  readonly claim_mapping?: OntologyClaimMapping;
 }
 
 export interface OntologyDocument {

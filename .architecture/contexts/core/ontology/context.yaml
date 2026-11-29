@@ -15,6 +15,8 @@ layers:
       - Result
       - Validated
       - OntologyCodecError
+      - OntologyCertificationStatus
+      - demoteChangedCertifiedElements
       - IsProxyDetector
       - decodeOntology
       - normalizeOntologyAst
@@ -30,6 +32,27 @@ layers:
       - OntologyDriftReport
       - OntologyDriftEntry
       - OntologyDriftKind
+      - checkAnswerability
+      - MAX_ANSWERABILITY_REFS
+      - AnswerabilityQuery
+      - AnswerabilityRef
+      - AnswerabilityRefKind
+      - AnswerabilityRefStatus
+      - AnswerabilitySummaryStatus
+      - AnswerabilityEntry
+      - AnswerabilityCounts
+      - AnswerabilityReport
+      - McpReadToolDescriptor
+      - McpReadToolTargetOptions
+      - McpReadToolEmitter
+      - createMcpReadToolEmitter
+      - compileMcpReadTools
+      - decodeSchemaSnapshot
+      - proposeLinks
+      - serializeLinkProposalReview
+      - SchemaSnapshot
+      - LinkProposal
+      - LinkProposalReviewDocument
   infrastructure:
     adapters:
       - decodeOntologyFromNode

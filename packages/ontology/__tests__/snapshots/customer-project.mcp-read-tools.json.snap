@@ -1,0 +1,120 @@
+[
+  {
+    "allowedRoles": [
+      "finance_clerk",
+      "owner"
+    ],
+    "boundedContext": "intake",
+    "description": "Read-only query access to Customer records. Filter by declared properties under \"filters\"; paginate with \"limit\" and \"offset\".",
+    "entity": "Customer",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "filters": {
+          "additionalProperties": false,
+          "properties": {
+            "display_name": {
+              "type": "string"
+            },
+            "email": {
+              "type": "string"
+            },
+            "id": {
+              "format": "uuid",
+              "type": "uuid"
+            },
+            "is_active": {
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "read_customer",
+    "provenance": [
+      "seed"
+    ],
+    "provenanceFields": [
+      "source_system",
+      "source_record_id",
+      "source_location"
+    ],
+    "readOnly": true,
+    "sensitivityGroup": "general"
+  },
+  {
+    "allowedRoles": [
+      "owner"
+    ],
+    "boundedContext": "projects",
+    "description": "Read-only query access to Project records. Filter by declared properties under \"filters\"; paginate with \"limit\" and \"offset\".",
+    "entity": "Project",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "filters": {
+          "additionalProperties": false,
+          "properties": {
+            "budget": {
+              "type": "number"
+            },
+            "id": {
+              "format": "uuid",
+              "type": "uuid"
+            },
+            "project_code": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "closed",
+                "open"
+              ],
+              "type": "enum"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "read_project",
+    "provenance": [
+      "seed"
+    ],
+    "provenanceFields": [
+      "source_system",
+      "source_record_id",
+      "source_location"
+    ],
+    "readOnly": true,
+    "sensitivityGroup": "restricted"
+  }
+]
