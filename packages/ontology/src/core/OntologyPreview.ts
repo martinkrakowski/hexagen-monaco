@@ -80,7 +80,7 @@ function describeCause(cause: unknown): string {
   try {
     return String(cause);
   } catch {
-    return Object.prototype.toString.call(cause);
+    return "unprintable error";
   }
 }
 
