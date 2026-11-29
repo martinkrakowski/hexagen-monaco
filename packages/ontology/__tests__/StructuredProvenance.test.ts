@@ -644,6 +644,55 @@ describe("structured provenance — refusals", () => {
     expect(serializeThrown.code).toBe("HOSTILE_INPUT");
   });
 
+  it("refuses_transparent_proxy_with_false_length_in_normalise", () => {
+    // A transparent Proxy over a provenance array reporting a false,
+    // descriptor-shaped `length` of 0 is invisible to Array.isArray and
+    // descriptor reads: the walk must refuse it (HOSTILE_INPUT) instead of
+    // silently truncating the list. `length` is non-configurable but
+    // writable, so a truthy-shaped descriptor with a different value keeps
+    // the Proxy invariants intact.
+    const entry = tableEntry();
+    const forged = new Proxy([entry], {
+      getOwnPropertyDescriptor(target, key) {
+        const d = Reflect.getOwnPropertyDescriptor(target, key);
+        return key === "length" ? { ...d, value: 0 } : d;
+      },
+    });
+    const doc = handBuiltDoc(handBuiltEntity(forged));
+    const thrown = normalizeError(doc);
+    expect(thrown.code).toBe("HOSTILE_INPUT");
+    expect(thrown.path).toContain("ontology");
+  });
+
+  it("refuses_transparent_proxy_with_false_length_in_serialise", () => {
+    const entry = tableEntry();
+    const forged = new Proxy([entry], {
+      getOwnPropertyDescriptor(target, key) {
+        const d = Reflect.getOwnPropertyDescriptor(target, key);
+        return key === "length" ? { ...d, value: 0 } : d;
+      },
+    });
+    const doc = handBuiltDoc(handBuiltEntity(forged));
+    const thrown = serializeError(doc);
+    expect(thrown.code).toBe("HOSTILE_INPUT");
+    expect(thrown.path).toContain("ontology");
+  });
+
+  it("refuses_transparent_proxy_entity_properties_in_normalise_and_serialise", () => {
+    // A fully transparent Proxy as an entity's `properties` value is plain
+    // data to every reflection read, so the walks would happily consume it;
+    // the clone step must refuse it as HOSTILE_INPUT instead.
+    const entity = handBuiltEntity([tableEntry()]);
+    entity.properties = new Proxy({}, {}) as unknown;
+    const doc = handBuiltDoc(entity);
+    const normalizeThrown = normalizeError(doc);
+    expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+    expect(normalizeThrown.path).toContain("ontology");
+    const serializeThrown = serializeError(doc);
+    expect(serializeThrown.code).toBe("HOSTILE_INPUT");
+    expect(serializeThrown.path).toContain("ontology");
+  });
+
   it("refuses sparse structured_provenance array", () => {
     const sparse: unknown[] = new Array(2);
     sparse[0] = tableEntry();

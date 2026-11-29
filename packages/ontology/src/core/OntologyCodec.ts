@@ -2293,6 +2293,61 @@ function validatedValue(doc: Validated<OntologyDocument>): OntologyDocument {
   return ownFieldValue(doc, "value", "ontology") as OntologyDocument;
 }
 
+/**
+ * Deep-copy the validated AST before walking it: a transparent Proxy
+ * (e.g. one answering a false `length` descriptor) can hide data from
+ * `Array.isArray` and descriptor reads, so a forged document could be
+ * silently truncated. `structuredClone` sees through such a Proxy only by
+ * failing — it throws a DataCloneError — so on any throw the input is
+ * refused as HOSTILE_INPUT. The original error is never echoed.
+ */
+function cloneValidatedAst(
+  ast: OntologyDocument,
+  path: string,
+): OntologyDocument {
+  try {
+    // Getters are never invoked: an accessor anywhere in the tree is refused
+    // before the clone, so structuredClone cannot reach one. This scan is
+    // itself untrusted input — any throw (a hostile Proxy trap) is refused
+    // below with the same HOSTILE_INPUT.
+    assertPlainData(ast, path, new Set());
+    return structuredClone(ast);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      "document is not plain data",
+    );
+  }
+}
+
+function assertPlainData(
+  value: unknown,
+  path: string,
+  seen: Set<object>,
+): void {
+  if (value === null || typeof value !== "object") {
+    return;
+  }
+  if (seen.has(value)) {
+    return;
+  }
+  seen.add(value);
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+    if (descriptor !== undefined) {
+      if ("get" in descriptor || "set" in descriptor) {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          "document is not plain data",
+        );
+      }
+      assertPlainData(descriptor.value, path, seen);
+    }
+  }
+}
+
 function normalizeProperty(
   prop: object,
   path: string,
@@ -2657,7 +2712,7 @@ function normalizeKineticAction(
 export function normalizeOntologyAst(
   doc: Validated<OntologyDocument>,
 ): Validated<OntologyDocument> {
-  const ast = validatedValue(doc);
+  const ast = cloneValidatedAst(validatedValue(doc), "ontology");
   // Node budget for the normalisation walk: mirrored from writeLeafArray so
   // an oversized leaf-array total is refused with BOUNDS_EXCEEDED here too.
   const budget: SerializeBudget = { nodes: 0 };
@@ -3240,6 +3295,6 @@ function writeDocument(
  * handed in.
  */
 export function serializeOntologyAst(doc: Validated<OntologyDocument>): string {
-  const ast = validatedValue(doc);
+  const ast = cloneValidatedAst(validatedValue(doc), "ontology");
   return writeDocument(ast, "", 0, { nodes: 0 }, "ontology");
 }
