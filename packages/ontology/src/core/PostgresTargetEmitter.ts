@@ -532,23 +532,37 @@ function claimFkColumn(
 // Rendering — schema.ts (Drizzle pg-core)
 // ---------------------------------------------------------------------------
 
+/**
+ * The ONE escaping path for every ontology string value interpolated into a
+ * generated TypeScript string literal. `JSON.stringify` escapes quotes,
+ * backslashes, control characters, and line separators, so untrusted enum
+ * values can never break out of or malformed the generated source.
+ */
+function tsStringLiteral(value: string): string {
+  return JSON.stringify(value);
+}
+
 function columnExpression(
   prop: OntologyProperty,
   columnName: string,
   primaryKey: boolean,
   enumPlan?: EnumPlan,
 ): string {
+  // A DECLARED `id` is the primary key whatever its type; every other
+  // column is NOT NULL. String literals below are fixed column NAMES
+  // (identifier-shaped), so no ontology value is interpolated here.
+  const modifiers = primaryKey ? ".primaryKey()" : ".notNull()";
   switch (prop.type) {
     case "string":
-      return `text("${columnName}").notNull()`;
+      return `text("${columnName}")${modifiers}`;
     case "uuid":
-      return `uuid("${columnName}")${primaryKey ? ".primaryKey()" : ".notNull()"}`;
+      return `uuid("${columnName}")${modifiers}`;
     case "number":
-      return `doublePrecision("${columnName}").notNull()`;
+      return `doublePrecision("${columnName}")${modifiers}`;
     case "boolean":
-      return `boolean("${columnName}").notNull()`;
+      return `boolean("${columnName}")${modifiers}`;
     case "enum":
-      return `${enumPlan?.tsName}("${columnName}").notNull()`;
+      return `${enumPlan?.tsName}("${columnName}")${modifiers}`;
     default:
       return fail("UNSUPPORTED_TYPE", "ontology", "unsupported property type");
   }
@@ -573,6 +587,7 @@ function drizzleBaseType(prop: OntologyProperty): string {
 
 function renderSchema(plans: readonly TablePlan[]): string {
   const usedImports = new Set<string>(["pgTable", "text", "uuid"]);
+  const localEnumRefs = new Set<string>();
   const enumBlocks: string[] = [];
   const tableBlocks: string[] = [];
 
@@ -580,8 +595,8 @@ function renderSchema(plans: readonly TablePlan[]): string {
     for (const enumPlan of plan.enums) {
       usedImports.add("pgEnum");
       enumBlocks.push(
-        `export const ${enumPlan.tsName} = pgEnum("${enumPlan.enumId}", [\n${enumPlan.values
-          .map((v) => `  "${v}",`)
+        `export const ${enumPlan.tsName} = pgEnum(${tsStringLiteral(enumPlan.enumId)}, [\n${enumPlan.values
+          .map((v) => `  ${tsStringLiteral(v)},`)
           .join("\n")}\n]);`,
       );
     }
@@ -613,10 +628,8 @@ function renderSchema(plans: readonly TablePlan[]): string {
     }
     for (const fk of plan.foreignKeys) {
       const target = plans.find((p) => p.tableId === fk.targetTableId);
-      const idType = target?.entity.properties["id"]?.type ?? "uuid";
-      usedImports.add(idType === "uuid" ? "uuid" : "text");
       lines.push(
-        `  ${fk.columnName}: ${fkColumnExpression(target?.tsName, fk.columnName, idType)},`,
+        `  ${fk.columnName}: ${referencedIdColumn(target, fk.columnName, usedImports, localEnumRefs)}.notNull().references(() => ${target?.tsName ?? fk.columnName.slice(0, -3)}.id),`,
       );
     }
     const indexLines =
@@ -643,7 +656,6 @@ function renderSchema(plans: readonly TablePlan[]): string {
       const fromTarget = plans.find((p) => p.tableId === junction.fromTableId);
       const toTarget = plans.find((p) => p.tableId === junction.toTableId);
       const indexName = `${junction.junctionId}_tenant_id_${junction.fromColumn}_${junction.toColumn}_key`;
-      usedImports.add("uuid");
       usedImports.add("uniqueIndex");
       tableBlocks.push(
         `export const ${junction.tsName} = pgTable("${junction.junctionId}", {\n` +
@@ -651,8 +663,8 @@ function renderSchema(plans: readonly TablePlan[]): string {
           `  source_system: text("source_system").notNull(),\n` +
           `  source_record_id: text("source_record_id").notNull(),\n` +
           `  source_location: text("source_location").notNull(),\n` +
-          `  ${junction.fromColumn}: uuid("${junction.fromColumn}").notNull().references(() => ${fromTarget?.tsName}.id),\n` +
-          `  ${junction.toColumn}: uuid("${junction.toColumn}").notNull().references(() => ${toTarget?.tsName}.id),\n` +
+          `  ${junction.fromColumn}: ${referencedIdColumn(fromTarget, junction.fromColumn, usedImports, localEnumRefs)}.notNull().references(() => ${fromTarget?.tsName}.id),\n` +
+          `  ${junction.toColumn}: ${referencedIdColumn(toTarget, junction.toColumn, usedImports, localEnumRefs)}.notNull().references(() => ${toTarget?.tsName}.id),\n` +
           `}, (table) => [\n` +
           `  uniqueIndex("${indexName}").on(table.tenant_id, table.${junction.fromColumn}, table.${junction.toColumn}),\n` +
           `]);`,
@@ -668,19 +680,59 @@ function renderSchema(plans: readonly TablePlan[]): string {
     "text",
     "uniqueIndex",
     "uuid",
-  ].filter((name) => usedImports.has(name));
+  ]
+    .filter((name) => usedImports.has(name))
+    .concat([...localEnumRefs].sort(compareCodePoint));
   const header = `// GENERATED by @hexagen/ontology PostgresTargetEmitter — do not edit.\nimport { ${imports.join(", ")} } from "drizzle-orm/pg-core";`;
   return `${header}\n\n${[...enumBlocks, ...tableBlocks].join("\n\n")}\n`;
 }
 
-function fkColumnExpression(
-  targetTsName: string | undefined,
+/**
+ * The Drizzle column expression for a foreign-key (or junction) column,
+ * ALWAYS matching the referenced table's declared `id` column type —
+ * including `doublePrecision`, `boolean`, and `pgEnum` — so the emitted
+ * foreign-key constraint is type-compatible.
+ */
+function referencedIdColumn(
+  target: TablePlan | undefined,
   columnName: string,
-  idType: string,
+  usedImports: Set<string>,
+  localEnumRefs: Set<string>,
 ): string {
-  const column =
-    idType === "uuid" ? `uuid("${columnName}")` : `text("${columnName}")`;
-  return `${column}.notNull().references(() => ${targetTsName ?? columnName.slice(0, -3)}.id)`;
+  const idProp = target?.entity.properties["id"];
+  const idType = idProp?.type ?? "uuid";
+  switch (idType) {
+    case "string":
+      usedImports.add("text");
+      return `text("${columnName}")`;
+    case "uuid":
+      usedImports.add("uuid");
+      return `uuid("${columnName}")`;
+    case "number":
+      usedImports.add("doublePrecision");
+      return `doublePrecision("${columnName}")`;
+    case "boolean":
+      usedImports.add("boolean");
+      return `boolean("${columnName}")`;
+    case "enum": {
+      const enumPlan = target?.enums.find((e) => e.propKey === "id");
+      if (!enumPlan) {
+        return fail(
+          "UNSUPPORTED_TYPE",
+          "ontology",
+          `the referenced table's enum id has no emitted pgEnum plan for column "${columnName}"`,
+        );
+      }
+      localEnumRefs.add(enumPlan.tsName);
+      return `${enumPlan.tsName}("${columnName}")`;
+    }
+    default:
+      return fail(
+        "UNSUPPORTED_TYPE",
+        "ontology",
+        "unsupported referenced id type",
+      );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -701,7 +753,7 @@ function zodExpression(
     case "boolean":
       return "z.boolean()";
     case "enum":
-      return `z.enum([${(enumValues ?? []).map((v) => `"${v}"`).join(", ")}])`;
+      return `z.enum([${(enumValues ?? []).map((v) => tsStringLiteral(v)).join(", ")}])`;
     default:
       return fail("UNSUPPORTED_TYPE", "ontology", "unsupported property type");
   }

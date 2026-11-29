@@ -101,6 +101,34 @@ function minimalEntity(
 
 const emitter = createPostgresTargetEmitter({ isProxy: types.isProxy });
 
+/** Split the emitted schema into per-pgTable source blocks (header included). */
+function pgTableBlocks(schemaContent: string): string[] {
+  const blocks: string[] = [];
+  const re = /export const \w+ = pgTable\(/g;
+  const starts: number[] = [];
+  for (const match of schemaContent.matchAll(re)) {
+    starts.push(match.index ?? 0);
+  }
+  for (let i = 0; i < starts.length; i++) {
+    blocks.push(
+      schemaContent.slice(starts[i]!, starts[i + 1] ?? schemaContent.length),
+    );
+  }
+  return blocks;
+}
+
+/** Syntax-check generated TypeScript source as JavaScript (imports and
+ * type-only declarations stripped, `export const` demoted). */
+function assertParsesAsTypeScript(content: string, label: string): void {
+  const body = content
+    .split("\n")
+    .filter((line) => !/^import \{/.test(line) && !/^\s*export type/.test(line))
+    .map((line) => line.replace(/^export const/, "const"))
+    .join("\n");
+  // `new Function` throws a SyntaxError on any parse failure.
+  expect(() => new Function(body), label).not.toThrow();
+}
+
 describe("PostgresTargetEmitter — positive emission", () => {
   it("postgres_emitter_emits_tenant_id_and_provenance_columns", () => {
     const result = emitter.emit(decodeFixture());
@@ -110,13 +138,19 @@ describe("PostgresTargetEmitter — positive emission", () => {
     expect(schema).toBeDefined();
     const tables = (schema!.content.match(/pgTable\(/g) ?? []).length;
     expect(tables).toBeGreaterThan(0);
-    for (const column of [
-      'tenant_id: uuid("tenant_id").notNull()',
-      'source_system: text("source_system").notNull()',
-      'source_record_id: text("source_record_id").notNull()',
-      'source_location: text("source_location").notNull()',
-    ]) {
-      expect(schema!.content).toContain(column);
+    const blocks = pgTableBlocks(schema!.content);
+    expect(blocks).toHaveLength(tables);
+    // EVERY emitted table (entity tables AND junction tables) carries all
+    // four system columns — not merely one table somewhere in the file.
+    for (const block of blocks) {
+      for (const column of [
+        'tenant_id: uuid("tenant_id").notNull()',
+        'source_system: text("source_system").notNull()',
+        'source_record_id: text("source_record_id").notNull()',
+        'source_location: text("source_location").notNull()',
+      ]) {
+        expect(block).toContain(column);
+      }
     }
   });
 
@@ -166,6 +200,131 @@ describe("PostgresTargetEmitter — positive emission", () => {
     expect(contracts!.content).toBe(
       readFileSync(CONTRACTS_SNAPSHOT_URL, "utf8"),
     );
+  });
+
+  it("postgres_emitter_escapes_enum_values_in_generated_source", () => {
+    // Enum values containing quotes, backslashes, newlines, and U+2028 must
+    // be emitted through ONE escaping path (JSON.stringify) in BOTH the
+    // Drizzle pgEnum block and the Zod z.enum(...) call, and the generated
+    // source must still parse.
+    const hostileValues = [
+      'he said "hi"',
+      "back\\slash",
+      "line\nbreak",
+      "separator\u2028char",
+    ];
+    const doc = markValidated(
+      entityDoc([
+        minimalEntity("Customer", {
+          status: { type: "enum", enum_values: hostileValues },
+        }),
+      ]) as unknown as OntologyDocument,
+    );
+    const result = emitter.emit(doc);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const schema = result.value.find((f) => f.path === "schema.ts")!;
+    const contracts = result.value.find((f) => f.path === "contracts.ts")!;
+    for (const value of hostileValues) {
+      const literal = JSON.stringify(value);
+      expect(schema.content).toContain(literal);
+      expect(contracts.content).toContain(literal);
+    }
+    // Raw interpolation would terminate the string literal early — the
+    // escaped source must parse cleanly instead.
+    assertParsesAsTypeScript(schema.content, "schema.ts must parse");
+    assertParsesAsTypeScript(contracts.content, "contracts.ts must parse");
+  });
+
+  it("postgres_emitter_marks_declared_id_primary_key_for_every_type", () => {
+    // A DECLARED id is the primary key whatever its type — not just uuid.
+    const doc = markValidated(
+      entityDoc([
+        minimalEntity("StringId", {
+          id: { type: "string" },
+          note: { type: "string" },
+        }),
+        minimalEntity("NumberId", { id: { type: "number" } }),
+        minimalEntity("BooleanId", { id: { type: "boolean" } }),
+        minimalEntity("EnumId", {
+          id: { type: "enum", enum_values: ["a", "b"] },
+        }),
+      ]) as unknown as OntologyDocument,
+    );
+    const result = emitter.emit(doc);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const blocks = pgTableBlocks(
+      result.value.find((f) => f.path === "schema.ts")!.content,
+    );
+    expect(blocks).toHaveLength(4);
+    for (const block of blocks) {
+      expect(block).toMatch(/^\s{2}id: .+\.primaryKey\(\),$/m);
+      // Non-id columns remain plain NOT NULL — no stray .primaryKey().
+      expect(block).not.toMatch(/^.+notNull\(\)\.primaryKey\(\),$/m);
+    }
+    expect(blocks.find((b) => b.includes('pgTable("string_id"'))).toContain(
+      'note: text("note").notNull()',
+    );
+  });
+
+  it("postgres_emitter_fk_columns_match_referenced_id_type", () => {
+    // Foreign-key (and junction) columns must use the referenced table's
+    // declared id column type — doublePrecision, boolean, and pgEnum —
+    // never a blanket uuid/text fallback.
+    const doc = markValidated({
+      schema_version: "1.0",
+      access: { roles: { owner: ["general"] } },
+      entities: [
+        minimalEntity("Target", {
+          id: { type: "number" },
+          name: { type: "string" },
+        }),
+        minimalEntity("Holder", { id: { type: "string" } }),
+        minimalEntity("LeftSide", {
+          id: { type: "enum", enum_values: ["x", "y"] },
+        }),
+        minimalEntity("RightSide", { id: { type: "boolean" } }),
+      ],
+      links: [
+        {
+          name: "CROSSES",
+          from: "LeftSide",
+          to: "RightSide",
+          cardinality: "many_to_many",
+          join: { from_field: "id", to_field: "id" },
+        },
+        {
+          name: "HOLDS",
+          from: "Holder",
+          to: "Target",
+          cardinality: "many_to_one",
+          join: { from_field: "id", to_field: "id" },
+        },
+      ],
+      kinetic_actions: [],
+    } as unknown as OntologyDocument);
+    const result = emitter.emit(doc);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const schema = result.value.find((f) => f.path === "schema.ts")!;
+    // many_to_one FK column mirrors Target's doublePrecision id...
+    expect(schema.content).toContain(
+      'target_id: doublePrecision("target_id").notNull().references(() => target.id),',
+    );
+    expect(schema.content).not.toContain('target_id: text("target_id")');
+    // ...and the junction columns mirror each side's id type (pgEnum, boolean).
+    expect(schema.content).toContain(
+      'left_side_id: leftSideIdEnum("left_side_id").notNull().references(() => leftSide.id),',
+    );
+    expect(schema.content).toContain(
+      'right_side_id: boolean("right_side_id").notNull().references(() => rightSide.id),',
+    );
+    expect(schema.content).not.toContain("left_side_id: uuid(");
+    expect(schema.content).not.toContain("right_side_id: uuid(");
+    // The enum-referencing junction imports the target's pgEnum variable.
+    expect(schema.content).toContain("leftSideIdEnum");
+    assertParsesAsTypeScript(schema.content, "schema.ts must parse");
   });
 });
 
