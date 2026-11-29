@@ -126,6 +126,15 @@ export function buildOntologyPreview(
     if (!emitted.success) return err(emitted.error);
     for (const file of emitted.value) files.push(file);
   }
-  files.sort((a, b) => compareCodePoint(a.path, b.path));
+  // Sort by path, then by content, then by language: emitters may return
+  // duplicate paths, so a path-only sort is not a total order and reordering
+  // emitters could change the byte-stable output. The tie-breakers make the
+  // comparison total and independent of emitter order.
+  files.sort(
+    (a, b) =>
+      compareCodePoint(a.path, b.path) ||
+      compareCodePoint(a.content, b.content) ||
+      compareCodePoint(a.language, b.language),
+  );
   return ok({ document: normalized, canonicalJson, summary, files });
 }

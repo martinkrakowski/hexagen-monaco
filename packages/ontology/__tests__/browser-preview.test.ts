@@ -266,6 +266,49 @@ describe("buildOntologyPreview", () => {
     expect(failed.error).toBeInstanceOf(OntologyCodecError);
     expect((failed.error as OntologyCodecError).code).toBe("UNSUPPORTED_TYPE");
   });
+
+  it("buildOntologyPreview_is_byte_stable_when_emitters_return_duplicate_paths", () => {
+    const decoded = previewOntologySource(VALID_SOURCE, options());
+    expect(decoded.success).toBe(true);
+    if (!decoded.success) return;
+
+    // Two emitters emitting the SAME path with different content: sorting by
+    // path alone is not a total order, so emitter order could leak into the
+    // output. The content tie-breaker must make the result byte-stable
+    // regardless of the order the emitters are supplied in.
+    const emitterOf = (
+      id: string,
+      path: string,
+      content: string,
+    ): TargetEmitterPort => ({
+      id,
+      emit: () => ({
+        success: true,
+        value: [{ path, content, language: "text" }],
+      }),
+    });
+    const first = emitterOf("first", "dup/out.txt", "// first");
+    const second = emitterOf("second", "dup/out.txt", "// second");
+
+    const forward = buildOntologyPreview(decoded.value.document, [
+      first,
+      second,
+    ]);
+    const reverse = buildOntologyPreview(decoded.value.document, [
+      second,
+      first,
+    ]);
+    expect(forward.success).toBe(true);
+    expect(reverse.success).toBe(true);
+    if (!forward.success || !reverse.success) return;
+    expect(reverse.value.files).toEqual(forward.value.files);
+    // Duplicates are preserved but in a deterministic, emitter-order-free order.
+    expect(
+      forward.value.files
+        .filter((file) => file.path === "dup/out.txt")
+        .map((file) => file.content),
+    ).toEqual(["// first", "// second"]);
+  });
 });
 
 describe("browser_entrypoint_and_core_contain_no_node_imports", () => {
@@ -283,7 +326,14 @@ describe("browser_entrypoint_and_core_contain_no_node_imports", () => {
     ];
     for (const [label, source] of sources) {
       expect(source, label).not.toMatch(/node:/);
-      expect(source, label).not.toMatch(/from\s+"(fs|path|util|net|http)"/);
+      // Static imports, single OR double quoted, of bare Node built-ins.
+      expect(source, label).not.toMatch(
+        /from\s+["'](fs|path|util|net|http)["']/,
+      );
+      // Dynamic import / require of bare Node built-ins (any quote style).
+      expect(source, label).not.toMatch(
+        /(?:import|require)\(\s*["'](fs|path|util|net|http)["']\s*\)/,
+      );
       expect(source, label).not.toMatch(/adapters\/node/);
     }
   });
