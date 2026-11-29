@@ -28,6 +28,7 @@ import type {
   IsProxyDetector,
   OntologyCardinality,
   OntologyCertificationStatus,
+  OntologyClaimMapping,
   OntologyDocument,
   OntologyEntity,
   OntologyInvariant,
@@ -100,6 +101,14 @@ export const MAX_OBJECT_FIELDS = 64;
 
 /** Identifiers: ontology names must be safe in code, SQL and URLs. */
 const IDENTIFIER_RE = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
+
+/**
+ * Claim names: PostgreSQL GUC / JWT claim paths such as
+ * `request.jwt.claim.tenant_id` or `app.tenant_id` contain dots, so the
+ * claim grammar is wider than IDENTIFIER_RE but still refuses whitespace,
+ * SQL metacharacters, path traversal (".."), and leading/trailing dots.
+ */
+const CLAIM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.]{0,62}$/;
 
 const SUPPORTED_PROPERTY_TYPES: ReadonlySet<string> = new Set([
   "string",
@@ -700,6 +709,35 @@ export function readIdentifier(
         "INVALID_IDENTIFIER",
         path,
         `identifier "${safeEcho(value)}" at ${path} fails ^[A-Za-z][A-Za-z0-9_]{0,62}$`,
+      ),
+    );
+  }
+  return ok(value);
+}
+
+/**
+ * Read a JWT / PostgreSQL GUC claim name: a bounded non-empty string that
+ * matches CLAIM_NAME_RE and carries no path traversal. Fails closed with the
+ * same error taxonomy as `readIdentifier`.
+ */
+function readClaimName(
+  raw: unknown,
+  path: string,
+  isProxy?: IsProxyDetector,
+): Result<string> {
+  const strResult = readBoundedString(raw, path, isProxy);
+  if (!strResult.success) return strResult;
+  const value = strResult.value;
+  if (
+    !CLAIM_NAME_RE.test(value) ||
+    value.includes("..") ||
+    value.endsWith(".")
+  ) {
+    return err(
+      new OntologyCodecError(
+        "INVALID_IDENTIFIER",
+        path,
+        `claim name "${safeEcho(value)}" at ${path} fails ^[A-Za-z_][A-Za-z0-9_.]{0,62}$ (no "..", no trailing ".")`,
       ),
     );
   }
@@ -2013,6 +2051,76 @@ export function decodeOntology(
     roles[roleKey] = groups;
   }
 
+  const claimMappingPresent = hasOwnDataProperty(
+    accessResult.value.record,
+    "claim_mapping",
+    "ontology.access.claim_mapping",
+    isProxy,
+  );
+  if (!claimMappingPresent.success) return claimMappingPresent;
+  let claimMapping: { tenant_claim: string; role_claim: string } | undefined;
+  if (claimMappingPresent.value) {
+    const claimMappingRaw = accessResult.value.record["claim_mapping"];
+    const claimMappingResult = readPlainObject(
+      claimMappingRaw,
+      2,
+      "ontology.access.claim_mapping",
+      isProxy,
+      counter,
+    );
+    if (!claimMappingResult.success) return claimMappingResult;
+    const claimRecord = claimMappingResult.value.record;
+    if (
+      !Object.prototype.hasOwnProperty.call(claimRecord, "tenant_claim") ||
+      claimRecord["tenant_claim"] === undefined
+    ) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          "ontology.access.claim_mapping.tenant_claim",
+          `claim mapping at ontology.access.claim_mapping is missing "tenant_claim"`,
+        ),
+      );
+    }
+    if (
+      !Object.prototype.hasOwnProperty.call(claimRecord, "role_claim") ||
+      claimRecord["role_claim"] === undefined
+    ) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          "ontology.access.claim_mapping.role_claim",
+          `claim mapping at ontology.access.claim_mapping is missing "role_claim"`,
+        ),
+      );
+    }
+    const tenantClaim = readClaimName(
+      claimRecord["tenant_claim"],
+      "ontology.access.claim_mapping.tenant_claim",
+      isProxy,
+    );
+    if (!tenantClaim.success) return tenantClaim;
+    const roleClaim = readClaimName(
+      claimRecord["role_claim"],
+      "ontology.access.claim_mapping.role_claim",
+      isProxy,
+    );
+    if (!roleClaim.success) return roleClaim;
+    if (tenantClaim.value === roleClaim.value) {
+      return err(
+        new OntologyCodecError(
+          "DUPLICATE_NAME",
+          "ontology.access.claim_mapping.role_claim",
+          "tenant_claim and role_claim must be distinct",
+        ),
+      );
+    }
+    claimMapping = {
+      tenant_claim: tenantClaim.value,
+      role_claim: roleClaim.value,
+    };
+  }
+
   const entitiesRaw = root["entities"];
   if (entitiesRaw === undefined) {
     return err(
@@ -2111,7 +2219,10 @@ export function decodeOntology(
 
   const doc: OntologyDocument = {
     schema_version: SCHEMA_VERSION as "1.0",
-    access: { roles },
+    access: {
+      roles,
+      ...(claimMapping !== undefined ? { claim_mapping: claimMapping } : {}),
+    },
     entities,
     links,
     kinetic_actions: actions,
@@ -2938,8 +3049,9 @@ export function normalizeOntologyAst(
   // Node budget for the normalisation walk: mirrored from writeLeafArray so
   // an oversized leaf-array total is refused with BOUNDS_EXCEEDED here too.
   const budget: SerializeBudget = { nodes: 0 };
+  const accessRaw = ownFieldValue(ast, "access", "ontology.access") as object;
   const rolesRaw = ownFieldValue(
-    ast.access,
+    accessRaw,
     "roles",
     "ontology.access.roles",
   ) as object;
@@ -2951,6 +3063,44 @@ export function normalizeOntologyAst(
       MAX_GROUPS_PER_ROLE,
       budget,
     ).sort(compareCodePoint);
+  }
+  const claimMappingRaw = optionalFieldValue(
+    accessRaw,
+    "claim_mapping",
+    "ontology.access.claim_mapping",
+  );
+  let claimMapping: OntologyClaimMapping | undefined;
+  if (claimMappingRaw !== undefined) {
+    if (
+      typeof claimMappingRaw !== "object" ||
+      claimMappingRaw === null ||
+      Array.isArray(claimMappingRaw)
+    ) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "ontology.access.claim_mapping",
+        `expected a plain object at ontology.access.claim_mapping`,
+      );
+    }
+    bumpBudget(budget, "ontology.access.claim_mapping");
+    const tenantClaim = ownFieldValue(
+      claimMappingRaw,
+      "tenant_claim",
+      "ontology.access.claim_mapping.tenant_claim",
+    );
+    const roleClaim = ownFieldValue(
+      claimMappingRaw,
+      "role_claim",
+      "ontology.access.claim_mapping.role_claim",
+    );
+    if (typeof tenantClaim !== "string" || typeof roleClaim !== "string") {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "ontology.access.claim_mapping",
+        "claim mapping fields must be strings",
+      );
+    }
+    claimMapping = { tenant_claim: tenantClaim, role_claim: roleClaim };
   }
   const entitiesRaw = ownFieldValue(
     ast,
@@ -3009,7 +3159,10 @@ export function normalizeOntologyAst(
       "schema_version",
       "ontology.schema_version",
     ) as "1.0",
-    access: { roles },
+    access: {
+      roles,
+      ...(claimMapping !== undefined ? { claim_mapping: claimMapping } : {}),
+    },
     entities,
     links,
     kinetic_actions: kineticActions,
@@ -3556,6 +3709,33 @@ function writeAccess(
       `expected a record at ${path}.roles`,
     );
   }
+  const claimMapping = optionalFieldValue(
+    value,
+    "claim_mapping",
+    `${path}.claim_mapping`,
+  );
+  let claimMappingEntries: string[] = [];
+  if (claimMapping !== undefined) {
+    checkDepth(depth + 1, `${path}.claim_mapping`);
+    bumpBudget(budget, `${path}.claim_mapping`);
+    if (
+      typeof claimMapping !== "object" ||
+      claimMapping === null ||
+      Array.isArray(claimMapping)
+    ) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        `${path}.claim_mapping`,
+        `expected a plain object at ${path}.claim_mapping`,
+      );
+    }
+    const claimInner = `${inner}  `;
+    // Code-point sorted key order: role_claim before tenant_claim.
+    claimMappingEntries = [
+      `${claimInner}"role_claim": ${writeLeaf(ownFieldValue(claimMapping, "role_claim", `${path}.claim_mapping.role_claim`), `${path}.claim_mapping.role_claim`)}`,
+      `${claimInner}"tenant_claim": ${writeLeaf(ownFieldValue(claimMapping, "tenant_claim", `${path}.claim_mapping.tenant_claim`), `${path}.claim_mapping.tenant_claim`)}`,
+    ];
+  }
   const roleEntries: string[] = [];
   const roleInner = `${inner}  `;
   for (const role of dataRecordKeys(roles, `${path}.roles`)) {
@@ -3570,10 +3750,14 @@ function writeAccess(
       )}`,
     );
   }
-  return wrapObject(
-    [`${inner}"roles": ${wrapObject(roleEntries, inner)}`],
-    indent,
-  );
+  // Code-point sorted field order: claim_mapping before roles.
+  const accessEntries: string[] = [
+    ...(claimMapping !== undefined
+      ? [`${inner}"claim_mapping": ${wrapObject(claimMappingEntries, inner)}`]
+      : []),
+    `${inner}"roles": ${wrapObject(roleEntries, inner)}`,
+  ];
+  return wrapObject(accessEntries, indent);
 }
 
 function writeDocument(

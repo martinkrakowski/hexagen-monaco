@@ -172,8 +172,15 @@ export interface OntologyKineticAction {
   readonly certification_status?: OntologyCertificationStatus;
 }
 
+/** Tenant and role JWT claim names used for row-level security mapping. */
+export interface OntologyClaimMapping {
+  readonly tenant_claim: string;
+  readonly role_claim: string;
+}
+
 export interface OntologyAccess {
   readonly roles: Readonly<Record<string, readonly string[]>>;
+  readonly claim_mapping?: OntologyClaimMapping;
 }
 
 export interface OntologyDocument {
