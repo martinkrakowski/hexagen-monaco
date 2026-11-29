@@ -9,3 +9,6 @@ export * from "./OntologyCodec.js";
 export * from "./TargetEmitterPort.js";
 export * from "./OntologyPreview.js";
 export * from "./OntologyDrift.js";
+export * from "./OntologyAnswerability.js";
+export * from "./McpReadToolTarget.js";
+export * from "./LinkProposals.js";
