@@ -15,6 +15,8 @@ import type {
   OntologyProperty,
   Validated,
 } from "./OntologyAst.js";
+import { OntologyCodecError } from "./OntologyAst.js";
+import { effectiveCertificationStatus } from "./OntologyCertification.js";
 import { compareCodePoint, normalizeOntologyAst } from "./OntologyCodec.js";
 
 /** The two work-order kinds this compiler can emit. */
@@ -292,6 +294,76 @@ function compileConnectorBrief(
   });
 }
 
+/** Options for `compileWorkOrders`. */
+export interface CompileWorkOrdersOptions {
+  /**
+   * When `true`, emit briefs only for certified kinetic actions and for
+   * connectors used by certified entities (or targeted by certified
+   * kinetic actions). Defaults to `false`.
+   */
+  readonly certifiedOnly?: boolean;
+}
+
+/**
+ * Read the `certifiedOnly` option fail-closed: `undefined` options default to
+ * `false`; anything that is not a plain object, has a non-plain prototype, or
+ * carries an accessor / non-boolean `certifiedOnly` is refused with
+ * `OntologyCodecError` — nothing is silently coerced.
+ */
+function readCertifiedOnlyOption(options: unknown): boolean {
+  if (options === undefined) return false;
+  if (
+    options === null ||
+    typeof options !== "object" ||
+    Array.isArray(options)
+  ) {
+    throw new OntologyCodecError(
+      "MALFORMED_ONTOLOGY",
+      "options",
+      "compileWorkOrders options must be a plain object",
+    );
+  }
+  try {
+    const proto = Object.getPrototypeOf(options);
+    if (proto !== null && proto !== Object.prototype) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "options",
+        "compileWorkOrders options must be a plain object",
+      );
+    }
+    const desc = Object.getOwnPropertyDescriptor(options, "certifiedOnly");
+    if (desc === undefined) return false;
+    if (
+      ("get" in desc && desc.get !== undefined) ||
+      ("set" in desc && desc.set !== undefined) ||
+      !("value" in desc)
+    ) {
+      // Accessor property — never invoke getters.
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "options.certifiedOnly",
+        "options.certifiedOnly must be a data property",
+      );
+    }
+    if (desc.value !== undefined && typeof desc.value !== "boolean") {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "options.certifiedOnly",
+        "options.certifiedOnly must be a boolean",
+      );
+    }
+    return desc.value === true;
+  } catch (error) {
+    if (error instanceof OntologyCodecError) throw error;
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      "options",
+      "compileWorkOrders options threw on inspection",
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Public compiler
 // ---------------------------------------------------------------------------
@@ -306,30 +378,62 @@ function compileConnectorBrief(
  * regardless of the input's declaration order. The `Validated<...>` wrapper is
  * unwrapped inside the normaliser — this compiler never sees untrusted input.
  *
+ * When `options.certifiedOnly` is `true`, kinetic-action briefs are emitted
+ * only for actions whose effective certification status is `"certified"`
+ * (absent status means `"draft"`), and a connector brief is emitted only when
+ * at least one certified entity — or an entity targeted by a certified
+ * kinetic action — uses that connector; only those eligible entities appear
+ * in the connector brief. When `certifiedOnly` is `false` or omitted, the
+ * output is identical to compilation without options.
+ *
  * Pure: no Node, filesystem, or network access; the output is fully frozen.
  */
 export function compileWorkOrders(
   doc: Validated<OntologyDocument>,
+  options?: CompileWorkOrdersOptions,
 ): readonly WorkOrderBrief[] {
+  const certifiedOnly = readCertifiedOnlyOption(options);
   const ast = normalizeOntologyAst(doc).value;
   const briefs: WorkOrderBrief[] = [];
+  const entitiesByName = new Map(
+    ast.entities.map((entity) => [entity.name, entity]),
+  );
 
-  for (const action of ast.kinetic_actions) {
+  const certifiedActions = certifiedOnly
+    ? ast.kinetic_actions.filter(
+        (action) =>
+          effectiveCertificationStatus(action.certification_status) ===
+          "certified",
+      )
+    : ast.kinetic_actions;
+  for (const action of certifiedActions) {
     briefs.push(
-      compileKineticActionBrief(
-        action,
-        ast.access.roles,
-        new Map(ast.entities.map((entity) => [entity.name, entity])),
-      ),
+      compileKineticActionBrief(action, ast.access.roles, entitiesByName),
     );
   }
 
-  // Deduplicate every unique provenance string across all entities. An entity
+  // When filtering, only certified entities — or entities that are the target
+  // of at least one certified kinetic action — are eligible for connector
+  // briefs; draft-only entities are excluded everywhere.
+  const eligibleEntities = certifiedOnly
+    ? (() => {
+        const certifiedActionTargets = new Set(
+          certifiedActions.map((action) => action.target),
+        );
+        return ast.entities.filter(
+          (entity) =>
+            effectiveCertificationStatus(entity.certification_status) ===
+              "certified" || certifiedActionTargets.has(entity.name),
+        );
+      })()
+    : ast.entities;
+
+  // Deduplicate every unique provenance string across all (eligible) entities. An entity
   // listing the same connector more than once must appear only once in that
   // connector's brief, so membership is tracked per connector by entity name.
   const connectorEntities = new Map<string, OntologyEntity[]>();
   const connectorEntityNames = new Map<string, Set<string>>();
-  for (const entity of ast.entities) {
+  for (const entity of eligibleEntities) {
     if (entity.provenance === undefined) continue;
     for (const connector of entity.provenance) {
       let names = connectorEntityNames.get(connector);

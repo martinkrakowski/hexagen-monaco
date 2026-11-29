@@ -441,9 +441,9 @@ describe("LinkProposals", () => {
     });
     expectErr(proxyResult, "HOSTILE_INPUT", "snapshot.source");
 
-    // Missing detector fails closed too.
+    // Missing detector fails closed at the options boundary now.
     const noDetector = decodeSchemaSnapshot({ source: "s", tables: [] }, {});
-    expectErr(noDetector, "HOSTILE_INPUT", "snapshot.source");
+    expectErr(noDetector, "HOSTILE_INPUT", "decodeSchemaSnapshot.options");
   });
 
   it("refuses discovery parse on timeout", () => {
@@ -767,5 +767,106 @@ describe("LinkProposals", () => {
     assert.ok(reversedJson !== null);
 
     assert.equal(reversedJson, forwardJson);
+  });
+
+  // -------------------------------------------------------------------------
+  // HXO16: options validation hardening
+  // -------------------------------------------------------------------------
+
+  it("refuses null, undefined, non-object, and array options on decodeSchemaSnapshot", () => {
+    const raw = snapshotRaw();
+    expectErr(
+      decodeSchemaSnapshot(raw, null as never),
+      "HOSTILE_INPUT",
+      "decodeSchemaSnapshot.options",
+    );
+    expectErr(
+      decodeSchemaSnapshot(raw, undefined as never),
+      "HOSTILE_INPUT",
+      "decodeSchemaSnapshot.options",
+    );
+    expectErr(
+      decodeSchemaSnapshot(raw, 42 as never),
+      "HOSTILE_INPUT",
+      "decodeSchemaSnapshot.options",
+    );
+    expectErr(
+      decodeSchemaSnapshot(raw, [] as never),
+      "HOSTILE_INPUT",
+      "decodeSchemaSnapshot.options",
+    );
+  });
+
+  it("refuses null, non-object, and array options on proposeLinks", () => {
+    const decoded = decode(snapshotRaw());
+    assert.equal(decoded.success, true);
+    if (!decoded.success) return;
+    const snapshot = decoded.value;
+    expectErr(
+      proposeLinks(validOntology(), snapshot, null as never),
+      "HOSTILE_INPUT",
+      "proposeLinks.options",
+    );
+    expectErr(
+      proposeLinks(validOntology(), snapshot, 42 as never),
+      "HOSTILE_INPUT",
+      "proposeLinks.options",
+    );
+    expectErr(
+      proposeLinks(validOntology(), snapshot, [] as never),
+      "HOSTILE_INPUT",
+      "proposeLinks.options",
+    );
+  });
+
+  it("refuses throwing getter on options.isProxy in decodeSchemaSnapshot", () => {
+    const hostile: Record<string, unknown> = {};
+    Object.defineProperty(hostile, "isProxy", {
+      get() {
+        throw new Error("boom");
+      },
+      enumerable: true,
+    });
+    expectErr(
+      decodeSchemaSnapshot(snapshotRaw(), hostile as never),
+      "HOSTILE_INPUT",
+      "decodeSchemaSnapshot.options",
+    );
+  });
+
+  it("refuses throwing getter on options.now in proposeLinks", () => {
+    const decoded = decode(snapshotRaw());
+    assert.equal(decoded.success, true);
+    if (!decoded.success) return;
+    const hostile: Record<string, unknown> = {};
+    Object.defineProperty(hostile, "now", {
+      get() {
+        throw new Error("boom");
+      },
+      enumerable: true,
+    });
+    expectErr(
+      proposeLinks(validOntology(), decoded.value, hostile as never),
+      "HOSTILE_INPUT",
+      "proposeLinks.options",
+    );
+  });
+
+  it("refuses non-function options.now in proposeLinks", () => {
+    const decoded = decode(snapshotRaw());
+    assert.equal(decoded.success, true);
+    if (!decoded.success) return;
+    expectErr(
+      proposeLinks(validOntology(), decoded.value, { now: 42 as never }),
+      "HOSTILE_INPUT",
+      "proposeLinks.options",
+    );
+  });
+
+  it("refuses a throwing injected clock in decodeSchemaSnapshot", () => {
+    const result = decode(snapshotRaw(), () => {
+      throw new Error("clock boom");
+    });
+    expectErr(result, "HOSTILE_INPUT", "timeout");
   });
 });

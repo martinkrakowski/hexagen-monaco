@@ -171,7 +171,7 @@ interface NodeCounter {
  * Primitives (including `null`) pass through untouched and keep the existing
  * checks. Returns `null` when traversal may proceed.
  */
-function proxyGate(
+export function proxyGate(
   value: unknown,
   path: string,
   isProxy: IsProxyDetector | undefined,
@@ -1636,6 +1636,16 @@ function readKineticAction(
     isProxy,
   );
   if (!certResult.success) return certResult;
+  const approvalRaw = record["requires_approval"];
+  if (approvalRaw !== undefined && typeof approvalRaw !== "boolean") {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.requires_approval`,
+        `"requires_approval" at ${path}.requires_approval must be a boolean when present`,
+      ),
+    );
+  }
   return ok({
     name: name.value,
     bounded_context: boundedContext.value,
@@ -1646,6 +1656,7 @@ function readKineticAction(
     ...(certResult.value !== undefined
       ? { certification_status: certResult.value }
       : {}),
+    ...(approvalRaw !== undefined ? { requires_approval: approvalRaw } : {}),
   });
 }
 
@@ -2994,6 +3005,18 @@ function normalizeKineticAction(
       );
     }
   }
+  const requiresApproval = optionalFieldValue(
+    action,
+    "requires_approval",
+    `${path}.requires_approval`,
+  );
+  if (requiresApproval !== undefined && typeof requiresApproval !== "boolean") {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      `${path}.requires_approval`,
+      `"requires_approval" at ${path}.requires_approval must be a boolean when present`,
+    );
+  }
   return {
     name: ownFieldValue(action, "name", path) as string,
     bounded_context: ownFieldValue(
@@ -3017,6 +3040,9 @@ function normalizeKineticAction(
           certification_status:
             certificationStatus as OntologyCertificationStatus,
         }
+      : {}),
+    ...(requiresApproval !== undefined
+      ? { requires_approval: requiresApproval }
       : {}),
   };
 }
@@ -3655,7 +3681,7 @@ function writeAction(
   bumpBudget(budget, path);
   const inner = `${indent}  `;
   // Sorted field order: allowed_roles, bounded_context, certification_status,
-  // invariants, name, payload, target.
+  // invariants, name, payload, requires_approval, target.
   const certificationStatus = optionalFieldValue(
     value,
     "certification_status",
@@ -3673,22 +3699,39 @@ function writeAction(
       );
     }
   }
-  return wrapObject(
-    [
-      `${inner}"allowed_roles": ${writeLeafArray(ownFieldValue(value, "allowed_roles", `${path}.allowed_roles`), inner, depth + 1, budget, `${path}.allowed_roles`, MAX_ALLOWED_ROLES)}`,
-      `${inner}"bounded_context": ${writeLeaf(ownFieldValue(value, "bounded_context", `${path}.bounded_context`), `${path}.bounded_context`)}`,
-      ...(certificationStatus !== undefined
-        ? [
-            `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
-          ]
-        : []),
-      `${inner}"invariants": ${writeList(ownFieldValue(value, "invariants", `${path}.invariants`), inner, depth + 1, budget, `${path}.invariants`, writeInvariant)}`,
-      `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
-      `${inner}"payload": ${writePropertyRecord(ownFieldValue(value, "payload", `${path}.payload`), inner, depth + 1, budget, `${path}.payload`)}`,
-      `${inner}"target": ${writeLeaf(ownFieldValue(value, "target", `${path}.target`), `${path}.target`)}`,
-    ],
-    indent,
+  const requiresApproval = optionalFieldValue(
+    value,
+    "requires_approval",
+    `${path}.requires_approval`,
   );
+  if (requiresApproval !== undefined && typeof requiresApproval !== "boolean") {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      `${path}.requires_approval`,
+      `"requires_approval" at ${path}.requires_approval must be a boolean when present`,
+    );
+  }
+  const entries = [
+    `${inner}"allowed_roles": ${writeLeafArray(ownFieldValue(value, "allowed_roles", `${path}.allowed_roles`), inner, depth + 1, budget, `${path}.allowed_roles`, MAX_ALLOWED_ROLES)}`,
+    `${inner}"bounded_context": ${writeLeaf(ownFieldValue(value, "bounded_context", `${path}.bounded_context`), `${path}.bounded_context`)}`,
+    ...(certificationStatus !== undefined
+      ? [
+          `${inner}"certification_status": ${writeLeaf(certificationStatus, `${path}.certification_status`)}`,
+        ]
+      : []),
+    `${inner}"invariants": ${writeList(ownFieldValue(value, "invariants", `${path}.invariants`), inner, depth + 1, budget, `${path}.invariants`, writeInvariant)}`,
+    `${inner}"name": ${writeLeaf(ownFieldValue(value, "name", `${path}.name`), `${path}.name`)}`,
+    `${inner}"payload": ${writePropertyRecord(ownFieldValue(value, "payload", `${path}.payload`), inner, depth + 1, budget, `${path}.payload`)}`,
+  ];
+  if (requiresApproval !== undefined) {
+    entries.push(
+      `${inner}"requires_approval": ${writeLeaf(requiresApproval, `${path}.requires_approval`)}`,
+    );
+  }
+  entries.push(
+    `${inner}"target": ${writeLeaf(ownFieldValue(value, "target", `${path}.target`), `${path}.target`)}`,
+  );
+  return wrapObject(entries, indent);
 }
 
 function writeAccess(

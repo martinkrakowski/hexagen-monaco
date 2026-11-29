@@ -113,6 +113,7 @@ export {
   compileWorkOrders,
   encodeBriefDataValue,
   serializeBriefJson,
+  type CompileWorkOrdersOptions,
   type WorkOrderBrief,
   type WorkOrderKind,
 } from "./core/WorkOrderTarget.js";
@@ -139,6 +140,17 @@ export {
   MAX_PROPOSALS,
 } from "./core/LinkProposals.js";
 export type {
+  DestructiveAllowance,
+  OntologyMigrationChange,
+  OntologyMigrationChangeKind,
+  OntologyMigrationOptions,
+  OntologyMigrationPlan,
+} from "./core/OntologyMigration.js";
+export {
+  diffOntologyMigrations,
+  sqlStringLiteral,
+} from "./core/OntologyMigration.js";
+export type {
   LinkEvidenceKind,
   LinkProposal,
   LinkProposalEvidence,
@@ -153,3 +165,31 @@ export type {
   SchemaSnapshotDecodeOptions,
   SchemaTable,
 } from "./core/LinkProposals.js";
+export {
+  compileMcpKineticTools,
+  createMcpKineticToolEmitter,
+  deterministicKineticToolJson,
+  McpKineticToolEmitter,
+  type McpKineticApprovalGate,
+  type McpKineticToolDescriptor,
+  type McpKineticToolInputSchema,
+  type McpKineticToolInvariant,
+  type McpKineticToolTargetOptions,
+} from "./core/McpKineticToolTarget.js";
+export {
+  detectSourceChanges,
+  serializeSourceChangeReport,
+  MAX_SOURCE_CHANGES,
+  MAX_SOURCE_DIFF_BUDGET_MS,
+} from "./core/SourceChangeDetection.js";
+export type {
+  SourceChangeKind,
+  SourceSchemaChange,
+  ProvenanceMatchKind,
+  AffectedOntologyEntity,
+  AffectedOntologyLink,
+  AffectedOntologyAction,
+  SourceChangeReport,
+  SourceChangeDetectionOptions,
+  SerializeSourceChangeReportOptions,
+} from "./core/SourceChangeDetection.js";

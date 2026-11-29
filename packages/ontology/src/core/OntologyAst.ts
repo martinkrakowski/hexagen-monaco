@@ -62,7 +62,8 @@ export type OntologyCodecErrorCode =
   | "INCOMPATIBLE_OPERATOR"
   | "INVALID_VALUE_TYPE"
   | "DANGLING_LINK"
-  | "CARDINALITY_MISMATCH";
+  | "CARDINALITY_MISMATCH"
+  | "DESTRUCTIVE_CHANGE_REFUSED";
 
 /** Typed error carried by every `err(...)` the codec returns. */
 export class OntologyCodecError extends Error {
@@ -170,6 +171,11 @@ export interface OntologyKineticAction {
   readonly payload: Readonly<Record<string, OntologyProperty>>;
   readonly invariants: readonly OntologyInvariant[];
   readonly certification_status?: OntologyCertificationStatus;
+  /**
+   * `undefined` (absent) means human approval IS required (fail closed).
+   * `false` marks an action that may run without approval.
+   */
+  readonly requires_approval?: boolean;
 }
 
 /** Tenant and role JWT claim names used for row-level security mapping. */

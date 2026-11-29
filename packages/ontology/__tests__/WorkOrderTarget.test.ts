@@ -14,6 +14,7 @@ import {
   encodeBriefDataValue,
   type OntologyDocument,
   type Validated,
+  type CompileWorkOrdersOptions,
   type WorkOrderBrief,
   type WorkOrderKind,
 } from "../src/index.js";
@@ -674,5 +675,267 @@ describe("compileWorkOrders", () => {
       }
     }
     expect(briefCount).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// certifiedOnly filtering (lane HXO11b)
+// ---------------------------------------------------------------------------
+
+const CERTIFIED_MIX_FIXTURE = JSON.stringify({
+  schema_version: "1.0",
+  access: { roles: { operator: ["general"] } },
+  entities: [
+    {
+      name: "Alpha",
+      bounded_context: "intake",
+      sensitivity_group: "general",
+      identity_keys: ["id"],
+      provenance: ["crm"],
+      properties: { id: { type: "uuid" } },
+      certification_status: "certified",
+    },
+    {
+      name: "Beta",
+      bounded_context: "intake",
+      sensitivity_group: "general",
+      identity_keys: ["id"],
+      provenance: ["crm", "legacy"],
+      properties: { id: { type: "uuid" } },
+    },
+    {
+      name: "Gamma",
+      bounded_context: "intake",
+      sensitivity_group: "general",
+      identity_keys: ["id"],
+      provenance: ["legacy"],
+      properties: { id: { type: "uuid" } },
+    },
+  ],
+  links: [],
+  kinetic_actions: [
+    {
+      name: "act_cert",
+      bounded_context: "intake",
+      target: "Gamma",
+      allowed_roles: ["operator"],
+      payload: {},
+      invariants: [],
+      certification_status: "certified",
+    },
+    {
+      name: "act_draft",
+      bounded_context: "intake",
+      target: "Alpha",
+      allowed_roles: ["operator"],
+      payload: {},
+      invariants: [],
+      certification_status: "draft",
+    },
+    {
+      name: "act_absent",
+      bounded_context: "intake",
+      target: "Alpha",
+      allowed_roles: ["operator"],
+      payload: {},
+      invariants: [],
+    },
+  ],
+});
+
+const ALL_DRAFT_FIXTURE = JSON.stringify({
+  schema_version: "1.0",
+  access: { roles: { operator: ["general"] } },
+  entities: [
+    {
+      name: "Alpha",
+      bounded_context: "intake",
+      sensitivity_group: "general",
+      identity_keys: ["id"],
+      provenance: ["crm"],
+      properties: { id: { type: "uuid" } },
+    },
+  ],
+  links: [],
+  kinetic_actions: [
+    {
+      name: "act_absent",
+      bounded_context: "intake",
+      target: "Alpha",
+      allowed_roles: ["operator"],
+      payload: {},
+      invariants: [],
+    },
+  ],
+});
+
+describe("compileWorkOrders certifiedOnly", () => {
+  it("emits identical briefs when certifiedOnly is false or omitted", () => {
+    const doc = decodeFixture(CERTIFIED_MIX_FIXTURE);
+    const baseline = compileWorkOrders(doc);
+    expect(compileWorkOrders(doc, undefined)).toEqual(baseline);
+    expect(compileWorkOrders(doc, {})).toEqual(baseline);
+    expect(compileWorkOrders(doc, { certifiedOnly: false })).toEqual(baseline);
+    // Golden: with the filter off, every action and connector brief is emitted.
+    expect(baseline.map((b) => b.subject).sort()).toEqual([
+      "act_absent",
+      "act_cert",
+      "act_draft",
+      "crm",
+      "legacy",
+    ]);
+  });
+
+  it("emits only certified kinetic actions when certifiedOnly is true", () => {
+    const briefs = compileWorkOrders(decodeFixture(CERTIFIED_MIX_FIXTURE), {
+      certifiedOnly: true,
+    });
+    const actions = briefs.filter((b) => b.kind === "kinetic_action");
+    expect(actions.map((b) => b.subject)).toEqual(["act_cert"]);
+  });
+
+  it("emits connector briefs only for connectors used by eligible entities", () => {
+    const briefs = compileWorkOrders(decodeFixture(CERTIFIED_MIX_FIXTURE), {
+      certifiedOnly: true,
+    });
+    const connectors = briefs.filter((b) => b.kind === "external_connector");
+    // crm: used by certified Alpha (draft Beta excluded).
+    // legacy: used by Gamma (target of a certified action; draft Beta excluded).
+    expect(connectors.map((b) => b.subject)).toEqual(["crm", "legacy"]);
+    const crm = parseFencedJsonBlock(
+      connectors.find((b) => b.subject === "crm")?.content ?? "",
+    ) as { entities: Array<{ name: string }> };
+    expect(crm.entities.map((e: { name: string }) => e.name)).toEqual([
+      "Alpha",
+    ]);
+    const legacy = parseFencedJsonBlock(
+      connectors.find((b) => b.subject === "legacy")?.content ?? "",
+    ) as { entities: Array<{ name: string }> };
+    expect(legacy.entities.map((e: { name: string }) => e.name)).toEqual([
+      "Gamma",
+    ]);
+  });
+
+  it("returns no briefs when nothing is certified", () => {
+    expect(
+      compileWorkOrders(decodeFixture(ALL_DRAFT_FIXTURE), {
+        certifiedOnly: true,
+      }),
+    ).toEqual([]);
+  });
+
+  it("refuses null, non-object, and array options", () => {
+    const doc = decodeFixture(GOLDEN_FIXTURE);
+    for (const options of [null, "true", 42, [], true]) {
+      expect(() =>
+        compileWorkOrders(doc, options as unknown as CompileWorkOrdersOptions),
+      ).toThrow(OntologyCodecError);
+      try {
+        compileWorkOrders(doc, options as unknown as CompileWorkOrdersOptions);
+      } catch (error) {
+        expect((error as OntologyCodecError).code).toBe("MALFORMED_ONTOLOGY");
+        expect((error as OntologyCodecError).path).toBe("options");
+      }
+    }
+  });
+
+  it("refuses non-plain prototype and Proxy options", () => {
+    const doc = decodeFixture(GOLDEN_FIXTURE);
+    const protoOptions = Object.create({ certifiedOnly: true });
+    expect(() =>
+      compileWorkOrders(doc, protoOptions as CompileWorkOrdersOptions),
+    ).toThrow(OntologyCodecError);
+    try {
+      compileWorkOrders(doc, protoOptions as CompileWorkOrdersOptions);
+    } catch (error) {
+      expect((error as OntologyCodecError).code).toBe("HOSTILE_INPUT");
+      expect((error as OntologyCodecError).path).toBe("options");
+    }
+    expect(() =>
+      compileWorkOrders(doc, new Map() as unknown as CompileWorkOrdersOptions),
+    ).toThrow(OntologyCodecError);
+  });
+
+  it("refuses a Proxy whose getPrototypeOf trap throws", () => {
+    const doc = decodeFixture(GOLDEN_FIXTURE);
+    const hostile = new Proxy(
+      {},
+      {
+        getPrototypeOf(): never {
+          throw new Error("trap");
+        },
+      },
+    );
+    expect(() =>
+      compileWorkOrders(doc, hostile as CompileWorkOrdersOptions),
+    ).toThrow(OntologyCodecError);
+    try {
+      compileWorkOrders(doc, hostile as CompileWorkOrdersOptions);
+    } catch (error) {
+      expect((error as OntologyCodecError).code).toBe("HOSTILE_INPUT");
+      expect((error as OntologyCodecError).path).toBe("options");
+    }
+  });
+
+  it("refuses throwing getter and accessor on options.certifiedOnly", () => {
+    const doc = decodeFixture(GOLDEN_FIXTURE);
+    const getterOptions = {
+      get certifiedOnly(): boolean {
+        throw new Error("getter invoked");
+      },
+    };
+    // The refusal must happen WITHOUT invoking the getter.
+    let error: unknown;
+    try {
+      compileWorkOrders(doc, getterOptions as CompileWorkOrdersOptions);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(OntologyCodecError);
+    expect((error as Error).message).not.toBe("getter invoked");
+    try {
+      compileWorkOrders(doc, getterOptions as CompileWorkOrdersOptions);
+    } catch (error) {
+      expect((error as OntologyCodecError).code).toBe("HOSTILE_INPUT");
+      expect((error as OntologyCodecError).path).toBe("options.certifiedOnly");
+    }
+    const accessor = {};
+    Object.defineProperty(accessor, "certifiedOnly", {
+      set(): void {
+        /* never called */
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    expect(() =>
+      compileWorkOrders(doc, accessor as CompileWorkOrdersOptions),
+    ).toThrow(OntologyCodecError);
+    try {
+      compileWorkOrders(doc, accessor as CompileWorkOrdersOptions);
+    } catch (error) {
+      expect((error as OntologyCodecError).code).toBe("HOSTILE_INPUT");
+      expect((error as OntologyCodecError).path).toBe("options.certifiedOnly");
+    }
+  });
+
+  it("refuses non-boolean options.certifiedOnly", () => {
+    const doc = decodeFixture(GOLDEN_FIXTURE);
+    for (const value of ["true", 1, null, {}]) {
+      expect(() =>
+        compileWorkOrders(doc, {
+          certifiedOnly: value as unknown as boolean,
+        }),
+      ).toThrow(OntologyCodecError);
+      try {
+        compileWorkOrders(doc, {
+          certifiedOnly: value as unknown as boolean,
+        });
+      } catch (error) {
+        expect((error as OntologyCodecError).code).toBe("MALFORMED_ONTOLOGY");
+        expect((error as OntologyCodecError).path).toBe(
+          "options.certifiedOnly",
+        );
+      }
+    }
   });
 });
