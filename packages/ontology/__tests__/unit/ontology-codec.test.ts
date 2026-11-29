@@ -18,14 +18,13 @@ import {
   decodeOntologyFromNode,
   decodeOntologySource,
   normalizeOntologyAst,
-  markValidated,
   safeEcho,
   serializeOntologyAst,
-  validatedBrand,
   type OntologyDecodeOptions,
   type OntologyDocument,
   type Validated,
 } from "../../src/index.js";
+import { markValidated, validatedBrand } from "../../src/core/OntologyAst.js";
 
 const KNOWN_BOUNDED_CONTEXTS = new Set(["intake", "projects", "billing"]);
 
