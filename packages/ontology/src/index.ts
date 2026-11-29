@@ -113,3 +113,30 @@ export {
   type McpReadToolPropertySchema,
   type McpReadToolTargetOptions,
 } from "./core/McpReadToolTarget.js";
+export {
+  DISCOVERY_DATA_ONLY_NOTICE,
+  decodeSchemaSnapshot,
+  proposeLinks,
+  serializeLinkProposalReview,
+  LINK_PROPOSAL_REVIEW_TARGET,
+  MAX_COLUMNS_PER_TABLE,
+  MAX_DISCOVERY_TABLES,
+  MAX_EVIDENCE_PER_PROPOSAL,
+  MAX_PARSE_BUDGET_MS,
+  MAX_PROPOSALS,
+} from "./core/LinkProposals.js";
+export type {
+  LinkEvidenceKind,
+  LinkProposal,
+  LinkProposalEvidence,
+  LinkProposalJoin,
+  LinkProposalProvenance,
+  LinkProposalReviewDocument,
+  LinkProposalStatus,
+  ProposeLinksOptions,
+  SchemaColumn,
+  SchemaForeignKey,
+  SchemaSnapshot,
+  SchemaSnapshotDecodeOptions,
+  SchemaTable,
+} from "./core/LinkProposals.js";
