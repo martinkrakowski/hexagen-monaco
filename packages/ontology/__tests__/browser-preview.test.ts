@@ -5,13 +5,18 @@
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { types } from "node:util";
 import {
   MAX_ONTOLOGY_SOURCE_BYTES,
   normalizeOntologyAst,
   serializeOntologyAst,
 } from "../src/core/OntologyCodec.js";
 import { OntologyCodecError } from "../src/core/OntologyAst.js";
-import type { TargetEmitterPort } from "../src/core/OntologyPreview.js";
+import {
+  createPostgresTargetEmitter,
+  decodeOntologySource,
+} from "../src/index.js";
+import type { TargetEmitterPort } from "../src/core/TargetEmitterPort.js";
 import {
   CANONICAL_PREVIEW_PATH,
   buildOntologyPreview,
@@ -92,7 +97,6 @@ describe("previewOntologySource", () => {
       (file) => file.path === CANONICAL_PREVIEW_PATH,
     );
     expect(canonical).toBeDefined();
-    expect(canonical?.language).toBe("json");
     expect(canonical?.content).toBe(preview.canonicalJson);
 
     // Summary counts / names for entities, links, actions, roles.
@@ -218,14 +222,13 @@ describe("buildOntologyPreview", () => {
     if (!decoded.success) return;
 
     const fileOf = (path: string): TargetEmitterPort => ({
-      id: path,
+      targetId: path,
       emit: () => ({
         success: true,
         value: [
           {
             path,
             content: `// ${path}`,
-            language: "typescript",
           },
         ],
       }),
@@ -259,7 +262,10 @@ describe("buildOntologyPreview", () => {
         "emitter boom",
       ),
     };
-    const failing: TargetEmitterPort = { id: "failing", emit: () => failure };
+    const failing: TargetEmitterPort = {
+      targetId: "failing",
+      emit: () => failure,
+    };
     const failed = buildOntologyPreview(decoded.value.document, [failing]);
     expect(failed.success).toBe(false);
     if (failed.success) return;
@@ -276,7 +282,7 @@ describe("buildOntologyPreview", () => {
     // pipeline must still honour its "never throws" contract and return a
     // typed refusal.
     const throwing: TargetEmitterPort = {
-      id: "throwing-emitter",
+      targetId: "throwing-emitter",
       emit: () => {
         throw new Error("emitter exploded");
       },
@@ -312,7 +318,7 @@ describe("buildOntologyPreview", () => {
       },
     });
     const throwing: TargetEmitterPort = {
-      id: "hostile-emitter",
+      targetId: "hostile-emitter",
       emit: () => {
         throw hostile;
       },
@@ -343,10 +349,10 @@ describe("buildOntologyPreview", () => {
       path: string,
       content: string,
     ): TargetEmitterPort => ({
-      id,
+      targetId: id,
       emit: () => ({
         success: true,
-        value: [{ path, content, language: "text" }],
+        value: [{ path, content }],
       }),
     });
     const first = emitterOf("first", "dup/out.txt", "// first");
@@ -370,6 +376,55 @@ describe("buildOntologyPreview", () => {
         .filter((file) => file.path === "dup/out.txt")
         .map((file) => file.content),
     ).toEqual(["// first", "// second"]);
+  });
+});
+
+describe("buildOntologyPreview with PostgresTargetEmitter", () => {
+  it("buildOntologyPreview_previews_postgres_emitter_on_fixture", () => {
+    const fixture = readFileSync(
+      new URL("./fixtures/customer-project.ontology.json", import.meta.url),
+      "utf8",
+    );
+    const decoded = decodeOntologySource(fixture, {
+      parse: JSON.parse,
+      isProxy: types.isProxy,
+      knownBoundedContexts: new Set(["intake", "projects", "billing"]),
+    });
+    expect(decoded.success).toBe(true);
+    if (!decoded.success) return;
+
+    const emitter = createPostgresTargetEmitter({ isProxy: types.isProxy });
+    const result = buildOntologyPreview(decoded.value, [emitter]);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const preview = result.value;
+
+    // The canonical file is always present, byte-stable against the codec.
+    const canonical = preview.files.find(
+      (file) => file.path === CANONICAL_PREVIEW_PATH,
+    );
+    expect(canonical).toBeDefined();
+    expect(canonical?.content).toBe(preview.canonicalJson);
+    expect(preview.canonicalJson).toBe(
+      serializeOntologyAst(normalizeOntologyAst(preview.document)),
+    );
+
+    // The PostgreSQL emitter contributed BOTH generated files, sorted by path.
+    const paths = preview.files.map((file) => file.path);
+    expect(paths).toEqual([
+      "contracts.ts",
+      "ontology.canonical.json",
+      "schema.ts",
+    ]);
+    const schema = preview.files.find((file) => file.path === "schema.ts");
+    const contracts = preview.files.find(
+      (file) => file.path === "contracts.ts",
+    );
+    expect(schema?.content).toContain("pgTable(");
+    expect(contracts?.content).toContain("CustomerSchema");
+
+    // The emitter's targetId flows into a failing-emitter refusal path too.
+    expect(emitter.targetId).toBe("postgres");
   });
 });
 

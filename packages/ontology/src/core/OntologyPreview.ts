@@ -19,29 +19,7 @@ import {
   normalizeOntologyAst,
   serializeOntologyAst,
 } from "./OntologyCodec.js";
-
-/** One file produced by the preview pipeline. Paths are relative and POSIX. */
-export interface EmittedFile {
-  readonly path: string;
-  readonly content: string;
-  readonly language:
-    | "json"
-    | "typescript"
-    | "sql"
-    | "markdown"
-    | "yaml"
-    | "text";
-}
-
-/**
- * A deterministic target emitter plugged into the preview pipeline. Emitters
- * receive the validated AST (never raw untrusted input) and return a typed
- * Result so a refusal propagates without throwing across the boundary.
- */
-export interface TargetEmitterPort {
-  readonly id: string;
-  emit(doc: Validated<OntologyDocument>): Result<readonly EmittedFile[]>;
-}
+import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
 
 /** Counts and code-point-sorted names for the preview summary panel. */
 export interface OntologyPreviewSummary {
@@ -132,7 +110,6 @@ export function buildOntologyPreview(
     {
       path: CANONICAL_PREVIEW_PATH,
       content: canonicalJson,
-      language: "json",
     },
   ];
   for (const emitter of emitters) {
@@ -145,23 +122,22 @@ export function buildOntologyPreview(
       return err(
         new OntologyCodecError(
           "UNSUPPORTED_TYPE",
-          emitter.id,
-          `emitter ${emitter.id} threw: ${describeCause(cause)}`,
+          emitter.targetId,
+          `emitter ${emitter.targetId} threw: ${describeCause(cause)}`,
         ),
       );
     }
     if (!emitted.success) return err(emitted.error);
     for (const file of emitted.value) files.push(file);
   }
-  // Sort by path, then by content, then by language: emitters may return
-  // duplicate paths, so a path-only sort is not a total order and reordering
-  // emitters could change the byte-stable output. The tie-breakers make the
-  // comparison total and independent of emitter order.
+  // Sort by path, then by content: emitters may return duplicate paths, so a
+  // path-only sort is not a total order and reordering emitters could change
+  // the byte-stable output. The tie-breaker makes the comparison total and
+  // independent of emitter order.
   files.sort(
     (a, b) =>
       compareCodePoint(a.path, b.path) ||
-      compareCodePoint(a.content, b.content) ||
-      compareCodePoint(a.language, b.language),
+      compareCodePoint(a.content, b.content),
   );
   return ok({ document: normalized, canonicalJson, summary, files });
 }

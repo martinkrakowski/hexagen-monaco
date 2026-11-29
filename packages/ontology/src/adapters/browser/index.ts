@@ -7,10 +7,7 @@
 
 import type { IsProxyDetector, Result } from "../../core/OntologyAst.js";
 import { decodeOntologySource } from "../../core/OntologyCodec.js";
-import type {
-  EmittedFile,
-  OntologyPreview,
-} from "../../core/OntologyPreview.js";
+import type { OntologyPreview } from "../../core/OntologyPreview.js";
 import { buildOntologyPreview } from "../../core/OntologyPreview.js";
 
 /**
@@ -30,7 +27,6 @@ export interface BrowserOntologyPreviewOptions {
 export interface EditorPreviewFile {
   readonly path: string;
   readonly content: string;
-  readonly language: EmittedFile["language"];
   readonly readOnly: true;
 }
 
@@ -65,7 +61,6 @@ export function toEditorPreviewFiles(
       Object.freeze({
         path: file.path,
         content: file.content,
-        language: file.language,
         readOnly: true,
       }),
     ),

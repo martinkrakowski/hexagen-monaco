@@ -6,4 +6,5 @@
 
 export * from "./OntologyAst.js";
 export * from "./OntologyCodec.js";
+export * from "./TargetEmitterPort.js";
 export * from "./OntologyPreview.js";

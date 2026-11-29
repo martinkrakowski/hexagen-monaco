@@ -24,6 +24,8 @@ layers:
       - OntologyPreview
       - OntologyPreviewSummary
       - TargetEmitterPort
+      - PostgresTargetEmitter
+      - createPostgresTargetEmitter
   infrastructure:
     adapters:
       - decodeOntologyFromNode
