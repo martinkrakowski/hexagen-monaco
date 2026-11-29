@@ -8,6 +8,10 @@ import type {
   RemoveDependencyOutput,
   RemoveDependencyToolPort,
 } from "../ports/in/remove-dependency-tool.port.js";
+import {
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_STRING_LENGTH = 4096;
@@ -85,6 +89,8 @@ export class RemoveDependencyToolUseCase implements RemoveDependencyToolPort {
       "source_module",
       "target_module",
     ]);
+    assertSafeProposalIdentifier(source_module, "source_module");
+    assertSafeProposalIdentifier(target_module, "target_module");
     const dry_run = requireOptionalBoolean(input, "dry_run");
 
     if (dry_run === true) {
@@ -95,12 +101,7 @@ export class RemoveDependencyToolUseCase implements RemoveDependencyToolPort {
       };
     }
 
-    if (
-      !this.transactionManager ||
-      typeof this.transactionManager?.begin !== "function"
-    ) {
-      throw new Error("TransactionManagerPort.begin is required");
-    }
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "remove-dependency",

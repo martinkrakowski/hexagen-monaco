@@ -530,11 +530,28 @@ describe("McpReadToolTarget — fail-closed refusals", () => {
       }),
       "HOSTILE_INPUT",
     );
-    // The emitter refuses the same way.
-    const detectorless = createMcpReadToolEmitter({
-      isProxy: undefined,
-    } as unknown as { isProxy: typeof types.isProxy });
-    expect(() => detectorless).not.toThrow();
+    // The emitter refuses the same way: construction does not throw, and
+    // `.emit(...)` fails closed per-emit.
+    let detectorless!: ReturnType<typeof createMcpReadToolEmitter>;
+    expect(() => {
+      detectorless = createMcpReadToolEmitter({
+        isProxy: undefined,
+      } as unknown as { isProxy: typeof types.isProxy });
+    }).not.toThrow();
     expectErr(detectorless.emit(markValidated(entityDoc([]))), "HOSTILE_INPUT");
+    // A throwing detector is stored as-is at construction and refused
+    // per-emit with the same HOSTILE_INPUT code.
+    let throwingDetector!: ReturnType<typeof createMcpReadToolEmitter>;
+    expect(() => {
+      throwingDetector = createMcpReadToolEmitter({
+        isProxy: () => {
+          throw new Error("detector exploded");
+        },
+      } as unknown as { isProxy: typeof types.isProxy });
+    }).not.toThrow();
+    expectErr(
+      throwingDetector.emit(markValidated(entityDoc([]))),
+      "HOSTILE_INPUT",
+    );
   });
 });

@@ -8,14 +8,17 @@ import type {
   CreateAdapterOutput,
   CreateAdapterToolPort,
 } from "../ports/in/create-adapter-tool.port.js";
+import {
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 
 export class CreateAdapterToolUseCase implements CreateAdapterToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
 
   async execute(input: CreateAdapterInput): Promise<CreateAdapterOutput> {
-    if (!input.port_name.trim() || !input.infrastructure_name.trim()) {
-      throw new Error("port_name and infrastructure_name are required");
-    }
+    assertSafeProposalIdentifier(input.port_name, "port_name");
+    assertSafeProposalIdentifier(input.infrastructure_name, "infrastructure_name");
 
     if (!/Port$/.test(input.port_name)) {
       throw new Error("port_name must end with 'Port' (e.g., 'PaymentPort')");
@@ -27,6 +30,8 @@ export class CreateAdapterToolUseCase implements CreateAdapterToolPort {
         message: `Dry-run successful. Adapter for ${input.port_name} can be created in ${input.infrastructure_name}.`,
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "create-adapter",

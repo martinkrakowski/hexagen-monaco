@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import type { EventBusPort } from "@hexagen/messaging";
 import type { Result } from "@hexagen/shared";
 import { InMemoryTransactionManager } from "@hexagen/transaction-system";
+import type { TransactionManagerPort } from "@hexagen/transaction-system";
 import type {
   MCPServerAdapterDependencies,
   ManifestRemovalToolDependencies,
@@ -171,12 +172,66 @@ class GrantSignatureSpy implements GrantSignaturePort {
 
 const NOW = new Date("2026-09-30T12:00:00.000Z");
 
+/**
+ * TransactionManagerPort wrapper that counts `begin` calls while delegating
+ * to a real in-memory manager, so tests assert how many transactions the
+ * use case they actually receive begins.
+ */
+class CountingTransactionManager implements TransactionManagerPort {
+  beginCalls = 0;
+  private readonly inner = new InMemoryTransactionManager();
+
+  begin(
+    intentId: string,
+    metadata?: Record<string, unknown>,
+  ): ReturnType<InMemoryTransactionManager["begin"]> {
+    this.beginCalls += 1;
+    return this.inner.begin(intentId, metadata);
+  }
+  transition(
+    ...args: Parameters<InMemoryTransactionManager["transition"]>
+  ): ReturnType<InMemoryTransactionManager["transition"]> {
+    return this.inner.transition(...args);
+  }
+  get(
+    ...args: Parameters<InMemoryTransactionManager["get"]>
+  ): ReturnType<InMemoryTransactionManager["get"]> {
+    return this.inner.get(...args);
+  }
+  list(
+    ...args: Parameters<InMemoryTransactionManager["list"]>
+  ): ReturnType<InMemoryTransactionManager["list"]> {
+    return this.inner.list(...args);
+  }
+  commit(
+    ...args: Parameters<InMemoryTransactionManager["commit"]>
+  ): ReturnType<InMemoryTransactionManager["commit"]> {
+    return this.inner.commit(...args);
+  }
+  rollback(
+    ...args: Parameters<InMemoryTransactionManager["rollback"]>
+  ): ReturnType<InMemoryTransactionManager["rollback"]> {
+    return this.inner.rollback(...args);
+  }
+  fail(
+    ...args: Parameters<InMemoryTransactionManager["fail"]>
+  ): ReturnType<InMemoryTransactionManager["fail"]> {
+    return this.inner.fail(...args);
+  }
+  compareAndSetStatus(
+    ...args: Parameters<InMemoryTransactionManager["compareAndSetStatus"]>
+  ): ReturnType<InMemoryTransactionManager["compareAndSetStatus"]> {
+    return this.inner.compareAndSetStatus(...args);
+  }
+}
+
+
 function baseGrant(overrides: Partial<Grant> = {}): Grant {
   return {
     id: "grant-001",
     principal: "martin",
     agent: "agent-1",
-    contexts: ["alpha-context", "alpha-source"],
+    contexts: ["alpha_context", "alpha_source"],
     paths: [MANIFEST_WRITE_PATH],
     tools: [REMOVE_ADAPTER, REMOVE_DEPENDENCY],
     mode: "write",
@@ -222,18 +277,17 @@ describe("hexagen_remove_adapter / hexagen_remove_dependency registry", () => {
 });
 
 describe("hexagen_remove_adapter dry-run", () => {
-  it("returns dryRun=true removed=false, begins no transaction, writes nothing", async () => {
-    const write = new ManifestWriteSpy();
-    const tm = new InMemoryTransactionManager();
+  it("returns dryRun=true removed=false and begins no transaction", async () => {
+    const tm = new CountingTransactionManager();
     const deps = removalDeps({
       removeAdapterToolUseCase: new RemoveAdapterToolUseCase(tm),
     });
     // Distinct field values so a handler that swaps fields fails.
     const result = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha-context",
-        adapter_name: "beta-adapter",
-        port_name: "gamma-port",
+        context_name: "alpha_context",
+        adapter_name: "beta_adapter",
+        port_name: "gamma_port",
         dry_run: true,
       },
       deps,
@@ -242,23 +296,21 @@ describe("hexagen_remove_adapter dry-run", () => {
     const parsed = parseContent(result);
     assert.equal(parsed.dryRun, true);
     assert.equal(parsed.removed, false);
+    assert.equal(tm.beginCalls, 0);
     assert.equal(tm.list().length, 0);
-    assert.equal(write.writes.length, 0);
-    assert.equal(write.removeAdapterCalls.length, 0);
   });
 });
 
 describe("hexagen_remove_dependency dry-run", () => {
-  it("returns dryRun=true removed=false, begins no transaction, writes nothing", async () => {
-    const write = new ManifestWriteSpy();
-    const tm = new InMemoryTransactionManager();
+  it("returns dryRun=true removed=false and begins no transaction", async () => {
+    const tm = new CountingTransactionManager();
     const deps = removalDeps({
       removeDependencyToolUseCase: new RemoveDependencyToolUseCase(tm),
     });
     const result = await toolRegistry.get(REMOVE_DEPENDENCY)!.handler(
       {
-        source_module: "alpha-source",
-        target_module: "beta-target",
+        source_module: "alpha_source",
+        target_module: "beta_target",
         dry_run: true,
       },
       deps,
@@ -267,24 +319,22 @@ describe("hexagen_remove_dependency dry-run", () => {
     const parsed = parseContent(result);
     assert.equal(parsed.dryRun, true);
     assert.equal(parsed.removed, false);
+    assert.equal(tm.beginCalls, 0);
     assert.equal(tm.list().length, 0);
-    assert.equal(write.writes.length, 0);
-    assert.equal(write.removeDependencyCalls.length, 0);
   });
 });
 
 describe("hexagen_remove_adapter live proposal", () => {
-  it("returns pendingApproval=true with a transactionId, begins one pending-mutation transaction, writes nothing", async () => {
-    const write = new ManifestWriteSpy();
-    const tm = new InMemoryTransactionManager();
+  it("returns pendingApproval=true with a transactionId and begins one pending-mutation transaction", async () => {
+    const tm = new CountingTransactionManager();
     const deps = removalDeps({
       removeAdapterToolUseCase: new RemoveAdapterToolUseCase(tm),
     });
     const result = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha-context",
-        adapter_name: "beta-adapter",
-        port_name: "gamma-port",
+        context_name: "alpha_context",
+        adapter_name: "beta_adapter",
+        port_name: "gamma_port",
         dry_run: false,
       },
       deps,
@@ -296,6 +346,7 @@ describe("hexagen_remove_adapter live proposal", () => {
     assert.equal(parsed.pendingApproval, true);
     assert.ok(typeof parsed.transactionId === "string");
     assert.ok((parsed.transactionId as string).length > 0);
+    assert.equal(tm.beginCalls, 1);
     const pending = tm.list();
     assert.equal(pending.length, 1);
     const metadata = pending[0]!.metadata;
@@ -305,22 +356,19 @@ describe("hexagen_remove_adapter live proposal", () => {
         PENDING_MANIFEST_MUTATION_KEY,
       ),
     );
-    assert.equal(write.writes.length, 0);
-    assert.equal(write.removeAdapterCalls.length, 0);
   });
 });
 
 describe("hexagen_remove_dependency live proposal", () => {
-  it("returns pendingApproval=true with a transactionId, begins one pending-mutation transaction, writes nothing", async () => {
-    const write = new ManifestWriteSpy();
-    const tm = new InMemoryTransactionManager();
+  it("returns pendingApproval=true with a transactionId and begins one pending-mutation transaction", async () => {
+    const tm = new CountingTransactionManager();
     const deps = removalDeps({
       removeDependencyToolUseCase: new RemoveDependencyToolUseCase(tm),
     });
     const result = await toolRegistry.get(REMOVE_DEPENDENCY)!.handler(
       {
-        source_module: "alpha-source",
-        target_module: "beta-target",
+        source_module: "alpha_source",
+        target_module: "beta_target",
         dry_run: false,
       },
       deps,
@@ -332,6 +380,7 @@ describe("hexagen_remove_dependency live proposal", () => {
     assert.equal(parsed.pendingApproval, true);
     assert.ok(typeof parsed.transactionId === "string");
     assert.ok((parsed.transactionId as string).length > 0);
+    assert.equal(tm.beginCalls, 1);
     const pending = tm.list();
     assert.equal(pending.length, 1);
     const metadata = pending[0]!.metadata;
@@ -341,8 +390,6 @@ describe("hexagen_remove_dependency live proposal", () => {
         PENDING_MANIFEST_MUTATION_KEY,
       ),
     );
-    assert.equal(write.writes.length, 0);
-    assert.equal(write.removeDependencyCalls.length, 0);
   });
 });
 
@@ -356,9 +403,9 @@ describe("hexagen_remove_adapter accepted end-to-end", () => {
     });
     const proposal = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha-context",
-        adapter_name: "beta-adapter",
-        port_name: "gamma-port",
+        context_name: "alpha_context",
+        adapter_name: "beta_adapter",
+        port_name: "gamma_port",
         dry_run: false,
       },
       deps,
@@ -380,9 +427,9 @@ describe("hexagen_remove_adapter accepted end-to-end", () => {
     assert.equal(result.success, true);
     assert.equal(write.removeAdapterCalls.length, 1);
     assert.deepEqual(write.removeAdapterCalls[0], {
-      contextName: "alpha-context",
-      adapterName: "beta-adapter",
-      portName: "gamma-port",
+      contextName: "alpha_context",
+      adapterName: "beta_adapter",
+      portName: "gamma_port",
     });
     const removed = events.published.filter((e) => e.type === "AdapterRemoved");
     assert.equal(removed.length, 1);
@@ -399,8 +446,8 @@ describe("hexagen_remove_dependency accepted end-to-end", () => {
     });
     const proposal = await toolRegistry.get(REMOVE_DEPENDENCY)!.handler(
       {
-        source_module: "alpha-source",
-        target_module: "beta-target",
+        source_module: "alpha_source",
+        target_module: "beta_target",
         dry_run: false,
       },
       deps,
@@ -422,8 +469,8 @@ describe("hexagen_remove_dependency accepted end-to-end", () => {
     assert.equal(result.success, true);
     assert.equal(write.removeDependencyCalls.length, 1);
     assert.deepEqual(write.removeDependencyCalls[0], {
-      sourceModule: "alpha-source",
-      targetModule: "beta-target",
+      sourceModule: "alpha_source",
+      targetModule: "beta_target",
     });
     const removed = events.published.filter(
       (e) => e.type === "DependencyRemoved",
@@ -446,9 +493,9 @@ describe("missing-target refusal at accept", () => {
     });
     const proposal = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha-context",
-        adapter_name: "beta-adapter",
-        port_name: "gamma-port",
+        context_name: "alpha_context",
+        adapter_name: "beta_adapter",
+        port_name: "gamma_port",
         dry_run: false,
       },
       deps,
@@ -487,9 +534,9 @@ describe("grant enforcement on removal transactions", () => {
     });
     const proposal = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha-context",
-        adapter_name: "beta-adapter",
-        port_name: "gamma-port",
+        context_name: "alpha_context",
+        adapter_name: "beta_adapter",
+        port_name: "gamma_port",
         dry_run: false,
       },
       deps,
@@ -519,8 +566,8 @@ describe("grant enforcement on removal transactions", () => {
     });
     const proposal = await toolRegistry.get(REMOVE_DEPENDENCY)!.handler(
       {
-        source_module: "alpha-source",
-        target_module: "beta-target",
+        source_module: "alpha_source",
+        target_module: "beta_target",
         dry_run: false,
       },
       deps,
@@ -550,6 +597,28 @@ describe("grant enforcement on removal transactions", () => {
   });
 });
 
+/**
+ * Direct use-case boundary harness: instantiate the removal use cases with a
+ * transaction manager spy and call `execute` directly, so the use-case guards
+ * are the refusing layer under test.
+ */
+function refusalUseCase(
+  tool: "adapter" | "dependency",
+): {
+  tm: CountingTransactionManager;
+  execute: (input: unknown) => Promise<unknown>;
+} {
+  const tm = new CountingTransactionManager();
+  const useCase =
+    tool === "adapter"
+      ? new RemoveAdapterToolUseCase(tm)
+      : new RemoveDependencyToolUseCase(tm);
+  return {
+    tm,
+    execute: (input: unknown) => useCase.execute(input as never),
+  };
+}
+
 describe("blank / missing required fields", () => {
   const blankCases: Array<[string, Record<string, unknown>]> = [
     [
@@ -571,12 +640,10 @@ describe("blank / missing required fields", () => {
   ];
 
   for (const [title, args] of blankCases) {
-    it(`hexagen_remove_adapter refuses a ${title}`, async () => {
-      const result = await toolRegistry
-        .get(REMOVE_ADAPTER)!
-        .handler(args, removalDeps());
-      assert.equal(result.isError, true);
-      assert.match(result.content[0]!.text, /are required/);
+    it(`RemoveAdapterToolUseCase refuses a ${title} and begins no transaction`, async () => {
+      const { tm, execute } = refusalUseCase("adapter");
+      await assert.rejects(() => execute(args), /are required/);
+      assert.equal(tm.beginCalls, 0);
     });
   }
 
@@ -587,44 +654,47 @@ describe("blank / missing required fields", () => {
   ];
 
   for (const [title, args] of blankDependencyCases) {
-    it(`hexagen_remove_dependency refuses a ${title}`, async () => {
-      const result = await toolRegistry
-        .get(REMOVE_DEPENDENCY)!
-        .handler(args, removalDeps());
-      assert.equal(result.isError, true);
-      assert.match(result.content[0]!.text, /are required/);
+    it(`RemoveDependencyToolUseCase refuses a ${title} and begins no transaction`, async () => {
+      const { tm, execute } = refusalUseCase("dependency");
+      await assert.rejects(() => execute(args), /are required/);
+      assert.equal(tm.beginCalls, 0);
     });
   }
 
-  it("refuses an oversized string beyond the 4096 cap", async () => {
-    const result = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
-      {
-        context_name: "c".repeat(4097),
-        adapter_name: "a",
-        port_name: "p",
-      },
-      removalDeps(),
+  it("refuses an oversized string beyond the 4096 cap and begins no transaction", async () => {
+    const { tm, execute } = refusalUseCase("adapter");
+    await assert.rejects(
+      () =>
+        execute({
+          context_name: "c".repeat(4097),
+          adapter_name: "a",
+          port_name: "p",
+        }),
+      /exceeds maximum length/,
     );
-    assert.equal(result.isError, true);
-    assert.match(result.content[0]!.text, /exceeds maximum length/);
+    assert.equal(tm.beginCalls, 0);
   });
 
-  it("refuses a non-boolean dry_run", async () => {
-    const result = await toolRegistry.get(REMOVE_DEPENDENCY)!.handler(
-      {
-        source_module: "s",
-        target_module: "t",
-        dry_run: "yes",
+  it("refuses a non-boolean dry_run and begins no transaction", async () => {
+    const { tm, execute } = refusalUseCase("dependency");
+    await assert.rejects(
+      () =>
+        execute({
+          source_module: "s",
+          target_module: "t",
+          dry_run: "yes",
+        }),
+      (error: Error) => {
+        assert.equal(error.message, "dry_run must be a boolean");
+        return true;
       },
-      removalDeps(),
     );
-    assert.equal(result.isError, true);
-    assert.equal(result.content[0]!.text, "dry_run must be a boolean");
+    assert.equal(tm.beginCalls, 0);
   });
 });
 
 describe("hostile-input refusal", () => {
-  it("refuses every hostile shape for both tools", async () => {
+  it("refuses every hostile shape for both tools and begins no transaction", async () => {
     const oversized = {
       context_name: "x".repeat(4097),
       adapter_name: "a",
@@ -646,39 +716,57 @@ describe("hostile-input refusal", () => {
       polluting,
     ];
     for (const [index, args] of cases.entries()) {
-      const adapterResult = await toolRegistry
-        .get(REMOVE_ADAPTER)!
-        .handler(args, removalDeps());
-      assert.equal(adapterResult.isError, true, `adapter case ${index}`);
-      const dependencyResult = await toolRegistry
-        .get(REMOVE_DEPENDENCY)!
-        .handler(args, removalDeps());
-      assert.equal(dependencyResult.isError, true, `dependency case ${index}`);
+      const adapter = refusalUseCase("adapter");
+      await assert.rejects(
+        () => adapter.execute(args),
+        Error,
+        `adapter case ${index}`,
+      );
+      assert.equal(adapter.tm.beginCalls, 0, `adapter case ${index}`);
+      const dependency = refusalUseCase("dependency");
+      await assert.rejects(
+        () => dependency.execute(args),
+        Error,
+        `dependency case ${index}`,
+      );
+      assert.equal(dependency.tm.beginCalls, 0, `dependency case ${index}`);
     }
   });
 
   it("reports the exact refusal text for a non-plain object", async () => {
-    const result = await toolRegistry
-      .get(REMOVE_ADAPTER)!
-      .handler([1, 2, 3], removalDeps());
-    assert.equal(result.content[0]!.text, "input must be a plain object");
+    const { execute } = refusalUseCase("adapter");
+    await assert.rejects(
+      () => execute([1, 2, 3]),
+      (error: Error) => {
+        assert.equal(error.message, "input must be a plain object");
+        return true;
+      },
+    );
   });
 
   it("reports the exact refusal text for an array-like object", async () => {
-    const result = await toolRegistry
-      .get(REMOVE_DEPENDENCY)!
-      .handler({ length: 1, 0: "x" }, removalDeps());
-    assert.equal(result.content[0]!.text, "input must be a plain object");
+    const { execute } = refusalUseCase("dependency");
+    await assert.rejects(
+      () => execute({ length: 1, 0: "x" }),
+      (error: Error) => {
+        assert.equal(error.message, "input must be a plain object");
+        return true;
+      },
+    );
   });
 
   it("reports the exact refusal text for a prototype-polluting key", async () => {
     const polluting = JSON.parse(
       `{"${POLLUTING_KEY}": {"v": 1}, "source_module": "s", "target_module": "t"}`,
     );
-    const result = await toolRegistry
-      .get(REMOVE_DEPENDENCY)!
-      .handler(polluting, removalDeps());
-    assert.equal(result.content[0]!.text, "input contains forbidden key");
+    const { execute } = refusalUseCase("dependency");
+    await assert.rejects(
+      () => execute(polluting),
+      (error: Error) => {
+        assert.equal(error.message, "input contains forbidden key");
+        return true;
+      },
+    );
   });
 
   it("never invokes a throwing getter and refuses the input", async () => {
@@ -691,15 +779,16 @@ describe("hostile-input refusal", () => {
         throw new Error("getter must never be invoked");
       },
     });
-    const result = await toolRegistry
-      .get(REMOVE_ADAPTER)!
-      .handler(hostile, removalDeps());
-    assert.equal(result.isError, true);
-    assert.equal(
-      result.content[0]!.text,
-      "input must not contain accessor properties",
+    const { tm, execute } = refusalUseCase("adapter");
+    await assert.rejects(
+      () => execute(hostile),
+      (error: Error) => {
+        assert.equal(error.message, "input must not contain accessor properties");
+        return true;
+      },
     );
     assert.equal(getterCalls, 0);
+    assert.equal(tm.beginCalls, 0);
   });
 
   it("refuses when removeAdapterToolUseCase is missing from deps", async () => {
@@ -758,9 +847,9 @@ describe("hostile-input refusal", () => {
   // a conscious decision, not an accident.
   it("accepts a consistent-trap Proxy as the documented residual", async () => {
     const target = {
-      context_name: "alpha-context",
-      adapter_name: "beta-adapter",
-      port_name: "gamma-port",
+      context_name: "alpha_context",
+      adapter_name: "beta_adapter",
+      port_name: "gamma_port",
       dry_run: true,
     };
     const proxy = new Proxy(target, {

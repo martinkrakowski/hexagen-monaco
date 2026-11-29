@@ -9,6 +9,7 @@ import type {
   CreateContextOutput,
   CreateContextToolPort,
 } from "../ports/in/create-context-tool.port.js";
+import { assertPendingProposalCapacity } from "../proposal-guards.js";
 
 function validateContextName(name: string): {
   valid: boolean;
@@ -60,6 +61,8 @@ export class CreateContextToolUseCase implements CreateContextToolPort {
         message: `Dry-run successful. Context '${input.name}' can be created as ${input.type}.`,
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "create-context",

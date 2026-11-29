@@ -40,7 +40,7 @@ describe("remove tools", () => {
           port_name: "PaymentPort",
           direction: "outbound",
         }),
-      /required/,
+      /identifier/,
     );
   });
 
@@ -80,7 +80,7 @@ describe("remove tools", () => {
           context_name: "",
           dry_run: false,
         }),
-      /required/,
+      /identifier/,
     );
   });
 });

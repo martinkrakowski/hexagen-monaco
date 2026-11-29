@@ -210,7 +210,7 @@ describe("use cases", () => {
     const scaffoldResult = await new ScaffoldModuleToolUseCase(
       new InMemoryTransactionManager(),
     ).execute({
-      name: "mcp-server",
+      name: "mcp_server",
       layer: "infrastructure",
       context_type: "supporting",
       dry_run: true,
@@ -223,7 +223,7 @@ describe("use cases", () => {
       manifestWrite,
       new InMemoryTransactionManager(),
     ).execute({
-      sourceModule: "mcp-server",
+      sourceModule: "mcp_server",
       targetModule: "sync",
       dry_run: false,
     });
@@ -250,7 +250,7 @@ describe("use cases", () => {
       new InMemoryTransactionManager(),
     ).execute({
       port_name: "PaymentGatewayPort",
-      infrastructure_name: "stripe-billing",
+      infrastructure_name: "stripe_billing",
       dry_run: false,
     });
     assert.strictEqual(createAdapterResult.fileCreated, undefined);

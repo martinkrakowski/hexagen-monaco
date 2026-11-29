@@ -8,14 +8,17 @@ import type {
   RemovePortOutput,
   RemovePortToolPort,
 } from "../ports/in/remove-port-tool.port.js";
+import {
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 
 export class RemovePortToolUseCase implements RemovePortToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
 
   async execute(input: RemovePortInput): Promise<RemovePortOutput> {
-    if (!input.context_name.trim() || !input.port_name.trim()) {
-      throw new Error("context_name and port_name are required");
-    }
+    assertSafeProposalIdentifier(input.context_name, "context_name");
+    assertSafeProposalIdentifier(input.port_name, "port_name");
 
     if (input.dry_run ?? false) {
       return {
@@ -24,6 +27,8 @@ export class RemovePortToolUseCase implements RemovePortToolPort {
         message: `Dry-run successful. Port ${input.port_name} can be removed from ${input.context_name}.`,
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "remove-port",

@@ -9,6 +9,10 @@ import type {
   AddDependencyToolPort,
 } from "../ports/in/add-dependency-tool.port.js";
 import type { ManifestWritePort } from "../ports/out/manifest-write.port.js";
+import {
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 
 export class AddDependencyToolUseCase implements AddDependencyToolPort {
   constructor(
@@ -17,6 +21,9 @@ export class AddDependencyToolUseCase implements AddDependencyToolPort {
   ) {}
 
   async execute(input: AddDependencyInput): Promise<AddDependencyOutput> {
+    assertSafeProposalIdentifier(input.sourceModule, "sourceModule");
+    assertSafeProposalIdentifier(input.targetModule, "targetModule");
+
     const validation = await this.manifestWritePort.validateDependency({
       sourceModule: input.sourceModule,
       targetModule: input.targetModule,
@@ -37,6 +44,8 @@ export class AddDependencyToolUseCase implements AddDependencyToolPort {
         message: "Dry-run successful. Dependency change is valid.",
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "add-dependency",

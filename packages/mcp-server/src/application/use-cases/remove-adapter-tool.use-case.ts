@@ -8,6 +8,10 @@ import type {
   RemoveAdapterOutput,
   RemoveAdapterToolPort,
 } from "../ports/in/remove-adapter-tool.port.js";
+import {
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_STRING_LENGTH = 4096;
@@ -92,6 +96,9 @@ export class RemoveAdapterToolUseCase implements RemoveAdapterToolPort {
       "adapter_name",
       "port_name",
     ]);
+    assertSafeProposalIdentifier(context_name, "context_name");
+    assertSafeProposalIdentifier(adapter_name, "adapter_name");
+    assertSafeProposalIdentifier(port_name, "port_name");
     const dry_run = requireOptionalBoolean(input, "dry_run");
 
     if (dry_run === true) {
@@ -102,12 +109,7 @@ export class RemoveAdapterToolUseCase implements RemoveAdapterToolPort {
       };
     }
 
-    if (
-      !this.transactionManager ||
-      typeof this.transactionManager?.begin !== "function"
-    ) {
-      throw new Error("TransactionManagerPort.begin is required");
-    }
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "remove-adapter",
