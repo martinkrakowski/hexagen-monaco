@@ -1,0 +1,688 @@
+// packages/ontology/src/core/PostgresRlsPolicies.ts
+//
+// PostgreSQL row-level security emitter: turns a VALIDATED ontology AST into
+// a deterministic `rls.sql` script (ENABLE/FORCE RLS + a restrictive tenant
+// isolation policy and a permissive role-read policy per table). Like the
+// boundary codec it NEVER throws — every refusal is a typed
+// `Result<..., OntologyCodecError>` — and it is fail-closed at the trust
+// boundary: the injected `isProxy` detector gates EVERY object BEFORE any
+// reflection (descriptor reads, Array.isArray, own-key enumeration).
+//
+// Determinism: all output ordering is code-point sorted (tables, roles) via
+// `compareCodePoint`, so two input documents that differ only in key/array
+// order emit byte-identical SQL.
+
+import type {
+  IsProxyDetector,
+  OntologyDocument,
+  Result,
+  Validated,
+} from "./OntologyAst.js";
+import { OntologyCodecError, err, ok, validatedBrand } from "./OntologyAst.js";
+import {
+  MAX_ENTITIES,
+  MAX_GROUPS_PER_ROLE,
+  MAX_ROLES,
+  MAX_SERIALIZE_DEPTH,
+  MAX_SERIALIZE_NODES,
+  compareCodePoint,
+  normalizeOntologyAst,
+  safeEcho,
+} from "./OntologyCodec.js";
+
+/** Default JWT claim carrying the tenant identifier. */
+export const DEFAULT_TENANT_CLAIM = "app.tenant_id";
+
+/** Default JWT claim carrying the reader role. */
+export const DEFAULT_ROLE_CLAIM = "app.role";
+
+/** Options for `compilePostgresRlsPolicies` — `isProxy` is REQUIRED. */
+export interface PostgresRlsPoliciesOptions {
+  /** Injected Proxy detector (e.g. `util.types.isProxy`); never optional. */
+  readonly isProxy: IsProxyDetector;
+}
+
+/** Safe SQL identifier: a letter, then letters/digits/underscores, ≤ 63 chars. */
+const IDENTIFIER_RE = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
+
+/**
+ * Safe dotted JWT claim name: up to four dot-separated segments, each a
+ * letter followed by letters/digits/underscores, ≤ 30 chars per segment and
+ * ≤ 63 chars overall. Quotes, semicolons, whitespace and NUL can never match.
+ */
+const CLAIM_RE =
+  /^[A-Za-z][A-Za-z0-9_]{0,30}(\.[A-Za-z][A-Za-z0-9_]{0,30}){0,3}$/;
+
+const MAX_CLAIM_LENGTH = 63;
+/** Fixed upper bound on the own keys of any single node in the hostile walk. */
+const MAX_OWN_KEYS = 256;
+const POLICY_TENANT_SUFFIX = "_tenant_isolation";
+const POLICY_ROLE_SUFFIX = "_role_read";
+
+// ---------------------------------------------------------------------------
+// Hostile-input walk (fail closed, BEFORE any reflection)
+// ---------------------------------------------------------------------------
+
+interface WalkState {
+  nodes: number;
+}
+
+function isPlainish(value: object): boolean {
+  const proto = Object.getPrototypeOf(value);
+  return (
+    proto === Object.prototype || proto === Array.prototype || proto === null
+  );
+}
+
+/**
+ * Recursively gate EVERY object/function below `doc` with the injected
+ * `isProxy` detector BEFORE any reflection on it, refusing non-plain
+ * prototypes, accessors, prototype-polluting own keys, nested `null` nodes,
+ * and unbounded trees. Throws `OntologyCodecError` (caught by
+ * `compilePostgresRlsPolicies`, never escapes).
+ */
+function assertNotHostile(
+  value: unknown,
+  path: string,
+  isProxy: unknown,
+  state: WalkState,
+  depth: number,
+): void {
+  if (
+    value === null ||
+    (typeof value !== "object" && typeof value !== "function")
+  ) {
+    return; // primitives are inert; a nested null node is refused by the caller
+  }
+  if (typeof isProxy !== "function") {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      "ontology",
+      "no proxy detector supplied; refusing the ontology tree",
+    );
+  }
+  let refused: boolean;
+  try {
+    refused = isProxy(value) === true;
+  } catch {
+    refused = true; // a throwing detector is a refusal — fail closed
+  }
+  if (refused) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `refusing a Proxy at ${path}`,
+    );
+  }
+  if (typeof value === "object" && !isPlainish(value)) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `refusing a non-plain object at ${path}`,
+    );
+  }
+  state.nodes += 1;
+  if (state.nodes > MAX_SERIALIZE_NODES) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `RLS traversal exceeds MAX_SERIALIZE_NODES (${MAX_SERIALIZE_NODES}) at ${path}`,
+    );
+  }
+  if (depth > MAX_SERIALIZE_DEPTH) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `RLS traversal exceeds MAX_SERIALIZE_DEPTH (${MAX_SERIALIZE_DEPTH}) at ${path}`,
+    );
+  }
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(value);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while enumerating the own keys of ${path}`,
+    );
+  }
+  if (keys.length > MAX_OWN_KEYS) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      path,
+      `${keys.length} own keys exceed MAX_OWN_KEYS (${MAX_OWN_KEYS}) at ${path}`,
+    );
+  }
+  for (const key of keys) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      throw new OntologyCodecError(
+        "PROTOTYPE_POLLUTION",
+        path,
+        `refusing prototype-polluting key "${safeEcho(key)}" at ${path}`,
+      );
+    }
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(value, key);
+    } catch {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while reading "${safeEcho(key)}" of ${path}`,
+      );
+    }
+    if (!desc) continue;
+    if ("get" in desc || "set" in desc) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `refusing accessor property "${safeEcho(key)}" at ${path} (getters are never invoked)`,
+      );
+    }
+    const child = desc.value;
+    if (child === null) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        `${path}.${key}`,
+        `refusing a null node at ${path}.${key}`,
+      );
+    }
+    if (typeof child === "object" || typeof child === "function") {
+      assertNotHostile(child, `${path}.${key}`, isProxy, state, depth + 1);
+    }
+  }
+}
+
+/** Read one own DATA property through its descriptor; accessors are refused. */
+function ownValue(container: object, key: string, path: string): unknown {
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(container, key);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while reading "${safeEcho(key)}" of ${path}`,
+    );
+  }
+  if (!desc) {
+    throw new OntologyCodecError(
+      "MALFORMED_ONTOLOGY",
+      path,
+      `${path} is missing the required field "${safeEcho(key)}"`,
+    );
+  }
+  if ("get" in desc || "set" in desc) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `field "${safeEcho(key)}" of ${path} is an accessor (getters are never invoked)`,
+    );
+  }
+  return desc.value;
+}
+
+/** Optional own-field read: `undefined` when the own key is absent. */
+function optionalOwnValue(
+  container: object,
+  key: string,
+  path: string,
+): unknown {
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(container, key);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `reflection threw while reading "${safeEcho(key)}" of ${path}`,
+    );
+  }
+  if (!desc) return undefined;
+  if ("get" in desc || "set" in desc) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `field "${safeEcho(key)}" of ${path} is an accessor (getters are never invoked)`,
+    );
+  }
+  return desc.value;
+}
+
+// ---------------------------------------------------------------------------
+// Naming
+// ---------------------------------------------------------------------------
+
+/** snake_case for SQL identifiers: `UserProfile` and `user_profile` collide. */
+function snakeCase(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase();
+}
+
+// ---------------------------------------------------------------------------
+// Compilation
+// ---------------------------------------------------------------------------
+
+interface RlsTablePlan {
+  readonly tableId: string;
+  readonly roles: readonly string[];
+}
+
+/**
+ * Validate one claim name against the safe claim grammar.
+ */
+function checkClaim(claim: string, path: string): string {
+  if (
+    typeof claim !== "string" ||
+    claim.length > MAX_CLAIM_LENGTH ||
+    !CLAIM_RE.test(claim)
+  ) {
+    throw new OntologyCodecError(
+      "INVALID_IDENTIFIER",
+      path,
+      `claim name "${safeEcho(claim)}" at ${path} is not a safe JWT claim name`,
+    );
+  }
+  return claim;
+}
+
+/**
+ * Validate a raw `access.roles` record read through OWN property
+ * descriptors: plain prototype, string keys, dense string arrays with no
+ * extra own keys, bounded per role and in total.
+ */
+function readRawRoles(
+  access: object,
+  path: string,
+): Readonly<Record<string, readonly string[]>> {
+  const rolesRaw = optionalOwnValue(access, "roles", `${path}.roles`);
+  if (rolesRaw === undefined) {
+    throw new OntologyCodecError(
+      "MALFORMED_ONTOLOGY",
+      `${path}.roles`,
+      `${path}.roles is missing the required field "roles"`,
+    );
+  }
+  if (
+    typeof rolesRaw !== "object" ||
+    rolesRaw === null ||
+    Array.isArray(rolesRaw)
+  ) {
+    throw new OntologyCodecError(
+      "MALFORMED_ONTOLOGY",
+      `${path}.roles`,
+      `expected a plain roles record at ${path}.roles`,
+    );
+  }
+  if (!isPlainish(rolesRaw)) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      `${path}.roles`,
+      `refusing a non-plain roles record at ${path}.roles`,
+    );
+  }
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(rolesRaw);
+  } catch {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      `${path}.roles`,
+      `reflection threw while enumerating the own keys of ${path}.roles`,
+    );
+  }
+  if (keys.length > MAX_ROLES) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      `${path}.roles`,
+      `${keys.length} roles exceed MAX_ROLES (${MAX_ROLES})`,
+    );
+  }
+  const roles: Record<string, readonly string[]> = {};
+  for (const role of keys) {
+    const rolePath = `${path}.roles.${safeEcho(role)}`;
+    if (!IDENTIFIER_RE.test(role)) {
+      throw new OntologyCodecError(
+        "INVALID_IDENTIFIER",
+        rolePath,
+        `role name "${safeEcho(role)}" is not a safe identifier`,
+      );
+    }
+    const groupsRaw = ownValue(rolesRaw, role, rolePath);
+    if (!Array.isArray(groupsRaw)) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        rolePath,
+        `expected a sensitivity-group array at ${rolePath}`,
+      );
+    }
+    if (groupsRaw.length > MAX_GROUPS_PER_ROLE) {
+      throw new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        rolePath,
+        `role "${safeEcho(role)}" has ${groupsRaw.length} groups, exceeding MAX_GROUPS_PER_ROLE (${MAX_GROUPS_PER_ROLE})`,
+      );
+    }
+    // Dense array with no extra own keys: every own key must be a canonical
+    // index or "length" — sparse arrays and smuggled extras are refused.
+    let ownKeys: string[];
+    try {
+      ownKeys = Object.getOwnPropertyNames(groupsRaw);
+    } catch {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        rolePath,
+        `reflection threw while enumerating the own keys of ${rolePath}`,
+      );
+    }
+    for (const key of ownKeys) {
+      if (key === "length") continue;
+      if (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= groupsRaw.length) {
+        throw new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          rolePath,
+          `array at ${rolePath} carries the unexpected own key "${safeEcho(key)}"`,
+        );
+      }
+    }
+    const groups: string[] = [];
+    for (let i = 0; i < groupsRaw.length; i++) {
+      const group = ownValue(groupsRaw, String(i), `${rolePath}[${i}]`);
+      if (typeof group !== "string") {
+        throw new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          `${rolePath}[${i}]`,
+          `sensitivity group at ${rolePath}[${i}] is not a string`,
+        );
+      }
+      groups.push(group);
+    }
+    roles[role] = groups;
+  }
+  return roles;
+}
+
+/**
+ * Compile the deterministic `rls.sql` script for a validated ontology
+ * document. Never throws and never emits partial SQL — every failure path
+ * below returns a typed `err(OntologyCodecError)`:
+ *
+ * - missing/non-function `isProxy`, Proxy nodes, accessors, inherited
+ *   getters, non-plain prototypes, prototype-polluting keys, null nodes,
+ *   missing `validatedBrand`, malformed structure, non-array roles →
+ *   `HOSTILE_INPUT` / `MALFORMED_ONTOLOGY` / `PROTOTYPE_POLLUTION`,
+ * - exceeded budgets → `BOUNDS_EXCEEDED`,
+ * - unsafe entity/role/claim names → `INVALID_IDENTIFIER`,
+ * - colliding snake_case table identifiers → `DUPLICATE_NAME`,
+ * - a sensitivity group no role can read → `UNREADABLE_SENSITIVITY_GROUP`.
+ */
+export function compilePostgresRlsPolicies(
+  doc: Validated<OntologyDocument>,
+  options: PostgresRlsPoliciesOptions,
+): Result<string, OntologyCodecError> {
+  try {
+    return ok(compileRls(doc, options));
+  } catch (cause) {
+    if (cause instanceof OntologyCodecError) return err(cause);
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "ontology",
+        `RLS compilation refused: ${safeEcho(cause instanceof Error ? cause.message : cause)}`,
+      ),
+    );
+  }
+}
+
+function compileRls(
+  doc: Validated<OntologyDocument>,
+  options: PostgresRlsPoliciesOptions,
+): string {
+  // 1. Fail-closed detector gate BEFORE anything else.
+  if (typeof options?.isProxy !== "function") {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      "ontology",
+      "no proxy detector supplied; refusing to compile RLS policies",
+    );
+  }
+  const isProxy = options.isProxy;
+
+  // 2. Fail-closed Proxy / accessor / pollution / bounds gate over the WHOLE
+  //    tree BEFORE any reflection.
+  if (typeof doc !== "object" || doc === null) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      "ontology",
+      "the validated wrapper is not an object",
+    );
+  }
+  const state: WalkState = { nodes: 0 };
+  assertNotHostile(doc, "ontology", isProxy, state, 0);
+
+  // 3. Verify the validatedBrand symbol via its own-property descriptor.
+  let brandDesc: PropertyDescriptor | undefined;
+  try {
+    brandDesc = Object.getOwnPropertyDescriptor(doc, validatedBrand);
+  } catch {
+    brandDesc = undefined;
+  }
+  if (
+    !brandDesc ||
+    "get" in brandDesc ||
+    "set" in brandDesc ||
+    brandDesc.value !== "OntologyAst"
+  ) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      "ontology",
+      "the document lacks the validated AST brand (a raw OntologyDocument is refused)",
+    );
+  }
+
+  // 4. Unwrap via the descriptor and gate the raw AST structure through OWN
+  //    property descriptors — an inherited getter is never invoked and an
+  //    unexpected prototype is refused outright.
+  const ast = ownValue(doc, "value", "ontology") as OntologyDocument;
+  if (!ast || typeof ast !== "object" || !isPlainish(ast)) {
+    throw new OntologyCodecError(
+      "MALFORMED_ONTOLOGY",
+      "ontology",
+      "the validated AST is not a plain object",
+    );
+  }
+  const rawAccess = optionalOwnValue(ast, "access", "ontology.access");
+  if (
+    ownValue(ast, "schema_version", "ontology.schema_version") !== "1.0" ||
+    typeof rawAccess !== "object" ||
+    rawAccess === null ||
+    !isPlainish(rawAccess) ||
+    !Array.isArray(optionalOwnValue(ast, "entities", "ontology.entities"))
+  ) {
+    throw new OntologyCodecError(
+      "MALFORMED_ONTOLOGY",
+      "ontology",
+      "the validated AST is missing required structural fields (access, entities) or has an invalid schema_version",
+    );
+  }
+  readRawRoles(rawAccess, "ontology.access");
+
+  // 5. Canonical normalisation (throws OntologyCodecError on bounds /
+  //    hostile shapes; caught by compilePostgresRlsPolicies).
+  const normalized = normalizeOntologyAst(doc);
+  const canonical = ownValue(
+    normalized as unknown as object,
+    "value",
+    "ontology.normalized",
+  ) as OntologyDocument;
+
+  // 6. Size bounds on the canonical form.
+  if (canonical.entities.length > MAX_ENTITIES) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      "ontology.entities",
+      `document has ${canonical.entities.length} entities, exceeding MAX_ENTITIES (${MAX_ENTITIES})`,
+    );
+  }
+  const roleNames = Object.keys(canonical.access.roles);
+  if (roleNames.length > MAX_ROLES) {
+    throw new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      "ontology.access.roles",
+      `document has ${roleNames.length} roles, exceeding MAX_ROLES (${MAX_ROLES})`,
+    );
+  }
+
+  // 7. Claim mapping: read through its own-property descriptor if present,
+  //    defaulting to the built-in claims (the fixture omits claim_mapping).
+  let tenantClaim = DEFAULT_TENANT_CLAIM;
+  let roleClaim = DEFAULT_ROLE_CLAIM;
+  const canonicalAccess = canonical.access as unknown as object;
+  const claimMappingRaw = optionalOwnValue(
+    canonicalAccess,
+    "claim_mapping",
+    "ontology.access.claim_mapping",
+  );
+  if (claimMappingRaw !== undefined) {
+    if (
+      typeof claimMappingRaw !== "object" ||
+      claimMappingRaw === null ||
+      Array.isArray(claimMappingRaw)
+    ) {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "ontology.access.claim_mapping",
+        "expected a plain claim mapping object",
+      );
+    }
+    const tenantRaw = ownValue(
+      claimMappingRaw,
+      "tenant_claim",
+      "ontology.access.claim_mapping.tenant_claim",
+    );
+    const roleRaw = ownValue(
+      claimMappingRaw,
+      "role_claim",
+      "ontology.access.claim_mapping.role_claim",
+    );
+    if (typeof tenantRaw !== "string" || typeof roleRaw !== "string") {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "ontology.access.claim_mapping",
+        "claim mapping fields must be strings",
+      );
+    }
+    tenantClaim = checkClaim(
+      tenantRaw,
+      "ontology.access.claim_mapping.tenant_claim",
+    );
+    roleClaim = checkClaim(roleRaw, "ontology.access.claim_mapping.role_claim");
+  }
+
+  // 8. Sensitivity-group readability: every entity's group must be listed by
+  //    at least one role, and there must BE roles to list it.
+  if (roleNames.length === 0) {
+    throw new OntologyCodecError(
+      "UNREADABLE_SENSITIVITY_GROUP",
+      "ontology.access.roles",
+      "no roles are declared, so no sensitivity group can be read",
+    );
+  }
+  const readableGroups = new Set<string>();
+  for (const role of roleNames) {
+    for (const group of canonical.access.roles[role] as readonly string[]) {
+      readableGroups.add(group);
+    }
+  }
+
+  // 9. Per-entity identifier planning: validated names, post-snake-case
+  //    identifiers (≤ 63 bytes, same refusal rule as the table emitter —
+  //    never truncated), duplicate detection, and readable groups.
+  const plans: RlsTablePlan[] = [];
+  const seenTables = new Set<string>();
+  for (let i = 0; i < canonical.entities.length; i++) {
+    const entity = canonical.entities[
+      i
+    ] as OntologyDocument["entities"][number];
+    const path = `ontology.entities[${i}]`;
+    const name = entity.name;
+    if (typeof name !== "string" || !IDENTIFIER_RE.test(name)) {
+      throw new OntologyCodecError(
+        "INVALID_IDENTIFIER",
+        `${path}.name`,
+        `entity name "${safeEcho(name)}" is not a safe identifier`,
+      );
+    }
+    const tableId = snakeCase(name);
+    if (!/^[a-z][a-z0-9_]*$/.test(tableId) || tableId.length > 63) {
+      throw new OntologyCodecError(
+        "INVALID_IDENTIFIER",
+        `${path}.name`,
+        `entity name "${safeEcho(name)}" does not map to a valid SQL table identifier`,
+      );
+    }
+    for (const [suffix, label] of [
+      [POLICY_TENANT_SUFFIX, "tenant isolation policy"],
+      [POLICY_ROLE_SUFFIX, "role read policy"],
+    ] as const) {
+      if (tableId.length + suffix.length > 63) {
+        throw new OntologyCodecError(
+          "INVALID_IDENTIFIER",
+          `${path}.name`,
+          `entity name "${safeEcho(name)}" produces a ${label} name exceeding the 63-byte SQL identifier limit`,
+        );
+      }
+    }
+    if (seenTables.has(tableId)) {
+      throw new OntologyCodecError(
+        "DUPLICATE_NAME",
+        `${path}.name`,
+        `entity "${safeEcho(name)}" collides with an already-planned table identifier "${tableId}"`,
+      );
+    }
+    seenTables.add(tableId);
+    const group = (entity as { sensitivity_group?: unknown }).sensitivity_group;
+    if (typeof group !== "string") {
+      throw new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.sensitivity_group`,
+        `entity "${safeEcho(name)}" has no string sensitivity_group`,
+      );
+    }
+    if (!readableGroups.has(group)) {
+      throw new OntologyCodecError(
+        "UNREADABLE_SENSITIVITY_GROUP",
+        `${path}.sensitivity_group`,
+        `sensitivity group "${safeEcho(group)}" of entity "${safeEcho(name)}" is not granted to any role`,
+      );
+    }
+    const roles = roleNames
+      .filter((role) =>
+        (canonical.access.roles[role] as readonly string[]).includes(group),
+      )
+      .sort(compareCodePoint);
+    plans.push({ tableId, roles });
+  }
+
+  // 10. Deterministic emission: tables sorted by identifier.
+  plans.sort((a, b) => compareCodePoint(a.tableId, b.tableId));
+  const tenantSetting = `NULLIF(current_setting('${tenantClaim}', true), '')::uuid`;
+  const roleSetting = `current_setting('${roleClaim}', true)`;
+  const lines: string[] = [
+    "-- GENERATED by @hexagen/ontology PostgresRlsPolicies — do not edit.",
+  ];
+  for (const plan of plans) {
+    lines.push(
+      "",
+      `ALTER TABLE "${plan.tableId}" ENABLE ROW LEVEL SECURITY;`,
+      `ALTER TABLE "${plan.tableId}" FORCE ROW LEVEL SECURITY;`,
+      `CREATE POLICY "${plan.tableId}${POLICY_TENANT_SUFFIX}" ON "${plan.tableId}" AS RESTRICTIVE FOR ALL USING (tenant_id = ${tenantSetting}) WITH CHECK (tenant_id = ${tenantSetting});`,
+      `CREATE POLICY "${plan.tableId}${POLICY_ROLE_SUFFIX}" ON "${plan.tableId}" AS PERMISSIVE FOR SELECT USING (${roleSetting} IN (${plan.roles
+        .map((role) => `'${role}'`)
+        .join(", ")}));`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}

@@ -146,6 +146,7 @@ describe("ontology drift check (HXO7)", () => {
         expect(result.value.entries).toEqual([]);
         expect(result.value.checkedPaths).toEqual([
           "contracts.ts",
+          "rls.sql",
           "schema.ts",
         ]);
       }

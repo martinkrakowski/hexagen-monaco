@@ -33,6 +33,10 @@ const CONTRACTS_SNAPSHOT_URL = new URL(
   "./snapshots/customer-project.contracts.ts.snap",
   import.meta.url,
 );
+const RLS_SNAPSHOT_URL = new URL(
+  "./snapshots/customer-project.rls.sql.snap",
+  import.meta.url,
+);
 
 function decodeFixture(source: string = readFileSync(FIXTURE_URL, "utf8")) {
   const result = decodeOntologySource(source, {
@@ -195,10 +199,12 @@ describe("PostgresTargetEmitter — positive emission", () => {
     if (!result.success) return;
     const schema = result.value.find((f) => f.path === "schema.ts");
     const contracts = result.value.find((f) => f.path === "contracts.ts");
+    const rls = result.value.find((f) => f.path === "rls.sql");
     expect(schema!.content).toBe(readFileSync(SCHEMA_SNAPSHOT_URL, "utf8"));
     expect(contracts!.content).toBe(
       readFileSync(CONTRACTS_SNAPSHOT_URL, "utf8"),
     );
+    expect(rls!.content).toBe(readFileSync(RLS_SNAPSHOT_URL, "utf8"));
   });
 
   it("postgres_emitter_escapes_enum_values_in_generated_source", () => {
