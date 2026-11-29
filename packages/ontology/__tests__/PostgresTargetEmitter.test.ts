@@ -268,6 +268,60 @@ describe("PostgresTargetEmitter — positive emission", () => {
     );
   });
 
+  it("postgres_emitter_declared_enum_id_emits_pgenum_pk_zod_and_fk", () => {
+    // A DECLARED id with type enum must emit the pgEnum block, an
+    // `enumX("id").primaryKey()` column, the full z.enum values in contracts,
+    // and enum-typed foreign-key columns referencing it.
+    const doc = markValidated({
+      schema_version: "1.0",
+      access: { roles: { owner: ["general"] } },
+      entities: [
+        minimalEntity("Color", {
+          id: { type: "enum", enum_values: ["red", "green", "blue"] },
+        }),
+        minimalEntity("Paint", {
+          id: { type: "string" },
+        }),
+      ],
+      links: [
+        {
+          name: "USES",
+          from: "Paint",
+          to: "Color",
+          cardinality: "many_to_one",
+          join: { from_field: "id", to_field: "id" },
+        },
+      ],
+      kinetic_actions: [],
+    } as unknown as OntologyDocument);
+    const result = emitter.emit(doc);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const schema = result.value.find((f) => f.path === "schema.ts")!;
+    // The pgEnum block for the declared enum id is emitted with its values.
+    expect(schema.content).toContain(
+      'export const colorIdEnum = pgEnum("color_id_enum", [\n  "blue",\n  "green",\n  "red",\n]);',
+    );
+    const colorBlock = pgTableBlocks(schema.content).find((b) =>
+      b.includes('pgTable("color"'),
+    )!;
+    expect(colorBlock).toContain('id: colorIdEnum("id").primaryKey(),');
+    const paintBlock = pgTableBlocks(schema.content).find((b) =>
+      b.includes('pgTable("paint"'),
+    )!;
+    expect(paintBlock).toContain(
+      'color_id: colorIdEnum("color_id").notNull().references(() => color.id),',
+    );
+    expect(schema.content).not.toContain('undefined("id")');
+    assertParsesAsTypeScript(schema.content, "schema.ts must parse");
+    // Contracts carry the full z.enum values for the declared enum id.
+    const contracts = result.value.find((f) => f.path === "contracts.ts")!;
+    expect(contracts.content).toContain(
+      'id: z.enum(["blue", "green", "red"]),',
+    );
+    assertParsesAsTypeScript(contracts.content, "contracts.ts must parse");
+  });
+
   it("postgres_emitter_fk_columns_match_referenced_id_type", () => {
     // Foreign-key (and junction) columns must use the referenced table's
     // declared id column type — doublePrecision, boolean, and pgEnum —

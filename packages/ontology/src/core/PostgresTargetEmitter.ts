@@ -639,8 +639,9 @@ function renderSchema(plans: readonly TablePlan[]): string {
     // System columns: id, tenant_id (D8), provenance (D3).
     if (declaredId) {
       const idProp = plan.entity.properties["id"];
+      const idEnumPlan = plan.enums.find((e) => e.propKey === "id");
       usedImports.add(drizzleBaseType(idProp));
-      lines.push(`  id: ${columnExpression(idProp, "id", true)},`);
+      lines.push(`  id: ${columnExpression(idProp, "id", true, idEnumPlan)},`);
     } else {
       lines.push(`  id: uuid("id").defaultRandom().primaryKey(),`);
     }
@@ -833,7 +834,9 @@ function renderContracts(
       "id",
     );
     if (declaredId) {
-      fields.push(`  id: ${zodExpression(plan.entity.properties["id"])},`);
+      const idProp = plan.entity.properties["id"];
+      const idEnumPlan = plan.enums.find((e) => e.propKey === "id");
+      fields.push(`  id: ${zodExpression(idProp, idEnumPlan?.values)},`);
     } else {
       fields.push(`  id: z.string().uuid(),`);
     }
