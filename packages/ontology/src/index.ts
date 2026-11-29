@@ -2,6 +2,7 @@ export type {
   IsProxyDetector,
   OntologyAccess,
   OntologyCardinality,
+  OntologyCertificationStatus,
   OntologyDocument,
   OntologyEntity,
   OntologyInvariant,
@@ -70,6 +71,10 @@ export type {
   OntologyPreviewSummary,
 } from "./core/OntologyPreview.js";
 export { buildOntologyPreview } from "./core/OntologyPreview.js";
+export {
+  demoteChangedCertifiedElements,
+  effectiveCertificationStatus,
+} from "./core/OntologyCertification.js";
 export type {
   OntologyDriftEntry,
   OntologyDriftKind,

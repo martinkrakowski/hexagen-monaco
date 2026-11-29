@@ -88,10 +88,17 @@ export type OntologyPropertyType =
   | "boolean"
   | "enum";
 
+/**
+ * Certification status of a contract element. Absent means `"draft"` — the
+ * field is omitted from the AST so existing snapshots stay byte-identical.
+ */
+export type OntologyCertificationStatus = "draft" | "certified";
+
 export interface OntologyProperty {
   readonly type: OntologyPropertyType;
   readonly enum_values?: readonly string[];
   readonly description?: string;
+  readonly certification_status?: OntologyCertificationStatus;
 }
 
 /**
@@ -114,6 +121,7 @@ export interface OntologyEntity {
   readonly provenance?: readonly string[];
   readonly structured_provenance?: readonly OntologyStructuredProvenance[];
   readonly bounded_context?: string;
+  readonly certification_status?: OntologyCertificationStatus;
 }
 
 export type OntologyCardinality =
@@ -133,6 +141,7 @@ export interface OntologyLink {
   readonly to: string;
   readonly cardinality: OntologyCardinality;
   readonly join: OntologyJoin;
+  readonly certification_status?: OntologyCertificationStatus;
 }
 
 export type OntologyInvariantScope = "entity" | "target";
@@ -160,6 +169,7 @@ export interface OntologyKineticAction {
   readonly allowed_roles: readonly string[];
   readonly payload: Readonly<Record<string, OntologyProperty>>;
   readonly invariants: readonly OntologyInvariant[];
+  readonly certification_status?: OntologyCertificationStatus;
 }
 
 export interface OntologyAccess {
