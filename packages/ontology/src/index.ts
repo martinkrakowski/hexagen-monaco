@@ -3,6 +3,7 @@ export type {
   OntologyAccess,
   OntologyCardinality,
   OntologyCertificationStatus,
+  OntologyClaimMapping,
   OntologyDocument,
   OntologyEntity,
   OntologyInvariant,
