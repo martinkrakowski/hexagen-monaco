@@ -295,6 +295,40 @@ describe("buildOntologyPreview", () => {
     );
   });
 
+  it("buildOntologyPreview_survives_a_cause_whose_toPrimitive_throws", () => {
+    const decoded = previewOntologySource(VALID_SOURCE, options());
+    expect(decoded.success).toBe(true);
+    if (!decoded.success) return;
+
+    // A thrown cause that makes String(cause) itself throw: Stringification
+    // must not raise, so the pipeline still returns a typed refusal whose
+    // message contains a SAFE description of the hostile cause.
+    const hostile = Object.create(null) as {
+      [Symbol.toPrimitive]: () => never;
+    };
+    Object.defineProperty(hostile, Symbol.toPrimitive, {
+      get() {
+        throw new TypeError("toPrimitive exploded");
+      },
+    });
+    const throwing: TargetEmitterPort = {
+      id: "hostile-emitter",
+      emit: () => {
+        throw hostile;
+      },
+    };
+    let result: ReturnType<typeof buildOntologyPreview>;
+    expect(() => {
+      result = buildOntologyPreview(decoded.value.document, [throwing]);
+    }).not.toThrow();
+    expect(result!.success).toBe(false);
+    if (result!.success) return;
+    expect((result!.error as OntologyCodecError).code).toBe("UNSUPPORTED_TYPE");
+    expect((result!.error as OntologyCodecError).message).toContain(
+      "hostile-emitter",
+    );
+  });
+
   it("buildOntologyPreview_is_byte_stable_when_emitters_return_duplicate_paths", () => {
     const decoded = previewOntologySource(VALID_SOURCE, options());
     expect(decoded.success).toBe(true);

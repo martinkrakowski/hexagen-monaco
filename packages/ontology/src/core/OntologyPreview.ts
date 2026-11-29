@@ -70,6 +70,20 @@ function codePointSort(values: readonly string[]): string[] {
   return [...values].sort(compareCodePoint);
 }
 
+/**
+ * Convert an arbitrary thrown value to a string WITHOUT ever throwing.
+ * `String(cause)` invokes user-defined `Symbol.toPrimitive` / `toString`
+ * hooks, so a hostile cause can itself raise. `Object.prototype.toString`
+ * is a plain internal operation that cannot throw for any value.
+ */
+function describeCause(cause: unknown): string {
+  try {
+    return String(cause);
+  } catch {
+    return Object.prototype.toString.call(cause);
+  }
+}
+
 function buildSummary(ast: OntologyDocument): OntologyPreviewSummary {
   return {
     entityCount: ast.entities.length,
@@ -109,7 +123,7 @@ export function buildOntologyPreview(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         "ontology",
-        `preview normalization refused the AST: ${String(cause)}`,
+        `preview normalization refused the AST: ${describeCause(cause)}`,
       ),
     );
   }
@@ -132,7 +146,7 @@ export function buildOntologyPreview(
         new OntologyCodecError(
           "UNSUPPORTED_TYPE",
           emitter.id,
-          `emitter ${emitter.id} threw: ${String(cause)}`,
+          `emitter ${emitter.id} threw: ${describeCause(cause)}`,
         ),
       );
     }
