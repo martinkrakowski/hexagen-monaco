@@ -122,7 +122,20 @@ export function buildOntologyPreview(
     },
   ];
   for (const emitter of emitters) {
-    const emitted = emitter.emit(normalized);
+    let emitted: Result<readonly EmittedFile[]>;
+    try {
+      emitted = emitter.emit(normalized);
+    } catch (cause) {
+      // An emitter defect must not break the "never throws" contract: it is
+      // surfaced as the same typed refusal a failing emitter would return.
+      return err(
+        new OntologyCodecError(
+          "UNSUPPORTED_TYPE",
+          emitter.id,
+          `emitter ${emitter.id} threw: ${String(cause)}`,
+        ),
+      );
+    }
     if (!emitted.success) return err(emitted.error);
     for (const file of emitted.value) files.push(file);
   }

@@ -267,6 +267,34 @@ describe("buildOntologyPreview", () => {
     expect((failed.error as OntologyCodecError).code).toBe("UNSUPPORTED_TYPE");
   });
 
+  it("buildOntologyPreview_never_throws_when_an_emitter_throws", () => {
+    const decoded = previewOntologySource(VALID_SOURCE, options());
+    expect(decoded.success).toBe(true);
+    if (!decoded.success) return;
+
+    // A defective emitter that throws instead of returning err(...): the
+    // pipeline must still honour its "never throws" contract and return a
+    // typed refusal.
+    const throwing: TargetEmitterPort = {
+      id: "throwing-emitter",
+      emit: () => {
+        throw new Error("emitter exploded");
+      },
+    };
+    let result: ReturnType<typeof buildOntologyPreview>;
+    expect(() => {
+      result = buildOntologyPreview(decoded.value.document, [throwing]);
+    }).not.toThrow();
+    expect(result!.success).toBe(false);
+    if (result!.success) return;
+    expect(result!.error).toBeInstanceOf(OntologyCodecError);
+    expect((result!.error as OntologyCodecError).code).toBe("UNSUPPORTED_TYPE");
+    expect((result!.error as OntologyCodecError).path).toBe("throwing-emitter");
+    expect((result!.error as OntologyCodecError).message).toContain(
+      "emitter exploded",
+    );
+  });
+
   it("buildOntologyPreview_is_byte_stable_when_emitters_return_duplicate_paths", () => {
     const decoded = previewOntologySource(VALID_SOURCE, options());
     expect(decoded.success).toBe(true);
