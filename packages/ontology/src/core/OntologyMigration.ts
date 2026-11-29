@@ -7,7 +7,9 @@
 // destructive change must be explicitly authorised via `allowDestructive`.
 //
 // Out of scope (refused with UNSUPPORTED_TYPE, even when `allowDestructive`
-// is passed): link diffs, field type changes, and existing-enum value diffs.
+// is passed): link rewrites/retargeting, field type changes, and REMOVED
+// existing-enum values. Supported: added/dropped links (drops only under an
+// explicit `allowDestructive` entry) and ADDED enum values.
 
 import {
   MAX_ENTITIES,
@@ -22,10 +24,12 @@ import {
 } from "./OntologyCodec.js";
 import {
   IsProxyDetector,
+  OntologyCardinality,
   OntologyCodecError,
   OntologyCodecErrorCode,
   OntologyDocument,
   OntologyEntity,
+  OntologyLink,
   OntologyProperty,
   OntologyPropertyType,
   Result,
@@ -41,13 +45,17 @@ import type { EmittedFile } from "./TargetEmitterPort.js";
 // ---------------------------------------------------------------------------
 
 /**
- * One explicit authorisation for a destructive migration step. With `field`
- * omitted the entity `entity` may be dropped; with `field` present exactly
- * that field may be dropped from `entity`.
+ * One explicit authorisation for a destructive migration step. ENTITY form:
+ * with `field` omitted the entity `entity` may be dropped; with `field`
+ * present exactly that field may be dropped from `entity`. LINK form: exactly
+ * `{ link }` authorises dropping the named link's column or junction table.
+ * The forms are disjoint — a `{ link }` entry never authorises an entity or
+ * field drop, and a `{ entity }` entry never authorises a link drop.
  */
 export interface DestructiveAllowance {
-  readonly entity: string;
+  readonly entity?: string;
   readonly field?: string;
+  readonly link?: string;
 }
 
 export interface OntologyMigrationOptions {
@@ -59,7 +67,10 @@ export type OntologyMigrationChangeKind =
   | "add_entity"
   | "drop_entity"
   | "add_field"
-  | "drop_field";
+  | "drop_field"
+  | "add_link"
+  | "drop_link"
+  | "add_enum_value";
 
 export interface OntologyMigrationChange {
   readonly kind: OntologyMigrationChangeKind;
@@ -409,6 +420,11 @@ class SqlNameRegistry {
     }
     this.sqlNames.set(id, kind);
   }
+
+  /** Whether `id` is already registered (used to RESERVE without failing). */
+  has(id: string): boolean {
+    return this.sqlNames.has(id);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -577,7 +593,7 @@ function validateAllowDestructive(
     fail(
       "MALFORMED_ONTOLOGY",
       path,
-      "allowDestructive must be a dense array of { entity, field? } records",
+      "allowDestructive must be a dense array of { entity, field? } or { link } records",
     );
   }
   const bound = MAX_ENTITIES * MAX_FIELDS_PER_ENTITY;
@@ -645,13 +661,40 @@ function validateAllowDestructive(
           `refusing prototype-polluting key "${safeEcho(key)}" at ${entryPath}`,
         );
       }
-      if (key !== "entity" && key !== "field") {
+      if (key !== "entity" && key !== "field" && key !== "link") {
         fail(
           "MALFORMED_ONTOLOGY",
           entryPath,
           `allowDestructive entry carries an unexpected key "${safeEcho(key)}"`,
         );
       }
+    }
+    // LINK form: exactly `{ link }` — no other key may ride along.
+    if (keys.includes("link")) {
+      if (keys.length > 1) {
+        fail(
+          "MALFORMED_ONTOLOGY",
+          entryPath,
+          'a link allowance carries only the key "link"; the entity and field forms are separate entries',
+        );
+      }
+      const linkValue = ownValue(entry, "link", entryPath);
+      if (typeof linkValue !== "string" || linkValue.length === 0) {
+        fail(
+          "MALFORMED_ONTOLOGY",
+          `${entryPath}.link`,
+          "allowDestructive entry link must be a non-empty string",
+        );
+      }
+      if (!SAFE_IDENTIFIER_RE.test(linkValue)) {
+        fail(
+          "INVALID_IDENTIFIER",
+          `${entryPath}.link`,
+          `allowDestructive entry link "${safeEcho(linkValue)}" fails the safe-identifier rule ^[A-Za-z][A-Za-z0-9_]{0,62}$`,
+        );
+      }
+      out.push({ link: linkValue });
+      continue;
     }
     if (!keys.includes("entity")) {
       fail(
@@ -700,22 +743,453 @@ function validateAllowDestructive(
 }
 
 // ---------------------------------------------------------------------------
-// Canonical comparison for out-of-scope sections (links)
+// Link validation and SQL naming (mirrors PostgresTargetEmitter#planLinks)
 // ---------------------------------------------------------------------------
 
-/** Deterministic JSON: object keys sorted by code point, arrays in order. */
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(",")}]`;
+const CARDINALITIES: ReadonlySet<string> = new Set([
+  "one_to_one",
+  "one_to_many",
+  "many_to_one",
+  "many_to_many",
+]);
+
+/** SQL table/column identifier rule (mirrors the emitter's tableId check). */
+const SQL_IDENTIFIER_RE = /^[a-z][a-z0-9_]*$/;
+
+function validateLink(link: unknown, index: number): OntologyLink {
+  const indexPath = `links[${index}]`;
+  if (link === null || typeof link !== "object" || Array.isArray(link)) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      indexPath,
+      `link at ${indexPath} is not a plain object`,
+    );
   }
-  if (value !== null && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record)
-      .sort(compareCodePoint)
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
-      .join(",")}}`;
+  const proto = Object.getPrototypeOf(link);
+  if (proto !== Object.prototype && proto !== null) {
+    fail(
+      "HOSTILE_INPUT",
+      indexPath,
+      `link at ${indexPath} is not a plain object`,
+    );
   }
-  return JSON.stringify(value) ?? "undefined";
+  const name = ownValue(link as object, "name", indexPath);
+  if (typeof name !== "string" || name.length === 0) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      indexPath,
+      `link at ${indexPath} is missing a non-empty string "name"`,
+    );
+  }
+  const path = `links[${safeEcho(name)}]`;
+  if (!SAFE_IDENTIFIER_RE.test(name)) {
+    fail(
+      "INVALID_IDENTIFIER",
+      path,
+      `link name "${safeEcho(name)}" fails the safe-identifier rule ^[A-Za-z][A-Za-z0-9_]{0,62}$; SQL identifiers are only emitted from validated names`,
+    );
+  }
+  const from = ownValue(link as object, "from", path);
+  const to = ownValue(link as object, "to", path);
+  const cardinality = ownValue(link as object, "cardinality", path);
+  if (typeof from !== "string" || typeof to !== "string") {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      path,
+      `link "${safeEcho(name)}" must carry string "from" and "to" entity names`,
+    );
+  }
+  if (typeof cardinality !== "string" || !CARDINALITIES.has(cardinality)) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      path,
+      `link "${safeEcho(name)}" has unsupported cardinality "${safeEcho(cardinality)}"`,
+    );
+  }
+  const join = ownValue(link as object, "join", path);
+  if (join === null || typeof join !== "object" || Array.isArray(join)) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      `${path}.join`,
+      `link "${safeEcho(name)}" is missing a plain-object "join"`,
+    );
+  }
+  const fromField = ownValue(join as object, "from_field", `${path}.join`);
+  const toField = ownValue(join as object, "to_field", `${path}.join`);
+  if (typeof fromField !== "string" || typeof toField !== "string") {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      `${path}.join`,
+      `link "${safeEcho(name)}" must carry string "join.from_field" and "join.to_field"`,
+    );
+  }
+  return {
+    name,
+    from,
+    to,
+    cardinality: cardinality as OntologyCardinality,
+    join: { from_field: fromField, to_field: toField },
+  };
+}
+
+/** Index links by name; a duplicate link name is a refusal, not a shadow. */
+function indexLinks(
+  links: readonly unknown[],
+  label: string,
+): Map<string, OntologyLink> {
+  const byName = new Map<string, OntologyLink>();
+  for (let i = 0; i < links.length; i++) {
+    const link = validateLink(links[i], i);
+    const path = `${label}.links[${safeEcho(link.name)}]`;
+    if (byName.has(link.name)) {
+      fail(
+        "DUPLICATE_NAME",
+        path,
+        `link name "${safeEcho(link.name)}" is declared more than once`,
+      );
+    }
+    byName.set(link.name, link);
+  }
+  return byName;
+}
+
+/** SQL identifier gate for a derived link column/table/type name. */
+function checkSqlIdentifier(id: string, path: string, kind: string): void {
+  if (!SQL_IDENTIFIER_RE.test(id) || id.length > MAX_SQL_IDENTIFIER_BYTES) {
+    fail(
+      "INVALID_IDENTIFIER",
+      path,
+      `${kind} does not map to a valid SQL identifier (^[a-z][a-z0-9_]*$, max ${MAX_SQL_IDENTIFIER_BYTES} bytes)`,
+    );
+  }
+}
+
+/** The SQL type of a referenced table's `id` column (defaults to uuid). */
+function referencedIdSqlType(
+  entity: OntologyEntity | undefined,
+  tableId: string,
+  path: string,
+): string {
+  const idProp = entity?.properties["id"];
+  if (idProp === undefined) return "uuid";
+  return columnSqlType(idProp, tableId, "id", path);
+}
+
+// ---------------------------------------------------------------------------
+// Link diffing (added / dropped / changed)
+// ---------------------------------------------------------------------------
+
+/**
+ * The table that carries the generated FK column and the column name, per
+ * `PostgresTargetEmitter#planLinks`: one_to_many stores `${from}_id` on the
+ * TO table; many_to_one and one_to_one store `${to}_id` on the FROM table.
+ */
+function foreignKeyPlacement(
+  link: OntologyLink,
+  fromTableId: string,
+  toTableId: string,
+): {
+  readonly holderTableId: string;
+  readonly column: string;
+  readonly targetTableId: string;
+} {
+  if (link.cardinality === "one_to_many") {
+    return {
+      holderTableId: toTableId,
+      column: `${fromTableId}_id`,
+      targetTableId: fromTableId,
+    };
+  }
+  return {
+    holderTableId: fromTableId,
+    column: `${toTableId}_id`,
+    targetTableId: toTableId,
+  };
+}
+
+function junctionIdentifier(
+  link: OntologyLink,
+  fromTableId: string,
+  toTableId: string,
+): {
+  readonly junctionId: string;
+  readonly fromColumn: string;
+  readonly toColumn: string;
+} {
+  const selfLinked = fromTableId === toTableId;
+  return {
+    junctionId: selfLinked
+      ? `${fromTableId}_${toTableId}_${snakeCase(link.name)}`
+      : `${fromTableId}_${toTableId}`,
+    fromColumn: selfLinked ? `${fromTableId}_left_id` : `${fromTableId}_id`,
+    toColumn: selfLinked ? `${toTableId}_right_id` : `${toTableId}_id`,
+  };
+}
+
+function diffLinks(
+  statements: string[],
+  dropStatements: string[],
+  changes: OntologyMigrationChange[],
+  registry: SqlNameRegistry,
+  allowDestructive: readonly DestructiveAllowance[],
+  fromLinks: ReadonlyMap<string, OntologyLink>,
+  toLinks: ReadonlyMap<string, OntologyLink>,
+  fromByTableId: ReadonlyMap<string, OntologyEntity>,
+  toByTableId: ReadonlyMap<string, OntologyEntity>,
+): void {
+  // Column occupancy per post-migration table: the declared `id`, the
+  // reserved system columns, and every declared property.
+  const usedColumns = new Map<string, Set<string>>();
+  for (const [tableId, entity] of toByTableId) {
+    usedColumns.set(
+      tableId,
+      new Set<string>([
+        "id",
+        ...RESERVED_COLUMNS,
+        ...Object.keys(entity.properties ?? {}),
+      ]),
+    );
+  }
+  const claimFkColumn = (
+    tableId: string,
+    column: string,
+    path: string,
+  ): void => {
+    const set = usedColumns.get(tableId);
+    if (set === undefined) return;
+    if (set.has(column)) {
+      fail(
+        "DUPLICATE_NAME",
+        path,
+        `generated foreign-key column "${safeEcho(column)}" on table "${tableId}" collides with an existing column`,
+      );
+    }
+    set.add(column);
+  };
+  // UNCHANGED links keep their generated names in the live schema: reserve
+  // the FK column (silently — the names already exist) and claim the junction
+  // table name so an ADDED link generating the same name is refused.
+  for (const [name, fromLink] of fromLinks) {
+    const toLink = toLinks.get(name);
+    if (toLink === undefined) continue;
+    const differs =
+      fromLink.from !== toLink.from ||
+      fromLink.to !== toLink.to ||
+      fromLink.cardinality !== toLink.cardinality ||
+      fromLink.join.from_field !== toLink.join.from_field ||
+      fromLink.join.to_field !== toLink.join.to_field;
+    if (differs) continue; // refused later, in the main walk
+    const path = `links[${safeEcho(name)}]`;
+    const fromTableId = snakeCase(fromLink.from);
+    const toTableId = snakeCase(fromLink.to);
+    if (fromLink.cardinality === "many_to_many") {
+      if (
+        !registry.has(
+          junctionIdentifier(fromLink, fromTableId, toTableId).junctionId,
+        )
+      ) {
+        const { junctionId } = junctionIdentifier(
+          fromLink,
+          fromTableId,
+          toTableId,
+        );
+        registry.claim(junctionId, path, "junction table");
+      }
+      continue;
+    }
+    const placement = foreignKeyPlacement(fromLink, fromTableId, toTableId);
+    usedColumns.get(placement.holderTableId)?.add(placement.column);
+  }
+
+  const names = [...new Set([...fromLinks.keys(), ...toLinks.keys()])].sort(
+    compareCodePoint,
+  );
+  for (const name of names) {
+    const fromLink = fromLinks.get(name);
+    const toLink = toLinks.get(name);
+    const path = `links[${safeEcho(name)}]`;
+
+    if (fromLink !== undefined && toLink !== undefined) {
+      const differs =
+        fromLink.from !== toLink.from ||
+        fromLink.to !== toLink.to ||
+        fromLink.cardinality !== toLink.cardinality ||
+        fromLink.join.from_field !== toLink.join.from_field ||
+        fromLink.join.to_field !== toLink.join.to_field;
+      if (differs) {
+        fail(
+          "UNSUPPORTED_TYPE",
+          path,
+          `link "${safeEcho(name)}" changed (from/to/cardinality/join); link rewrites and retargeting are not supported in place`,
+        );
+      }
+      continue; // unchanged — no SQL (names were reserved in the pre-pass)
+    }
+
+    if (toLink !== undefined) {
+      // ADDED link.
+      const fromTableId = snakeCase(toLink.from);
+      const toTableId = snakeCase(toLink.to);
+      checkSqlIdentifier(
+        fromTableId,
+        path,
+        `link endpoint table "${safeEcho(fromTableId)}"`,
+      );
+      checkSqlIdentifier(
+        toTableId,
+        path,
+        `link endpoint table "${safeEcho(toTableId)}"`,
+      );
+      const fromEntity = toByTableId.get(fromTableId);
+      const toEntity = toByTableId.get(toTableId);
+      if (fromEntity === undefined || toEntity === undefined) {
+        fail(
+          "MALFORMED_ONTOLOGY",
+          path,
+          `link "${safeEcho(name)}" references an undeclared entity`,
+        );
+      }
+      if (toLink.cardinality === "many_to_many") {
+        const { junctionId, fromColumn, toColumn } = junctionIdentifier(
+          toLink,
+          fromTableId,
+          toTableId,
+        );
+        checkSqlIdentifier(
+          junctionId,
+          path,
+          `junction table name "${safeEcho(junctionId)}"`,
+        );
+        checkSqlIdentifier(
+          fromColumn,
+          path,
+          `junction column name "${safeEcho(fromColumn)}"`,
+        );
+        checkSqlIdentifier(
+          toColumn,
+          path,
+          `junction column name "${safeEcho(toColumn)}"`,
+        );
+        const indexName = `${junctionId}_tenant_id_${fromColumn}_${toColumn}_key`;
+        checkSqlIdentifier(
+          indexName,
+          path,
+          `junction index name "${safeEcho(indexName)}"`,
+        );
+        registry.claim(junctionId, path, "junction table");
+        statements.push(
+          `CREATE TABLE "${junctionId}" (\n` +
+            `  "tenant_id" uuid NOT NULL,\n` +
+            `  "source_system" text NOT NULL,\n` +
+            `  "source_record_id" text NOT NULL,\n` +
+            `  "source_location" text NOT NULL,\n` +
+            `  "${fromColumn}" ${referencedIdSqlType(fromEntity, fromTableId, path)} NOT NULL REFERENCES "${fromTableId}"("id"),\n` +
+            `  "${toColumn}" ${referencedIdSqlType(toEntity, toTableId, path)} NOT NULL REFERENCES "${toTableId}"("id")\n` +
+            `);`,
+        );
+        statements.push(
+          `CREATE UNIQUE INDEX "${indexName}" ON "${junctionId}" ("tenant_id", "${fromColumn}", "${toColumn}");`,
+        );
+        changes.push({
+          kind: "add_link",
+          entity: name,
+          tableId: junctionId,
+          destructive: false,
+        });
+        continue;
+      }
+      const placement = foreignKeyPlacement(toLink, fromTableId, toTableId);
+      checkSqlIdentifier(
+        placement.column,
+        path,
+        `foreign-key column name "${safeEcho(placement.column)}"`,
+      );
+      claimFkColumn(placement.holderTableId, placement.column, path);
+      const targetEntity =
+        placement.targetTableId === fromTableId ? fromEntity : toEntity;
+      // A holder table that already exists (and may hold rows) cannot take a
+      // NOT NULL column without a default — emit a nullable column instead.
+      // A holder table created in THIS migration is still empty and keeps
+      // its NOT NULL rule.
+      if (fromByTableId.has(placement.holderTableId)) {
+        statements.push(
+          `ALTER TABLE "${placement.holderTableId}" ADD COLUMN "${placement.column}" ${referencedIdSqlType(targetEntity, placement.targetTableId, path)} REFERENCES "${placement.targetTableId}"("id"); -- nullable: safe add on existing rows`,
+        );
+      } else {
+        statements.push(
+          `ALTER TABLE "${placement.holderTableId}" ADD COLUMN "${placement.column}" ${referencedIdSqlType(targetEntity, placement.targetTableId, path)} NOT NULL REFERENCES "${placement.targetTableId}"("id");`,
+        );
+      }
+      changes.push({
+        kind: "add_link",
+        entity: name,
+        tableId: placement.holderTableId,
+        destructive: false,
+      });
+      continue;
+    }
+
+    // DROPPED link — destructive; requires an explicit `{ link }` allowance.
+    const prevLink = fromLink!;
+    const authorised = allowDestructive.some(
+      (allowance) => allowance.link === name,
+    );
+    if (!authorised) {
+      fail(
+        "DESTRUCTIVE_CHANGE_REFUSED",
+        path,
+        `link "${safeEcho(name)}" is removed from the ontology; dropping its column or junction table is destructive and requires an explicit allowDestructive entry { link: "${safeEcho(name)}" }`,
+      );
+    }
+    const fromTableId = snakeCase(prevLink.from);
+    const toTableId = snakeCase(prevLink.to);
+    const prevFromEntity = fromByTableId.get(fromTableId);
+    const prevToEntity = fromByTableId.get(toTableId);
+    if (prevFromEntity === undefined || prevToEntity === undefined) {
+      fail(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `link "${safeEcho(name)}" references an undeclared entity`,
+      );
+    }
+    if (prevLink.cardinality === "many_to_many") {
+      const { junctionId } = junctionIdentifier(
+        prevLink,
+        fromTableId,
+        toTableId,
+      );
+      // Emitted BEFORE the entity-table drops below; a dropped endpoint
+      // entity's own DROP TABLE follows, never leaving the junction behind.
+      dropStatements.push(`DROP TABLE "${junctionId}";`);
+      changes.push({
+        kind: "drop_link",
+        entity: name,
+        tableId: junctionId,
+        destructive: true,
+      });
+    } else {
+      const placement = foreignKeyPlacement(prevLink, fromTableId, toTableId);
+      // If the holder table is itself being dropped in this migration, its
+      // DROP TABLE already removes the FK column — skip the redundant
+      // column drop (the junction-table drop above still runs first).
+      if (
+        !(
+          fromByTableId.has(placement.holderTableId) &&
+          !toByTableId.has(placement.holderTableId)
+        )
+      ) {
+        dropStatements.push(
+          `ALTER TABLE "${placement.holderTableId}" DROP COLUMN "${placement.column}";`,
+        );
+      }
+      changes.push({
+        kind: "drop_link",
+        entity: name,
+        tableId: placement.holderTableId,
+        destructive: true,
+      });
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -863,19 +1337,58 @@ function diffEntityFields(
       );
     }
     if (fromProp.type === "enum") {
-      const fromValues = [...(fromProp.enum_values ?? [])].sort(
-        compareCodePoint,
-      );
-      const toValues = [...(toProp.enum_values ?? [])].sort(compareCodePoint);
-      const differs =
-        fromValues.length !== toValues.length ||
-        fromValues.some((value, i) => value !== toValues[i]);
-      if (differs) {
+      const fromValues = [...(fromProp.enum_values ?? [])];
+      const toValues = [...(toProp.enum_values ?? [])];
+      for (const value of [...fromValues, ...toValues]) {
+        if (typeof value !== "string") {
+          fail(
+            "MALFORMED_ONTOLOGY",
+            propPath,
+            `enum property "${safeEcho(key)}" of entity "${safeEcho(toEntity.name)}" carries a non-string enum value`,
+          );
+        }
+      }
+      const fromSorted = [...fromValues].sort(compareCodePoint);
+      const toSorted = [...toValues].sort(compareCodePoint);
+      const fromSet = new Set(fromSorted);
+      const toSet = new Set(toSorted);
+      // PostgreSQL cannot drop a value from an existing enum type: removed
+      // values are ALWAYS refused, even under allowDestructive.
+      const removed = fromSorted.filter((value) => !toSet.has(value));
+      if (removed.length > 0) {
         fail(
           "UNSUPPORTED_TYPE",
           propPath,
-          `enum values of field "${safeEcho(key)}" of entity "${safeEcho(toEntity.name)}" changed; existing-enum value migrations are deferred`,
+          `enum values of field "${safeEcho(key)}" of entity "${safeEcho(toEntity.name)}" were removed (${removed.map(safeEcho).join(", ")}); PostgreSQL cannot drop a value from an existing enum type`,
         );
+      }
+      const added = toSorted.filter((value) => !fromSet.has(value));
+      if (added.length > 0) {
+        if (toSorted.length > MAX_ENUM_VALUES) {
+          fail(
+            "BOUNDS_EXCEEDED",
+            propPath,
+            `enum property "${safeEcho(key)}" of entity "${safeEcho(toEntity.name)}" would hold ${toSorted.length} values, exceeding MAX_ENUM_VALUES (${MAX_ENUM_VALUES})`,
+          );
+        }
+        const enumId = enumTypeId(tableId, key);
+        checkSqlIdentifier(
+          enumId,
+          propPath,
+          `enum type name "${safeEcho(enumId)}"`,
+        );
+        for (const value of added) {
+          statements.push(
+            `ALTER TYPE "${enumId}" ADD VALUE ${sqlStringLiteral(value)};`,
+          );
+        }
+        changes.push({
+          kind: "add_enum_value",
+          entity: toEntity.name,
+          tableId,
+          field: key,
+          destructive: false,
+        });
       }
     }
   }
@@ -1080,16 +1593,9 @@ function buildPlan(
     );
   }
 
-  // -- out of scope: link diffs --------------------------------------------
-  const fromLinks = canonicalJson(fromCanonical.links);
-  const toLinks = canonicalJson(toCanonical.links);
-  if (fromLinks !== toLinks) {
-    fail(
-      "UNSUPPORTED_TYPE",
-      "links",
-      "link migrations are not supported in this lane",
-    );
-  }
+  // -- link records: structural validation (both documents, fail closed) ----
+  const fromLinks = indexLinks(fromCanonical.links, "from");
+  const toLinks = indexLinks(toCanonical.links, "to");
 
   // -- shared SQL-name registry, seeded with the EXISTING database schema ---
   const registry = new SqlNameRegistry();
@@ -1141,6 +1647,10 @@ function buildPlan(
 
   // -- diff walk -------------------------------------------------------------
   const statements: string[] = [];
+  // Link drops and entity-table drops are held apart so the emitted SQL
+  // orders every link drop (incl. junction tables) BEFORE the entity drops.
+  const linkDropStatements: string[] = [];
+  const entityDropStatements: string[] = [];
   const changes: OntologyMigrationChange[] = [];
   for (const tableId of tableIds) {
     const fromEntity = fromByTableId.get(tableId);
@@ -1148,7 +1658,12 @@ function buildPlan(
     if (fromEntity === undefined && toEntity !== undefined) {
       emitCreateTable(statements, changes, registry, toEntity);
     } else if (fromEntity !== undefined && toEntity === undefined) {
-      emitDropTable(statements, changes, allowDestructive, fromEntity);
+      emitDropTable(
+        entityDropStatements,
+        changes,
+        allowDestructive,
+        fromEntity,
+      );
     } else if (fromEntity !== undefined && toEntity !== undefined) {
       diffEntityFields(
         statements,
@@ -1161,6 +1676,23 @@ function buildPlan(
       );
     }
   }
+
+  // -- link diffs (added / dropped / changed) -------------------------------
+  diffLinks(
+    statements,
+    linkDropStatements,
+    changes,
+    registry,
+    allowDestructive,
+    fromLinks,
+    toLinks,
+    fromByTableId,
+    toByTableId,
+  );
+  // Final statement order: entity creates/alters, then link drops (junction
+  // tables first, redundant FK-column drops on dropped holder tables
+  // already skipped), then the entity-table drops, then link adds.
+  statements.push(...linkDropStatements, ...entityDropStatements);
 
   // -- deterministic file ----------------------------------------------------
   const content =
@@ -1175,13 +1707,16 @@ function buildPlan(
 }
 
 /**
- * Diff two VALIDATED ontology ASTs at the entity and field level and emit a
- * deterministic PostgreSQL migration file. Never throws: every refusal is a
- * typed `err(OntologyCodecError)`. Link diffs, field type changes, and
- * existing-enum value diffs are out of scope and refused with
- * `UNSUPPORTED_TYPE`; destructive entity/field removals are refused with
- * `DESTRUCTIVE_CHANGE_REFUSED` unless explicitly authorised via
- * `options.allowDestructive`.
+ * Diff two VALIDATED ontology ASTs at the entity, field, link, and
+ * existing-enum-value level and emit a deterministic PostgreSQL migration
+ * file. Never throws: every refusal is a typed `err(OntologyCodecError)`.
+ * Added links emit FK columns or junction tables; dropped links are refused
+ * with `DESTRUCTIVE_CHANGE_REFUSED` unless explicitly authorised via
+ * `options.allowDestructive`; changed links are refused with
+ * `UNSUPPORTED_TYPE`. Added enum values emit `ALTER TYPE ... ADD VALUE`;
+ * removed enum values are always refused with `UNSUPPORTED_TYPE`. Field type
+ * changes and destructive entity/field removals are refused unless
+ * authorised via `options.allowDestructive`.
  */
 export function diffOntologyMigrations(
   fromDoc: Validated<OntologyDocument>,
