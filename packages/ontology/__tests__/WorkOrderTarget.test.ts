@@ -127,7 +127,7 @@ function buildGroupingFixture(reverse: boolean): string {
             scope: "entity",
             field: "decision",
             op: "in",
-            value: ["approved", "rejected"],
+            value: list(["approved", "rejected"]),
           },
           { scope: "target", field: "entry_id", op: "eq", value: "INV-1" },
         ]),
@@ -384,8 +384,27 @@ describe("compileWorkOrders", () => {
         "MALFORMED_ONTOLOGY",
       );
     }
-    // Compilation is only ever reachable for successfully decoded documents.
+    // Compilation is only ever reachable for successfully decoded documents:
+    // a refusal carries no value, so there is nothing to feed the emitter.
     if (result.success) throw new Error("hostile source must not decode");
+    expect("value" in result && result.value !== undefined).toBe(false);
+
+    // The emitter is pinned to the codec's branded output: it accepts ONLY a
+    // `Validated<OntologyDocument>` — the exact wrapper `decodeOntologySource`
+    // returns on success. Feeding a raw (unvalidated) ontology document must
+    // fail to typecheck (the @ts-expect-error below stops compiling if the
+    // signature is widened to raw documents) and must be refused at runtime.
+    const rawDoc: OntologyDocument = {
+      schema_version: "1.0",
+      access: { roles: { operator: ["general"] } },
+      entities: [],
+      links: [],
+      kinetic_actions: [],
+    };
+    expect(() => {
+      // @ts-expect-error — raw documents are not Validated<OntologyDocument>
+      compileWorkOrders(rawDoc);
+    }).toThrow(OntologyCodecError);
   });
 
   it("encodes hostile ontology strings as inert data inside an unbreakable fenced block", () => {
