@@ -64,6 +64,11 @@ export {
   createPostgresTargetEmitter,
   type PostgresTargetEmitterOptions,
 } from "./core/PostgresTargetEmitter.js";
+export type {
+  OntologyPreview,
+  OntologyPreviewSummary,
+} from "./core/OntologyPreview.js";
+export { buildOntologyPreview } from "./core/OntologyPreview.js";
 export { decodeOntologyFromNode } from "./adapters/node/index.js";
 export {
   compileWorkOrders,
