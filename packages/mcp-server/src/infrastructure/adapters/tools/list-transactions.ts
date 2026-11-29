@@ -13,13 +13,19 @@ const POLLUTING_KEYS: ReadonlySet<string> = new Set([
   "prototype",
 ]);
 
+const ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  "status",
+  "limit",
+  "offset",
+]);
+
 type PlainObject = Record<string, unknown>;
 
 /**
- * Structural check for a plain data object: own enumerable string-keyed data
- * properties only, a null or `Object.prototype` prototype, no arrays or
- * array-like shapes, no accessors, and no reserved keys. Getters are never
- * invoked.
+ * Structural check for a plain data object: own string-keyed and symbol-keyed
+ * data properties only, enumerable or not, a null or `Object.prototype`
+ * prototype, no arrays or array-like shapes, no accessors, no symbols, and no
+ * reserved or unexpected keys. Getters are never invoked.
  */
 function isPlainObject(value: unknown): value is PlainObject {
   if (typeof value !== "object" || value === null) return false;
@@ -27,11 +33,10 @@ function isPlainObject(value: unknown): value is PlainObject {
   const proto: unknown = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return false;
   const record = value as PlainObject;
-  for (const key of Object.keys(record)) {
+  for (const key of Reflect.ownKeys(record)) {
+    if (typeof key === "symbol") return false;
     if (POLLUTING_KEYS.has(key)) return false;
-    if (key === "length" && Object.prototype.hasOwnProperty.call(record, key)) {
-      return false;
-    }
+    if (!ALLOWED_KEYS.has(key)) return false;
     const descriptor = Object.getOwnPropertyDescriptor(record, key);
     if (descriptor === undefined) return false;
     if (typeof descriptor.get === "function") return false;

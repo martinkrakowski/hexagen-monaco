@@ -86,6 +86,25 @@ describe("ListTransactionsToolUseCase", () => {
     if (!result.success) expect(result.error).toBeInstanceOf(Error);
   });
 
+  it("refuses_non_enumerable_getter_fields_without_invoking_them", async () => {
+    const useCase = new ListTransactionsToolUseCase(makeManager(() => []));
+    for (const field of ["status", "limit", "offset"] as const) {
+      let getterCalls = 0;
+      const input: Record<string, unknown> = {};
+      Object.defineProperty(input, field, {
+        get() {
+          getterCalls += 1;
+          return field === "status" ? "pending" : 1;
+        },
+        enumerable: false,
+      });
+      const result = await useCase.execute(input as never);
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error).toBeInstanceOf(Error);
+      expect(getterCalls).toBe(0);
+    }
+  });
+
   it("refuses_invalid_status_filter", async () => {
     const useCase = new ListTransactionsToolUseCase(makeManager(() => ITEMS));
     for (const status of ["failed", "unknown", "", 42, null]) {

@@ -61,6 +61,25 @@ describe("listTransactionsTool.handler", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("handler_refuses_non_enumerable_getter_fields_without_invoking_them", async () => {
+    for (const field of ["status", "limit", "offset"] as const) {
+      const { deps, execute } = makeDeps();
+      let getterCalls = 0;
+      const args: Record<string, unknown> = {};
+      Object.defineProperty(args, field, {
+        get() {
+          getterCalls += 1;
+          return field === "status" ? "pending" : 1;
+        },
+        enumerable: false,
+      });
+      const response = await listTransactionsTool.handler(args, deps);
+      expect(response.isError).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(getterCalls).toBe(0);
+    }
+  });
+
   it("handler_refuses_invalid_status_and_pagination_bounds", async () => {
     for (const args of [
       { status: "failed" },
