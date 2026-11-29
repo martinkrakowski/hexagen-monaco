@@ -18,7 +18,10 @@ import type {
   MCPServerAdapterDependencies,
   ManifestRemovalToolDependencies,
 } from "../../src/infrastructure/adapters/mcp-server.types.js";
-import { allTools, toolRegistry } from "../../src/infrastructure/adapters/tools/registry.js";
+import {
+  allTools,
+  toolRegistry,
+} from "../../src/infrastructure/adapters/tools/registry.js";
 import { RemoveAdapterToolUseCase } from "../../src/application/use-cases/remove-adapter-tool.use-case.js";
 import { RemoveDependencyToolUseCase } from "../../src/application/use-cases/remove-dependency-tool.use-case.js";
 import { AcceptTransactionToolUseCase } from "../../src/application/use-cases/accept-transaction-tool.use-case.js";
@@ -43,8 +46,13 @@ const POLLUTING_KEY = "__" + "proto__"; // built at runtime, never a literal key
 
 class ManifestWriteSpy implements ManifestWritePort {
   writes: string[] = [];
-  removeAdapterCalls: Array<{ contextName: string; adapterName: string; portName: string }> = [];
-  removeDependencyCalls: Array<{ sourceModule: string; targetModule: string }> = [];
+  removeAdapterCalls: Array<{
+    contextName: string;
+    adapterName: string;
+    portName: string;
+  }> = [];
+  removeDependencyCalls: Array<{ sourceModule: string; targetModule: string }> =
+    [];
   removeAdapterResult: Result<{ removed: boolean }, Error> = {
     success: true,
     value: { removed: true },
@@ -190,10 +198,9 @@ function removalDeps(
   } as unknown as MCPServerAdapterDependencies;
 }
 
-function parseContent(result: { content: Array<{ text: string }> }): Record<
-  string,
-  unknown
-> {
+function parseContent(result: {
+  content: Array<{ text: string }>;
+}): Record<string, unknown> {
   return JSON.parse(result.content[0]!.text) as Record<string, unknown>;
 }
 
@@ -292,7 +299,12 @@ describe("hexagen_remove_adapter live proposal", () => {
     const pending = tm.list();
     assert.equal(pending.length, 1);
     const metadata = pending[0]!.metadata;
-    assert.ok(Object.prototype.hasOwnProperty.call(metadata, PENDING_MANIFEST_MUTATION_KEY));
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(
+        metadata,
+        PENDING_MANIFEST_MUTATION_KEY,
+      ),
+    );
     assert.equal(write.writes.length, 0);
     assert.equal(write.removeAdapterCalls.length, 0);
   });
@@ -323,7 +335,12 @@ describe("hexagen_remove_dependency live proposal", () => {
     const pending = tm.list();
     assert.equal(pending.length, 1);
     const metadata = pending[0]!.metadata;
-    assert.ok(Object.prototype.hasOwnProperty.call(metadata, PENDING_MANIFEST_MUTATION_KEY));
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(
+        metadata,
+        PENDING_MANIFEST_MUTATION_KEY,
+      ),
+    );
     assert.equal(write.writes.length, 0);
     assert.equal(write.removeDependencyCalls.length, 0);
   });
@@ -535,18 +552,29 @@ describe("grant enforcement on removal transactions", () => {
 
 describe("blank / missing required fields", () => {
   const blankCases: Array<[string, Record<string, unknown>]> = [
-    ["empty context_name", { context_name: "", adapter_name: "a", port_name: "p" }],
-    ["whitespace context_name", { context_name: "   ", adapter_name: "a", port_name: "p" }],
-    ["empty adapter_name", { context_name: "c", adapter_name: "", port_name: "p" }],
-    ["empty port_name", { context_name: "c", adapter_name: "a", port_name: " " }],
+    [
+      "empty context_name",
+      { context_name: "", adapter_name: "a", port_name: "p" },
+    ],
+    [
+      "whitespace context_name",
+      { context_name: "   ", adapter_name: "a", port_name: "p" },
+    ],
+    [
+      "empty adapter_name",
+      { context_name: "c", adapter_name: "", port_name: "p" },
+    ],
+    [
+      "empty port_name",
+      { context_name: "c", adapter_name: "a", port_name: " " },
+    ],
   ];
 
   for (const [title, args] of blankCases) {
     it(`hexagen_remove_adapter refuses a ${title}`, async () => {
-      const result = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
-        args,
-        removalDeps(),
-      );
+      const result = await toolRegistry
+        .get(REMOVE_ADAPTER)!
+        .handler(args, removalDeps());
       assert.equal(result.isError, true);
       assert.match(result.content[0]!.text, /are required/);
     });
@@ -560,10 +588,9 @@ describe("blank / missing required fields", () => {
 
   for (const [title, args] of blankDependencyCases) {
     it(`hexagen_remove_dependency refuses a ${title}`, async () => {
-      const result = await toolRegistry.get(REMOVE_DEPENDENCY)!.handler(
-        args,
-        removalDeps(),
-      );
+      const result = await toolRegistry
+        .get(REMOVE_DEPENDENCY)!
+        .handler(args, removalDeps());
       assert.equal(result.isError, true);
       assert.match(result.content[0]!.text, /are required/);
     });
