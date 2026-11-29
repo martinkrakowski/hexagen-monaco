@@ -573,10 +573,7 @@ describe("ontology answerability check (HXO10)", () => {
     revoke();
     let result: unknown;
     expect(() => {
-      result = checkAnswerability(
-        doc,
-        proxy as unknown as AnswerabilityQuery,
-      );
+      result = checkAnswerability(doc, proxy as unknown as AnswerabilityQuery);
     }).not.toThrow();
     const checked = result as ReturnType<typeof checkAnswerability>;
     if (checked.success) throw new Error("revoked proxy accepted");
@@ -613,16 +610,14 @@ describe("ontology answerability check (HXO10)", () => {
       "ownKeys",
       "getOwnPropertyDescriptor",
     ]) {
-      const itemProxy = new Proxy(
-        { kind: "entity", entity: "Customer" },
-        { [trap]: itemThrow } as ProxyHandler<Record<string, unknown>>,
-      );
+      const itemProxy = new Proxy({ kind: "entity", entity: "Customer" }, {
+        [trap]: itemThrow,
+      } as ProxyHandler<Record<string, unknown>>);
       let result: unknown;
       expect(() => {
-        result = checkAnswerability(
-          doc,
-          [itemProxy] as unknown as AnswerabilityQuery,
-        );
+        result = checkAnswerability(doc, [
+          itemProxy,
+        ] as unknown as AnswerabilityQuery);
       }).not.toThrow();
       const checked = result as ReturnType<typeof checkAnswerability>;
       if (checked.success) throw new Error(`item trap ${trap} accepted`);
@@ -673,17 +668,13 @@ describe("ontology answerability check (HXO10)", () => {
     let messageGetterInvoked = false;
     const messageThrowable = new Proxy([{ kind: "entity", entity: "C" }], {
       get: () => {
-        throw Object.defineProperty(
-          {},
-          "message",
-          {
-            get() {
-              messageGetterInvoked = true;
-              throw new Error("message getter invoked");
-            },
-            enumerable: true,
+        throw Object.defineProperty({}, "message", {
+          get() {
+            messageGetterInvoked = true;
+            throw new Error("message getter invoked");
           },
-        );
+          enumerable: true,
+        });
       },
     });
     let messageResult: unknown;
@@ -703,10 +694,7 @@ describe("ontology answerability check (HXO10)", () => {
 
   it("bounds_echoed_message_for_long_throwable_and_cyclic_value", async () => {
     const doc = await decodeFixture();
-    const assertBounded = (
-      result: unknown,
-      label: string,
-    ): void => {
+    const assertBounded = (result: unknown, label: string): void => {
       const checked = result as ReturnType<typeof checkAnswerability>;
       if (checked.success) throw new Error(`${label} accepted`);
       expect(checked.error).toBeInstanceOf(OntologyCodecError);
@@ -750,9 +738,7 @@ describe("ontology answerability check (HXO10)", () => {
     }).not.toThrow();
     assertBounded(cyclicResult, "cyclic value");
     // (c) A query array with an arbitrarily long all-digit extra key.
-    const longDigitKey: unknown[] = [
-      { kind: "entity", entity: "Customer" },
-    ];
+    const longDigitKey: unknown[] = [{ kind: "entity", entity: "Customer" }];
     Object.defineProperty(longDigitKey, "9".repeat(500), {
       value: 1,
       enumerable: true,
@@ -773,10 +759,9 @@ describe("ontology answerability check (HXO10)", () => {
     };
     let extraResult: unknown;
     expect(() => {
-      extraResult = checkAnswerability(
-        doc,
-        [longExtraItem] as unknown as AnswerabilityQuery,
-      );
+      extraResult = checkAnswerability(doc, [
+        longExtraItem,
+      ] as unknown as AnswerabilityQuery);
     }).not.toThrow();
     assertBounded(extraResult, "long extra key");
   });
