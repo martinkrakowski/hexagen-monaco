@@ -763,6 +763,27 @@ describe("structured provenance — refusals", () => {
     expect(serializeThrown.code).toBe("HOSTILE_INPUT");
   });
 
+  it("refuses_own_proto_key_in_forged_document", () => {
+    // A forged document can carry an own `__proto__` entry on a plain object
+    // (defineProperty bypasses the literal-key setter). Normalisation would
+    // silently drop the entry because the assignment hits the `__proto__`
+    // prototype setter, so the clone preflight refuses the own key outright.
+    const properties: Record<string, unknown> = { email: { type: "uuid" } };
+    Object.defineProperty(properties, "__proto__", {
+      value: { forged: { type: "string" } },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const entity = handBuiltEntity([tableEntry()]);
+    (entity as Record<string, unknown>).properties = properties;
+    const doc = handBuiltDoc(entity);
+    const normalizeThrown = normalizeError(doc);
+    expect(normalizeThrown.code).toBe("HOSTILE_INPUT");
+    const serializeThrown = serializeError(doc);
+    expect(serializeThrown.code).toBe("HOSTILE_INPUT");
+  });
+
   it("refuses_map_set_and_arraybuffer_in_ignored_field", () => {
     // structuredClone would copy Map, Set and ArrayBuffer without the clone
     // walk seeing their contents, so the preflight refuses them outright.

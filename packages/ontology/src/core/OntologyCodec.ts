@@ -2382,6 +2382,17 @@ function assertPlainData(
         "document is not plain data",
       );
     }
+    // An own prototype-polluting key on a plain object is refused outright:
+    // normalisation (and any later property assignment onto the clone) would
+    // hit the `__proto__` prototype setter, silently dropping the forged
+    // entry instead of propagating it. Reject before any descriptor read.
+    if (!Array.isArray(value) && POLLUTING_KEYS.has(key)) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
     const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
     if (descriptor !== undefined) {
       if ("get" in descriptor || "set" in descriptor) {
