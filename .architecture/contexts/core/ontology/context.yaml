@@ -45,6 +45,12 @@ layers:
       - McpReadToolEmitter
       - createMcpReadToolEmitter
       - compileMcpReadTools
+      - decodeSchemaSnapshot
+      - proposeLinks
+      - serializeLinkProposalReview
+      - SchemaSnapshot
+      - LinkProposal
+      - LinkProposalReviewDocument
   infrastructure:
     adapters:
       - decodeOntologyFromNode
