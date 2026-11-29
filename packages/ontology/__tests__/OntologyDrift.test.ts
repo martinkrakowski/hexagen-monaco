@@ -7,7 +7,15 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { fstatSync } from "node:fs";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as nodePath from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,6 +39,18 @@ import {
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, fstatSync: vi.fn(actual.fstatSync) };
+});
+
+// Passthrough mock of node:fs/promises: same contract — `open` is a spy so a
+// test can hand back a handle whose `stat` lies about the file size (the
+// ontology source growing after `handle.stat()`).
+const fsPromisesHolder = vi.hoisted(() => ({
+  actual: undefined as typeof import("node:fs/promises") | undefined,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  fsPromisesHolder.actual = actual;
+  return { ...actual, open: vi.fn(actual.open) };
 });
 
 const KNOWN_BOUNDED_CONTEXTS = new Set(["intake", "projects", "billing"]);
@@ -353,6 +373,61 @@ describe("ontology drift check (HXO7)", () => {
           ontologyPath: unknownCtx,
         });
         expectErr(unknown, "UNKNOWN_BOUNDED_CONTEXT");
+      } finally {
+        await outDir.cleanup();
+      }
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("drift_check_fails_closed_when_ontology_source_grows_past_the_limit_after_stat", async () => {
+    const dir = await tempdir("source-growth");
+    try {
+      const outDir = await tempdir("out");
+      try {
+        // A source padded with JSON whitespace to EXACTLY MAX_ONTOLOGY_SOURCE_BYTES
+        // (an exact multiple of READ_CHUNK_BYTES), then grown by one byte.
+        // The faked stat reports the pre-growth size, so the only guard left
+        // is the bounded read itself: it must probe one byte past the limit
+        // and refuse with BOUNDS_EXCEEDED instead of decoding the first
+        // 256 KiB as a valid source.
+        const base = (await readFile(FIXTURE_PATH, "utf8")).trimEnd();
+        const stripped = base.slice(0, base.length - 1);
+        const padLength =
+          MAX_ONTOLOGY_SOURCE_BYTES -
+          Buffer.byteLength(stripped, "utf8") -
+          Buffer.byteLength("}", "utf8");
+        const grown = `${stripped}${" ".repeat(padLength)}}\n`;
+        const sourcePath = nodePath.join(dir.path, "grown.ontology.json");
+        await writeFile(sourcePath, grown);
+        expect(Buffer.byteLength(grown, "utf8")).toBe(
+          MAX_ONTOLOGY_SOURCE_BYTES + 1,
+        );
+
+        const statSpy = vi
+          .mocked(open)
+          .mockImplementationOnce(async (...args: Parameters<typeof open>) => {
+            const handle = (await fsPromisesHolder.actual?.open(
+              ...args,
+            )) as FileHandle;
+            const fake = Object.create(handle) as FileHandle;
+            const fakeStat = {
+              isFile: () => true,
+              size: MAX_ONTOLOGY_SOURCE_BYTES,
+            };
+            fake.stat = (async () => fakeStat) as unknown as typeof fake.stat;
+            return fake;
+          });
+        try {
+          const result = await checkOntologyDiskDrift({
+            ...diskDriftOptions(outDir.path),
+            ontologyPath: sourcePath,
+          });
+          expectErr(result, "BOUNDS_EXCEEDED");
+        } finally {
+          statSpy.mockRestore();
+        }
       } finally {
         await outDir.cleanup();
       }

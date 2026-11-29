@@ -160,7 +160,13 @@ async function readOntologySourcePinned(
       }
       chunks.push(chunk.subarray(0, bytesRead));
       at += bytesRead;
-      if (total >= MAX_ONTOLOGY_SOURCE_BYTES) break;
+      // Probe one byte past the limit: a file that grows after `stat()` must
+      // be detected here (total > MAX → BOUNDS_EXCEEDED above) rather than
+      // having its first MAX bytes silently accepted as a valid source.
+      // Probe one byte past the limit: a file that grows after `stat()` must
+      // be detected here (total > MAX → BOUNDS_EXCEEDED above) rather than
+      // having its first MAX bytes silently accepted as a valid source.
+      if (total >= MAX_ONTOLOGY_SOURCE_BYTES + 1) break;
     }
     return ok(Buffer.concat(chunks).toString("utf8"));
   } finally {
