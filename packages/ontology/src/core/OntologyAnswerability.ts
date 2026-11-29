@@ -90,6 +90,64 @@ const POLLUTING_KEYS: ReadonlySet<string> = new Set([
   "prototype",
 ]);
 
+const MAX_ECHO_LENGTH = 64;
+
+/**
+ * Bound and sanitise text destined for an error message: control characters
+ * are stripped and the result is capped at `MAX_ECHO_LENGTH` characters.
+ */
+function truncateText(text: string): string {
+  let out = "";
+  for (const char of text) {
+    if (out.length >= MAX_ECHO_LENGTH) return `${out}...`;
+    const code = char.codePointAt(0) ?? 0;
+    if (
+      code < 0x20 ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      continue;
+    }
+    out += char;
+  }
+  return out;
+}
+
+/**
+ * Render an untrusted thrown value as bounded text for an error message.
+ * Never invokes getters, `String()`, or `instanceof` — object values are
+ * inspected through own-property descriptors only.
+ */
+function safeEcho(value: unknown): string {
+  if (typeof value === "string") return truncateText(value);
+  if (value === null) return "null";
+  if (value === undefined) return "undefined";
+  if (
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  ) {
+    return truncateText(String(value));
+  }
+  if (typeof value === "symbol") return "[symbol]";
+  if (typeof value === "function") return "[function]";
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, "message");
+    if (
+      descriptor !== undefined &&
+      descriptor.get === undefined &&
+      descriptor.set === undefined &&
+      typeof descriptor.value === "string"
+    ) {
+      return truncateText(descriptor.value);
+    }
+  } catch {
+    return "[unreadable object]";
+  }
+  return "[object]";
+}
+
 /**
  * Read the own data property `key` of `item` without invoking any getter.
  * Refuses (returns `err`): a missing own property, an accessor (getter or
@@ -110,7 +168,7 @@ function readOwnData(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         path,
-        `descriptor read threw at ${path}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        `descriptor read threw at ${path}: ${safeEcho(cause)}`,
       ),
     );
   }
@@ -233,7 +291,7 @@ function parseQuery(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         "query",
-        `own-key enumeration of "query" threw: ${cause instanceof Error ? cause.message : String(cause)}`,
+        `own-key enumeration of "query" threw: ${safeEcho(cause)}`,
       ),
     );
   }
@@ -245,7 +303,7 @@ function parseQuery(
         new OntologyCodecError(
           "PROTOTYPE_POLLUTION",
           "query",
-          `query array carries polluting own key ${JSON.stringify(String(key))}`,
+          `query array carries polluting own key ${safeEcho(key)}`,
         ),
       );
     }
@@ -255,7 +313,7 @@ function parseQuery(
           new OntologyCodecError(
             "HOSTILE_INPUT",
             "query",
-            `query array carries a symbol own key: ${String(key)}`,
+            `query array carries a symbol own key: ${safeEcho(key)}`,
           ),
         );
       }
@@ -264,7 +322,7 @@ function parseQuery(
           new OntologyCodecError(
             "HOSTILE_INPUT",
             "query",
-            `query array is sparse: index ${String(key)} is outside the declared length ${length}`,
+            `query array is sparse: index ${safeEcho(key)} is outside the declared length ${length}`,
           ),
         );
       }
@@ -272,7 +330,7 @@ function parseQuery(
         new OntologyCodecError(
           "HOSTILE_INPUT",
           "query",
-          `query array carries an extra own key ${JSON.stringify(String(key))}`,
+          `query array carries an extra own key ${safeEcho(key)}`,
         ),
       );
     }
@@ -338,7 +396,7 @@ function parseQuery(
         new OntologyCodecError(
           "HOSTILE_INPUT",
           itemPath,
-          `prototype read threw at ${itemPath}: ${cause instanceof Error ? cause.message : String(cause)}`,
+          `prototype read threw at ${itemPath}: ${safeEcho(cause)}`,
         ),
       );
     }
@@ -360,7 +418,7 @@ function parseQuery(
         new OntologyCodecError(
           "HOSTILE_INPUT",
           itemPath,
-          `own-key enumeration threw at ${itemPath}: ${cause instanceof Error ? cause.message : String(cause)}`,
+          `own-key enumeration threw at ${itemPath}: ${safeEcho(cause)}`,
         ),
       );
     }
@@ -388,7 +446,7 @@ function parseQuery(
         new OntologyCodecError(
           "UNSUPPORTED_TYPE",
           `${itemPath}.kind`,
-          `unknown reference kind ${JSON.stringify(kind)} at ${itemPath}.kind`,
+          `unknown reference kind ${safeEcho(kind)} at ${itemPath}.kind`,
         ),
       );
     }
@@ -400,7 +458,7 @@ function parseQuery(
           new OntologyCodecError(
             "HOSTILE_INPUT",
             itemPath,
-            `item at ${itemPath} carries a symbol own key: ${String(key)}`,
+            `item at ${itemPath} carries a symbol own key: ${safeEcho(key)}`,
           ),
         );
       }
@@ -419,7 +477,7 @@ function parseQuery(
           new OntologyCodecError(
             "HOSTILE_INPUT",
             itemPath,
-            `item at ${itemPath} carries key ${JSON.stringify(name)} which is not allowed for kind ${JSON.stringify(kind)}`,
+            `item at ${itemPath} carries key ${safeEcho(name)} which is not allowed for kind ${safeEcho(kind)}`,
           ),
         );
       }
@@ -527,13 +585,18 @@ export function checkAnswerability(
   let normalized: Validated<OntologyDocument>;
   try {
     normalized = normalizeOntologyAst(doc);
-  } catch (cause) {
-    if (cause instanceof OntologyCodecError) return err(cause);
+  } catch (caught) {
+    const cause = caught;
+    try {
+      if (cause instanceof OntologyCodecError) return err(cause);
+    } catch {
+      // `instanceof` itself refused — fall through to the bounded echo.
+    }
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         "ontology",
-        `normalisation refused: ${cause instanceof Error ? cause.message : String(cause)}`,
+        `normalisation refused: ${safeEcho(cause)}`,
       ),
     );
   }
@@ -559,7 +622,18 @@ export function checkAnswerability(
     roleGroups = ast.access.roles[roleName];
   }
 
-  const queryResult = parseQuery(query);
+  let queryResult: Result<readonly AnswerabilityRef[], OntologyCodecError>;
+  try {
+    queryResult = parseQuery(query);
+  } catch (cause) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "query",
+        `query inspection refused: ${safeEcho(cause)}`,
+      ),
+    );
+  }
   if (!queryResult.success) return err(queryResult.error);
 
   const byName = new Map<string, OntologyDocument["entities"][number]>();

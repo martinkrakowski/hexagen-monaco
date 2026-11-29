@@ -277,6 +277,28 @@ describe("ontology answerability check (HXO10)", () => {
       result.error.code,
     );
     expect(result.error.path).toMatch(/^ontology/);
+    // A normaliser throw whose throwable is itself a Proxy refusing every
+    // reflective access must be refused too, without throwing.
+    const proxyThrowableDoc = new Proxy(
+      {} as unknown as Validated<OntologyDocument>,
+      {
+        getPrototypeOf() {
+          throw refusingThrowable();
+        },
+        getOwnPropertyDescriptor() {
+          throw refusingThrowable();
+        },
+      },
+    );
+    let proxyResult: unknown;
+    expect(() => {
+      proxyResult = checkAnswerability(proxyThrowableDoc, FULL_QUERY);
+    }).not.toThrow();
+    const proxyChecked = proxyResult as ReturnType<typeof checkAnswerability>;
+    if (proxyChecked.success) throw new Error("proxy throwable doc accepted");
+    expect(proxyChecked.error).toBeInstanceOf(OntologyCodecError);
+    expect(proxyChecked.error.code).toBe("HOSTILE_INPUT");
+    expect(proxyChecked.error.path).toMatch(/^ontology/);
   });
 
   it("refuses_null_and_non_array_query", async () => {
@@ -527,5 +549,235 @@ describe("ontology answerability check (HXO10)", () => {
       "INVALID_IDENTIFIER",
     );
     expectErr(checkAnswerability(doc, FULL_QUERY, ""), "MALFORMED_ONTOLOGY");
+  });
+
+  /** A throwable that refuses every reflective access on itself. */
+  function refusingThrowable(): unknown {
+    const refuse = (): never => {
+      throw new Error("trap refused");
+    };
+    return new Proxy(
+      {},
+      {
+        getPrototypeOf: refuse,
+        get: refuse,
+        ownKeys: refuse,
+        getOwnPropertyDescriptor: refuse,
+      },
+    );
+  }
+
+  it("refuses_revoked_proxy_query_without_throwing", async () => {
+    const doc = await decodeFixture();
+    const { proxy, revoke } = Proxy.revocable([], {});
+    revoke();
+    let result: unknown;
+    expect(() => {
+      result = checkAnswerability(
+        doc,
+        proxy as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    const checked = result as ReturnType<typeof checkAnswerability>;
+    if (checked.success) throw new Error("revoked proxy accepted");
+    expect(checked.error).toBeInstanceOf(OntologyCodecError);
+    expect(checked.error.code).toBe("HOSTILE_INPUT");
+    expect(checked.error.path).toBe("query");
+  });
+
+  it("refuses_proxy_query_with_throwing_traps_without_throwing", async () => {
+    const doc = await decodeFixture();
+    const throwing = (): never => {
+      throw new Error("trap refused");
+    };
+    const withTrap = (trap: PropertyKey): AnswerabilityQuery =>
+      new Proxy([{ kind: "entity", entity: "Customer" }], {
+        [trap]: throwing,
+      } as ProxyHandler<unknown[]>) as unknown as AnswerabilityQuery;
+    for (const trap of ["get", "ownKeys", "getOwnPropertyDescriptor"]) {
+      let result: unknown;
+      expect(() => {
+        result = checkAnswerability(doc, withTrap(trap));
+      }).not.toThrow();
+      const checked = result as ReturnType<typeof checkAnswerability>;
+      if (checked.success) throw new Error(`trap ${String(trap)} accepted`);
+      expect(checked.error).toBeInstanceOf(OntologyCodecError);
+      expect(checked.error.code).toBe("HOSTILE_INPUT");
+    }
+    // Item-level traps.
+    const itemThrow = (): never => {
+      throw new Error("trap refused");
+    };
+    for (const trap of [
+      "getPrototypeOf",
+      "ownKeys",
+      "getOwnPropertyDescriptor",
+    ]) {
+      const itemProxy = new Proxy(
+        { kind: "entity", entity: "Customer" },
+        { [trap]: itemThrow } as ProxyHandler<Record<string, unknown>>,
+      );
+      let result: unknown;
+      expect(() => {
+        result = checkAnswerability(
+          doc,
+          [itemProxy] as unknown as AnswerabilityQuery,
+        );
+      }).not.toThrow();
+      const checked = result as ReturnType<typeof checkAnswerability>;
+      if (checked.success) throw new Error(`item trap ${trap} accepted`);
+      expect(checked.error).toBeInstanceOf(OntologyCodecError);
+      expect(checked.error.code).toBe("HOSTILE_INPUT");
+    }
+  });
+
+  it("refuses_object_with_throwing_getter_and_proxy_throwable", async () => {
+    const doc = await decodeFixture();
+    // (a) A query item carrying a throwing getter property — the getter is
+    // never invoked; the accessor is refused instead.
+    let getterInvoked = false;
+    const item: Record<string, unknown> = { kind: "entity" };
+    Object.defineProperty(item, "entity", {
+      get() {
+        getterInvoked = true;
+        throw new Error("getter invoked");
+      },
+      enumerable: true,
+    });
+    const getterResult = checkAnswerability(doc, [
+      item,
+    ] as unknown as AnswerabilityQuery);
+    if (getterResult.success) throw new Error("getter item accepted");
+    expect(getterResult.error.code).toBe("HOSTILE_INPUT");
+    expect(getterInvoked).toBe(false);
+    // (b) A Proxy query whose get trap throws a Proxy throwable refusing
+    // every reflective access.
+    const proxyThrowable = new Proxy([{ kind: "entity", entity: "C" }], {
+      get: () => {
+        throw refusingThrowable();
+      },
+    });
+    let proxyResult: unknown;
+    expect(() => {
+      proxyResult = checkAnswerability(
+        doc,
+        proxyThrowable as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    const proxyChecked = proxyResult as ReturnType<typeof checkAnswerability>;
+    if (proxyChecked.success) throw new Error("proxy throwable accepted");
+    expect(proxyChecked.error).toBeInstanceOf(OntologyCodecError);
+    expect(proxyChecked.error.code).toBe("HOSTILE_INPUT");
+    // (c) A Proxy query whose get trap throws an object with a throwing
+    // `message` getter — the getter is never invoked.
+    let messageGetterInvoked = false;
+    const messageThrowable = new Proxy([{ kind: "entity", entity: "C" }], {
+      get: () => {
+        throw Object.defineProperty(
+          {},
+          "message",
+          {
+            get() {
+              messageGetterInvoked = true;
+              throw new Error("message getter invoked");
+            },
+            enumerable: true,
+          },
+        );
+      },
+    });
+    let messageResult: unknown;
+    expect(() => {
+      messageResult = checkAnswerability(
+        doc,
+        messageThrowable as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    const messageChecked = messageResult as ReturnType<
+      typeof checkAnswerability
+    >;
+    if (messageChecked.success) throw new Error("message throwable accepted");
+    expect(messageChecked.error.code).toBe("HOSTILE_INPUT");
+    expect(messageGetterInvoked).toBe(false);
+  });
+
+  it("bounds_echoed_message_for_long_throwable_and_cyclic_value", async () => {
+    const doc = await decodeFixture();
+    const assertBounded = (
+      result: unknown,
+      label: string,
+    ): void => {
+      const checked = result as ReturnType<typeof checkAnswerability>;
+      if (checked.success) throw new Error(`${label} accepted`);
+      expect(checked.error).toBeInstanceOf(OntologyCodecError);
+      expect(checked.error.code).toBe("HOSTILE_INPUT");
+      expect(checked.error.message.length).toBeLessThanOrEqual(256);
+    };
+    // (a) A trap throwing a 100k-character message.
+    const longMessageQuery = new Proxy([{ kind: "entity", entity: "C" }], {
+      get: () => {
+        throw new Error("a".repeat(100_000));
+      },
+    });
+    let longResult: unknown;
+    expect(() => {
+      longResult = checkAnswerability(
+        doc,
+        longMessageQuery as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    assertBounded(longResult, "long message");
+    // (b) A trap throwing a cyclic object whose string conversion throws.
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    Object.defineProperty(cyclic, Symbol.toPrimitive, {
+      value: () => {
+        throw new Error("unconvertible");
+      },
+      enumerable: true,
+    });
+    const cyclicQuery = new Proxy([{ kind: "entity", entity: "C" }], {
+      get: () => {
+        throw cyclic;
+      },
+    });
+    let cyclicResult: unknown;
+    expect(() => {
+      cyclicResult = checkAnswerability(
+        doc,
+        cyclicQuery as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    assertBounded(cyclicResult, "cyclic value");
+    // (c) A query array with an arbitrarily long all-digit extra key.
+    const longDigitKey: unknown[] = [
+      { kind: "entity", entity: "Customer" },
+    ];
+    Object.defineProperty(longDigitKey, "9".repeat(500), {
+      value: 1,
+      enumerable: true,
+    });
+    let digitResult: unknown;
+    expect(() => {
+      digitResult = checkAnswerability(
+        doc,
+        longDigitKey as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    assertBounded(digitResult, "long all-digit key");
+    // (d) A query item with an arbitrarily long extra key.
+    const longExtraItem = {
+      kind: "entity",
+      entity: "Customer",
+      ["k".repeat(500)]: 1,
+    };
+    let extraResult: unknown;
+    expect(() => {
+      extraResult = checkAnswerability(
+        doc,
+        [longExtraItem] as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    assertBounded(extraResult, "long extra key");
   });
 });
