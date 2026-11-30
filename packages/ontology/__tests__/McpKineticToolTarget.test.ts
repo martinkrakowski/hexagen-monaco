@@ -839,7 +839,7 @@ describe("McpKineticToolTarget — fail-closed refusals", () => {
     );
   });
 
-  it("validates_in_list_values_element_by_element_with_MALFORMED_ONTOLOGY", () => {
+  it("validates_in_list_values_element_by_element_with_HOSTILE_INPUT", () => {
     // `[true]` — every element must be a string or a finite number.
     const booleanElement = markValidated(
       kineticDoc([
@@ -852,7 +852,7 @@ describe("McpKineticToolTarget — fail-closed refusals", () => {
     );
     expectErr(
       compileMcpKineticTools(booleanElement, { isProxy: types.isProxy }),
-      "MALFORMED_ONTOLOGY",
+      "HOSTILE_INPUT",
     );
 
     // A sparse `in` list is refused.
@@ -869,7 +869,7 @@ describe("McpKineticToolTarget — fail-closed refusals", () => {
     );
     expectErr(
       compileMcpKineticTools(sparse, { isProxy: types.isProxy }),
-      "MALFORMED_ONTOLOGY",
+      "HOSTILE_INPUT",
     );
 
     // A hostiled `in` list: an own `every` method returning true and a
