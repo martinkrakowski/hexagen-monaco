@@ -19,12 +19,7 @@ import type {
   Result,
   Validated,
 } from "./OntologyAst.js";
-import {
-  err,
-  isValidated,
-  ok,
-  OntologyCodecError,
-} from "./OntologyAst.js";
+import { err, isValidated, ok, OntologyCodecError } from "./OntologyAst.js";
 import {
   compareCodePoint,
   MAX_OBJECT_FIELDS,
@@ -48,12 +43,18 @@ import {
 } from "./OntologyCertification.js";
 import { diffOntologyMigrations } from "./OntologyMigration.js";
 import { createPostgresTargetEmitter } from "./PostgresTargetEmitter.js";
-import { compileMcpReadTools, createMcpReadToolEmitter } from "./McpReadToolTarget.js";
+import {
+  compileMcpReadTools,
+  createMcpReadToolEmitter,
+} from "./McpReadToolTarget.js";
 import {
   compileMcpKineticTools,
   createMcpKineticToolEmitter,
 } from "./McpKineticToolTarget.js";
-import { DEFAULT_ROLE_CLAIM, DEFAULT_TENANT_CLAIM } from "./PostgresRlsPolicies.js";
+import {
+  DEFAULT_ROLE_CLAIM,
+  DEFAULT_TENANT_CLAIM,
+} from "./PostgresRlsPolicies.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -181,12 +182,11 @@ function validateAndNormalize(
 }
 
 /** Readable roles for one sensitivity group, code-point sorted. */
-function readableRoles(
-  doc: OntologyDocument,
-  group: string,
-): string[] {
+function readableRoles(doc: OntologyDocument, group: string): string[] {
   return Object.keys(doc.access.roles)
-    .filter((role) => (doc.access.roles[role] as readonly string[]).includes(group))
+    .filter((role) =>
+      (doc.access.roles[role] as readonly string[]).includes(group),
+    )
     .sort(compareCodePoint);
 }
 
@@ -208,7 +208,10 @@ function tenantPolicySignature(doc: OntologyDocument): string {
 }
 
 /** Deterministic signature of the generated role-read policy. */
-function rolePolicySignature(doc: OntologyDocument, entity: OntologyEntity): string {
+function rolePolicySignature(
+  doc: OntologyDocument,
+  entity: OntologyEntity,
+): string {
   return [
     effectiveClaims(doc).role,
     readableRoles(doc, entity.sensitivity_group).join(","),
@@ -227,7 +230,9 @@ function diffByKey(
     const afterValue = after.get(key);
     if (afterValue === undefined) {
       removed.push(key);
-    } else if (serializeBriefJson(beforeValue) !== serializeBriefJson(afterValue)) {
+    } else if (
+      serializeBriefJson(beforeValue) !== serializeBriefJson(afterValue)
+    ) {
       modified.push(key);
     }
   }
@@ -263,7 +268,11 @@ export function planOntologyChange(
   const clock: DecodeClock = clockResult.value;
 
   // Phase 1: validate and normalise both documents.
-  let budget = checkBudget(clock, MAX_CHANGE_PLAN_BUDGET_MS, "planOntologyChange");
+  let budget = checkBudget(
+    clock,
+    MAX_CHANGE_PLAN_BUDGET_MS,
+    "planOntologyChange",
+  );
   if (!budget.success) return budget;
   const beforeNormResult = validateAndNormalize(before, "before", isProxy);
   if (!beforeNormResult.success) return beforeNormResult;
@@ -305,11 +314,10 @@ export function planOntologyChange(
   // Phase 3: migration diff (reuses HXO9 `diffOntologyMigrations` directly).
   budget = checkBudget(clock, MAX_CHANGE_PLAN_BUDGET_MS, "planOntologyChange");
   if (!budget.success) return budget;
-  const migrationPlan = diffOntologyMigrations(
-    beforeNorm,
-    afterNorm,
-    { isProxy, allowDestructive: destructiveAllowances(beforeDoc, afterDoc) },
-  );
+  const migrationPlan = diffOntologyMigrations(beforeNorm, afterNorm, {
+    isProxy,
+    allowDestructive: destructiveAllowances(beforeDoc, afterDoc),
+  });
   if (!migrationPlan.success) return migrationPlan;
   const migrationChanges = migrationPlan.value.changes;
   if (migrationChanges.length > 0) {
@@ -486,9 +494,7 @@ function diffRlsPolicies(
       );
       continue;
     }
-    if (
-      tenantPolicySignature(beforeDoc) !== tenantPolicySignature(afterDoc)
-    ) {
+    if (tenantPolicySignature(beforeDoc) !== tenantPolicySignature(afterDoc)) {
       entries.push({ policy_name: tenantName, table, kind: "modified" });
     }
     if (
@@ -563,24 +569,25 @@ function diffCertifiedElements(
   const afterEntities = new Map(afterDoc.entities.map((e) => [e.name, e]));
   const demotedEntities = new Map(demotedDoc.entities.map((e) => [e.name, e]));
   for (const entity of beforeDoc.entities) {
-    if (effectiveCertificationStatus(entity.certification_status) !== "certified") {
-      continue;
-    }
+    const entityCertified =
+      effectiveCertificationStatus(entity.certification_status) === "certified";
     const afterEntity = afterEntities.get(entity.name);
     if (afterEntity === undefined) {
-      entries.push({
-        element_kind: "entity",
-        name: entity.name,
-        status_before: "certified",
-        reason: "removed",
-      });
-      continue;
-    }
-    if (
-      effectiveCertificationStatus(afterEntity.certification_status) === "draft" ||
-      effectiveCertificationStatus(
-        demotedEntities.get(entity.name)?.certification_status,
-      ) === "draft"
+      if (entityCertified) {
+        entries.push({
+          element_kind: "entity",
+          name: entity.name,
+          status_before: "certified",
+          reason: "removed",
+        });
+      }
+    } else if (
+      entityCertified &&
+      (effectiveCertificationStatus(afterEntity.certification_status) ===
+        "draft" ||
+        effectiveCertificationStatus(
+          demotedEntities.get(entity.name)?.certification_status,
+        ) === "draft")
     ) {
       entries.push({
         element_kind: "entity",
@@ -589,15 +596,17 @@ function diffCertifiedElements(
         reason: "changed",
       });
     }
-    // Properties of a certified entity.
+    // Certified properties are diffed independently of the parent entity's
+    // certification status — including when the parent entity was removed.
     const afterProps = (afterEntity?.properties ?? {}) as Readonly<
       Record<string, OntologyProperty>
     >;
-    const demotedProps = (demotedEntities.get(entity.name)?.properties ?? {}) as Readonly<
-      Record<string, OntologyProperty>
-    >;
+    const demotedProps = (demotedEntities.get(entity.name)?.properties ??
+      {}) as Readonly<Record<string, OntologyProperty>>;
     for (const [propKey, prop] of Object.entries(entity.properties)) {
-      if (effectiveCertificationStatus(prop.certification_status) !== "certified") {
+      if (
+        effectiveCertificationStatus(prop.certification_status) !== "certified"
+      ) {
         continue;
       }
       const afterProp = afterProps[propKey];
@@ -611,9 +620,11 @@ function diffCertifiedElements(
         continue;
       }
       if (
-        effectiveCertificationStatus(afterProp.certification_status) === "draft" ||
-        effectiveCertificationStatus(demotedProps[propKey]?.certification_status) ===
-          "draft"
+        effectiveCertificationStatus(afterProp.certification_status) ===
+          "draft" ||
+        effectiveCertificationStatus(
+          demotedProps[propKey]?.certification_status,
+        ) === "draft"
       ) {
         entries.push({
           element_kind: "property",
@@ -627,14 +638,25 @@ function diffCertifiedElements(
 
   const diffKind = (
     kind: CertifiedElementBlastEntry["element_kind"],
-    beforeItems: readonly { name: string; certification_status?: "draft" | "certified" }[],
-    afterItems: readonly { name: string; certification_status?: "draft" | "certified" }[],
-    demotedItems: readonly { name: string; certification_status?: "draft" | "certified" }[],
+    beforeItems: readonly {
+      name: string;
+      certification_status?: "draft" | "certified";
+    }[],
+    afterItems: readonly {
+      name: string;
+      certification_status?: "draft" | "certified";
+    }[],
+    demotedItems: readonly {
+      name: string;
+      certification_status?: "draft" | "certified";
+    }[],
   ): void => {
     const afterMap = new Map(afterItems.map((item) => [item.name, item]));
     const demotedMap = new Map(demotedItems.map((item) => [item.name, item]));
     for (const item of beforeItems) {
-      if (effectiveCertificationStatus(item.certification_status) !== "certified") {
+      if (
+        effectiveCertificationStatus(item.certification_status) !== "certified"
+      ) {
         continue;
       }
       const afterItem = afterMap.get(item.name);
@@ -648,9 +670,11 @@ function diffCertifiedElements(
         continue;
       }
       if (
-        effectiveCertificationStatus(afterItem.certification_status) === "draft" ||
-        effectiveCertificationStatus(demotedMap.get(item.name)?.certification_status) ===
-          "draft"
+        effectiveCertificationStatus(afterItem.certification_status) ===
+          "draft" ||
+        effectiveCertificationStatus(
+          demotedMap.get(item.name)?.certification_status,
+        ) === "draft"
       ) {
         entries.push({
           element_kind: kind,
@@ -662,12 +686,7 @@ function diffCertifiedElements(
     }
   };
 
-  diffKind(
-    "link",
-    beforeDoc.links,
-    afterDoc.links,
-    demotedDoc.links,
-  );
+  diffKind("link", beforeDoc.links, afterDoc.links, demotedDoc.links);
   diffKind(
     "kinetic_action",
     beforeDoc.kinetic_actions,
@@ -721,10 +740,16 @@ function widenedAccessGroupConsequences(
   for (const afterEntity of afterDoc.entities) {
     const beforeEntity = beforeEntityMap.get(afterEntity.name);
     if (beforeEntity === undefined) continue;
-    if (beforeEntity.sensitivity_group === afterEntity.sensitivity_group) continue;
-    const gained = readableRoles(afterDoc, afterEntity.sensitivity_group).filter(
+    if (beforeEntity.sensitivity_group === afterEntity.sensitivity_group)
+      continue;
+    const gained = readableRoles(
+      afterDoc,
+      afterEntity.sensitivity_group,
+    ).filter(
       (role) =>
-        !readableRoles(beforeDoc, beforeEntity.sensitivity_group).includes(role),
+        !readableRoles(beforeDoc, beforeEntity.sensitivity_group).includes(
+          role,
+        ),
     );
     if (gained.length > 0) {
       consequences.push({
@@ -758,7 +783,12 @@ function widenedAccessGroupConsequences(
 
 /** `new_destructive_migration` consequences from the HXO9 migration diff. */
 function destructiveMigrationConsequences(
-  changes: readonly { kind: string; entity: string; field?: string; destructive: boolean }[],
+  changes: readonly {
+    kind: string;
+    entity: string;
+    field?: string;
+    destructive: boolean;
+  }[],
 ): ChangeConsequence[] {
   const consequences: ChangeConsequence[] = [];
   for (const change of changes) {
@@ -872,18 +902,40 @@ function deepCopyPlanValue(
     }
     const out: unknown[] = [];
     for (let i = 0; i < value.length; i++) {
-      let element: { success: true; value: unknown } | { success: false; error: OntologyCodecError };
+      // Read each element through its own descriptor: a sparse index is a
+      // MALFORMED_ONTOLOGY refusal and an accessor is a HOSTILE_INPUT
+      // refusal — the getter is NEVER invoked.
+      let desc: PropertyDescriptor | undefined;
       try {
-        element = ok((value as unknown[])[i]);
+        desc = Object.getOwnPropertyDescriptor(value, String(i));
       } catch {
         return err(
           new OntologyCodecError(
             "HOSTILE_INPUT",
             path,
-            `reflection threw while reading array index ${i} at ${path}`,
+            `reflection threw while reading index ${i} of ${path}`,
           ),
         );
       }
+      if (!desc) {
+        return err(
+          new OntologyCodecError(
+            "MALFORMED_ONTOLOGY",
+            path,
+            `array at ${path} is sparse (missing index ${i})`,
+          ),
+        );
+      }
+      if ("get" in desc || "set" in desc) {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            path,
+            `element at ${path}[${i}] is an accessor (getters are never invoked)`,
+          ),
+        );
+      }
+      const element = ok(desc.value);
       if (!element.success) return element;
       const copied = deepCopyPlanValue(
         element.value,
@@ -945,7 +997,11 @@ export function serializeOntologyChangePlan(
         "HOSTILE_INPUT",
         "plan",
         `expected a plan object at plan, got ${
-          plan === null ? "null" : Array.isArray(plan) ? "an array" : typeof plan
+          plan === null
+            ? "null"
+            : Array.isArray(plan)
+              ? "an array"
+              : typeof plan
         }`,
       ),
     );

@@ -113,9 +113,7 @@ function beforeDoc(): Record<string, unknown> {
         certification_status: "certified",
         allowed_roles: ["operator"],
         payload: { note: { type: "string" } },
-        invariants: [
-          { scope: "entity", field: "note", op: "eq", value: "OK" },
-        ],
+        invariants: [{ scope: "entity", field: "note", op: "eq", value: "OK" }],
         requires_approval: true,
       },
       {
@@ -169,9 +167,7 @@ function afterDoc(): Record<string, unknown> {
         target: "Customer",
         allowed_roles: ["operator"],
         payload: { note: { type: "string" } },
-        invariants: [
-          { scope: "entity", field: "note", op: "eq", value: "OK" },
-        ],
+        invariants: [{ scope: "entity", field: "note", op: "eq", value: "OK" }],
         requires_approval: false,
       },
       {
@@ -181,9 +177,7 @@ function afterDoc(): Record<string, unknown> {
         certification_status: "certified",
         allowed_roles: ["operator", "viewer"],
         payload: { note: { type: "string" } },
-        invariants: [
-          { scope: "entity", field: "note", op: "eq", value: "OK" },
-        ],
+        invariants: [{ scope: "entity", field: "note", op: "eq", value: "OK" }],
         requires_approval: false,
       },
     ],
@@ -474,9 +468,7 @@ describe("planOntologyChange golden and byte-stability", () => {
       ["kinetic_action", "deploy", "changed"],
       ["kinetic_action", "purge", "removed"],
     ]);
-    expect(
-      report.consequences.map((c) => [c.kind, c.subject]),
-    ).toEqual([
+    expect(report.consequences.map((c) => [c.kind, c.subject])).toEqual([
       ["approval_gate_removed", "deploy"],
       ["new_destructive_migration", "drop_entity:AuditLog"],
       ["new_destructive_migration", "drop_field:Customer.legacy"],
@@ -488,6 +480,64 @@ describe("planOntologyChange golden and byte-stability", () => {
       report.certified_elements.every((c) => c.status_before === "certified"),
     ).toBe(true);
   });
+
+  it("reports certified properties independently of the parent entity's certification, including on removed entities", () => {
+    const before = decode({
+      schema_version: "1.0",
+      access: { roles: { operator: ["general"] } },
+      links: [],
+      kinetic_actions: [],
+      entities: [
+        {
+          name: "Widget",
+          bounded_context: "intake",
+          sensitivity_group: "general",
+          certification_status: "draft",
+          identity_keys: ["email"],
+          properties: {
+            email: { type: "uuid", certification_status: "certified" },
+            gone: { type: "string", certification_status: "certified" },
+          },
+        },
+        {
+          name: "Ghost",
+          bounded_context: "intake",
+          sensitivity_group: "general",
+          certification_status: "certified",
+          identity_keys: ["id"],
+          properties: {
+            id: { type: "uuid", certification_status: "certified" },
+          },
+        },
+      ],
+    });
+    const after = decode({
+      schema_version: "1.0",
+      access: { roles: { operator: ["general"] } },
+      links: [],
+      kinetic_actions: [],
+      entities: [
+        {
+          name: "Widget",
+          bounded_context: "intake",
+          sensitivity_group: "general",
+          certification_status: "draft",
+          identity_keys: ["email"],
+          properties: {
+            email: { type: "uuid", certification_status: "certified" },
+          },
+        },
+      ],
+    });
+    const report = plan(before, after);
+    expect(
+      report.certified_elements.map((c) => [c.element_kind, c.name, c.reason]),
+    ).toEqual([
+      ["entity", "Ghost", "removed"],
+      ["property", "Ghost.id", "removed"],
+      ["property", "Widget.gone", "removed"],
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -498,21 +548,22 @@ describe("planOntologyChange refusals", () => {
   it("refuses null, undefined, primitive, and array options", () => {
     const doc = decode(beforeDoc());
     for (const options of [null, undefined, "nope", 42, []]) {
-      expect(
-        refused(planOntologyChange(doc, doc, options as never)),
-      ).toBe("HOSTILE_INPUT");
+      expect(refused(planOntologyChange(doc, doc, options as never))).toBe(
+        "HOSTILE_INPUT",
+      );
     }
   });
 
   it("refuses options carrying prototype-polluting keys", () => {
     const doc = decode(beforeDoc());
-    const polluting = JSON.parse(
-      '{"constructor": 1}',
-    ) as Record<string, unknown>;
+    const polluting = JSON.parse('{"constructor": 1}') as Record<
+      string,
+      unknown
+    >;
     Object.defineProperty(polluting, "isProxy", { value: types.isProxy });
-    expect(
-      refused(planOntologyChange(doc, doc, polluting as never)),
-    ).toBe("PROTOTYPE_POLLUTION");
+    expect(refused(planOntologyChange(doc, doc, polluting as never))).toBe(
+      "PROTOTYPE_POLLUTION",
+    );
   });
 
   it("refuses a throwing isProxy getter, an accessor, and a non-function isProxy", () => {
@@ -535,9 +586,7 @@ describe("planOntologyChange refusals", () => {
       "HOSTILE_INPUT",
     );
     expect(
-      refused(
-        planOntologyChange(doc, doc, { isProxy: "nope" } as never),
-      ),
+      refused(planOntologyChange(doc, doc, { isProxy: "nope" } as never)),
     ).toBe("HOSTILE_INPUT");
   });
 
@@ -715,7 +764,9 @@ describe("serializeOntologyChangePlan refusals", () => {
       },
     });
     expect(
-      refused(serializeOntologyChangePlan(throwing as never, SERIALIZE_OPTIONS)),
+      refused(
+        serializeOntologyChangePlan(throwing as never, SERIALIZE_OPTIONS),
+      ),
     ).toBe("HOSTILE_INPUT");
 
     const withPollution = JSON.parse(
@@ -757,5 +808,27 @@ describe("serializeOntologyChangePlan refusals", () => {
     expect(
       refused(serializeOntologyChangePlan(report, SERIALIZE_OPTIONS)),
     ).toBe("BOUNDS_EXCEEDED");
+  });
+
+  it("refuses an accessor array element without invoking its getter", () => {
+    const base = validPlan();
+    let invoked = false;
+    const arr = [
+      { kind: "widened_access_group", subject: "x", detail: "d" },
+    ] as unknown[];
+    Object.defineProperty(arr, 0, {
+      get() {
+        invoked = true;
+        throw new Error("getter boom");
+      },
+    });
+    const report = {
+      ...base,
+      consequences: arr,
+    } as unknown as OntologyChangePlanReport;
+    expect(
+      refused(serializeOntologyChangePlan(report, SERIALIZE_OPTIONS)),
+    ).toBe("HOSTILE_INPUT");
+    expect(invoked).toBe(false);
   });
 });
