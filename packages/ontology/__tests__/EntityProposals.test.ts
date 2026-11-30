@@ -309,6 +309,11 @@ describe("EntityProposals", () => {
     const polluted = proposals.map((proposal) => ({
       ...proposal,
       extra_field: "EXTRA_TOP",
+      properties: Object.fromEntries(
+        Object.entries(
+          proposal.properties as Record<string, Record<string, unknown>>,
+        ).map(([key, value]) => [key, { ...value, extra_prop: "EXTRA_PROP" }]),
+      ),
       provenance: {
         ...(proposal.provenance as Record<string, unknown>),
         extra_prov: "EXTRA_PROV",
