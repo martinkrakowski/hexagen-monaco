@@ -1,0 +1,269 @@
+// packages/ontology/src/core/McpToolTarget.ts
+//
+// Composite MCP tool target: composes the read and kinetic tool emitters into
+// a single deterministic emission. `profile: "read-only"` composes ONLY the
+// read emitter, so no kinetic tools, work orders, or approval-gate artefacts
+// are ever emitted, even when the ontology contains `kinetic_actions`.
+//
+// Like the individual emitters, this composer NEVER throws: every refusal is
+// a typed `Result<..., OntologyCodecError>` — fail closed. Zero `node:*`
+// imports; fully pure and environment-agnostic.
+
+import {
+  compareCodePoint,
+} from "./OntologyCodec.js";
+import {
+  type IsProxyDetector,
+  type OntologyCodecError,
+  OntologyCodecError as OntologyCodecErrorCtor,
+  type OntologyDocument,
+  type Result,
+  err,
+  ok,
+  type Validated,
+} from "./OntologyAst.js";
+import {
+  createMcpReadToolEmitter,
+} from "./McpReadToolTarget.js";
+import {
+  createMcpKineticToolEmitter,
+} from "./McpKineticToolTarget.js";
+import type {
+  EmittedFile,
+  TargetEmitterPort,
+} from "./TargetEmitterPort.js";
+
+/** Emission profile: `"default"` emits read + kinetic tools; `"read-only"`
+ * emits only read tools and suppresses every kinetic / approval artefact. */
+export type McpToolProfile = "default" | "read-only";
+
+/** Options for the composite MCP tool emitter — `isProxy` is REQUIRED. */
+export interface McpToolTargetOptions {
+  /** Injected Proxy detector (e.g. `util.types.isProxy`); never optional. */
+  readonly isProxy: IsProxyDetector;
+  /** Emission profile; omitted defaults to `"default"`. */
+  readonly profile?: McpToolProfile;
+}
+
+const POLLUTING_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * Validate the injected `options` bag of the composite entry point: the bag
+ * must be a plain non-null object, its fields are read through own
+ * descriptors only (accessors and throwing reflection are refused), the
+ * injected `isProxy` port must be a function, and `profile` — when present —
+ * must be a known profile value. Descriptor-only: getters are never invoked.
+ */
+export function validateMcpToolOptions(
+  options: unknown,
+  path: string,
+): Result<
+  { readonly isProxy: IsProxyDetector; readonly profile: McpToolProfile },
+  OntologyCodecError
+> {
+  if (
+    options === undefined ||
+    options === null ||
+    typeof options !== "object" ||
+    Array.isArray(options)
+  ) {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        path,
+        `${path} must be a plain object, not ${
+          options === null
+            ? "null"
+            : Array.isArray(options)
+              ? "an array"
+              : typeof options
+        }`,
+      ),
+    );
+  }
+  const bag = options as object;
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(bag);
+  } catch (cause) {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while listing own keys at ${path}: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+      ),
+    );
+  }
+  for (const key of ownKeys) {
+    if (POLLUTING_KEYS.has(key)) {
+      return err(
+        new OntologyCodecErrorCtor(
+          "PROTOTYPE_POLLUTION",
+          path,
+          `${path} has a prototype-polluting own key "${key}"`,
+        ),
+      );
+    }
+  }
+  let isProxy: unknown;
+  let profile: unknown;
+  for (const key of ["isProxy", "profile"] as const) {
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(bag, key);
+    } catch (cause) {
+      return err(
+        new OntologyCodecErrorCtor(
+          "HOSTILE_INPUT",
+          path,
+          `reflection threw while reading "${key}" at ${path}: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`,
+        ),
+      );
+    }
+    if (desc === undefined) continue;
+    if ("get" in desc || "set" in desc) {
+      return err(
+        new OntologyCodecErrorCtor(
+          "HOSTILE_INPUT",
+          path,
+          `field "${key}" of ${path} is an accessor (getters are never invoked)`,
+        ),
+      );
+    }
+    if (key === "isProxy") isProxy = desc.value;
+    else profile = desc.value;
+  }
+  if (typeof isProxy !== "function") {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        path,
+        `${path}.isProxy must be a function Proxy detector`,
+      ),
+    );
+  }
+  // Fail-closed Proxy gate over the options bag itself.
+  let hostile: boolean;
+  try {
+    hostile = (isProxy as IsProxyDetector)(options) === true;
+  } catch {
+    hostile = true;
+  }
+  if (hostile) {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        path,
+        `${path} itself is (or threw while probing as) a Proxy`,
+      ),
+    );
+  }
+  if (
+    profile !== undefined &&
+    profile !== "default" &&
+    profile !== "read-only"
+  ) {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        `${path}.profile`,
+        `${path}.profile must be "default" or "read-only", not ${typeof profile}`,
+      ),
+    );
+  }
+  return ok({
+    isProxy: isProxy as IsProxyDetector,
+    profile: profile === undefined ? "default" : profile,
+  });
+}
+
+/**
+ * Compose the MCP tool emission for a VALIDATED ontology. With the default
+ * profile the output is byte-identical to concatenating the individual read
+ * and kinetic emitters' outputs; with `"read-only"` only the read tools are
+ * emitted. Files are sorted by `path` with `compareCodePoint`.
+ */
+export function compileMcpTools(
+  doc: Validated<OntologyDocument>,
+  options: McpToolTargetOptions,
+): Result<readonly EmittedFile[], OntologyCodecError> {
+  const validated = validateMcpToolOptions(options, "options");
+  if (!validated.success) return validated;
+  const { isProxy, profile } = validated.value;
+
+  let readResult: Result<readonly EmittedFile[], OntologyCodecError>;
+  try {
+    readResult = createMcpReadToolEmitter({ isProxy }).emit(doc);
+  } catch (cause) {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        "ontology",
+        `read tool emission refused: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+      ),
+    );
+  }
+  if (!readResult.success) return readResult;
+
+  if (profile === "read-only") {
+    return ok(
+      Object.freeze(
+        [...readResult.value].sort((a, b) =>
+          compareCodePoint(a.path, b.path),
+        ),
+      ),
+    );
+  }
+
+  let kineticResult: Result<readonly EmittedFile[], OntologyCodecError>;
+  try {
+    kineticResult = createMcpKineticToolEmitter({ isProxy }).emit(doc);
+  } catch (cause) {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        "ontology",
+        `kinetic tool emission refused: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+      ),
+    );
+  }
+  if (!kineticResult.success) return kineticResult;
+
+  const files = [...readResult.value, ...kineticResult.value].sort((a, b) =>
+    compareCodePoint(a.path, b.path),
+  );
+  return ok(Object.freeze(files));
+}
+
+/** Composite MCP tool target emitter (fail-closed, byte-stable). */
+export class McpToolEmitter implements TargetEmitterPort {
+  readonly targetId = "mcp-tools";
+  // Stored as-is; NO property of `options` is read here, so a hostile
+  // options bag (Proxy, throwing getters) can never throw at construction.
+  private readonly rawOptions: McpToolTargetOptions;
+
+  constructor(options: McpToolTargetOptions) {
+    this.rawOptions = options;
+  }
+
+  emit(
+    doc: Validated<OntologyDocument>,
+  ): Result<readonly EmittedFile[], OntologyCodecError> {
+    return compileMcpTools(doc, this.rawOptions);
+  }
+}
+
+/** Factory: constructs the composite MCP tool emitter (isProxy is required). */
+export function createMcpToolEmitter(
+  options: McpToolTargetOptions,
+): TargetEmitterPort {
+  return new McpToolEmitter(options);
+}

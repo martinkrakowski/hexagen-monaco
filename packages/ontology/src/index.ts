@@ -177,6 +177,13 @@ export {
   type McpKineticToolTargetOptions,
 } from "./core/McpKineticToolTarget.js";
 export {
+  compileMcpTools,
+  createMcpToolEmitter,
+  McpToolEmitter,
+  type McpToolProfile,
+  type McpToolTargetOptions,
+} from "./core/McpToolTarget.js";
+export {
   detectSourceChanges,
   serializeSourceChangeReport,
   MAX_SOURCE_CHANGES,
