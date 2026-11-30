@@ -944,7 +944,10 @@ export function extractScipPythonEdges(
         continue;
       }
       const target = symbolToFile.get(symbol);
-      if (target !== undefined && target !== relativePath) {
+      if (target === relativePath) {
+        // The symbol is defined in this same file: an ordinary local
+        // reference is neither an edge nor a contract violation.
+      } else if (target !== undefined) {
         const key = `${relativePath}\u0000${target}\u0000${symbol}`;
         if (!edgeSet.has(key)) {
           edgeSet.set(key, {

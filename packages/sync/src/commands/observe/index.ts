@@ -711,7 +711,7 @@ export async function observe(
         ? { maxFileBytes: maxImportFileBytesOption }
         : {}),
     };
-    const succeeded: ImportEdgeExtractorPort[] = [];
+    const succeeded: ReadonlySet<string>[] = [];
     const mergedEdges = new Map<string, EdgeRow>();
     const cmp = compareCodePoint;
     const mergedUnresolved = new Map<string, UnresolvedRow>();
@@ -725,7 +725,7 @@ export async function observe(
         importPassReason = result.reason;
         break;
       }
-      succeeded.push(extractor);
+      succeeded.push(result.readExtensions);
       for (const edge of result.edges) {
         mergedEdges.set(
           `${edge.from}\u0000${edge.to}\u0000${edge.specifier}`,
@@ -741,8 +741,8 @@ export async function observe(
     }
     if (allCollected) {
       const readExtensions = new Set<string>();
-      for (const extractor of succeeded) {
-        for (const ext of extractor.readExtensions) readExtensions.add(ext);
+      for (const resultExtensions of succeeded) {
+        for (const ext of resultExtensions) readExtensions.add(ext);
       }
       const unreadLanguages = [
         ...new Set(

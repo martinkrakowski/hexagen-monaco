@@ -135,6 +135,28 @@ describe("decodeScipIndex + extractScipPythonEdges", () => {
     expect(extracted.edges).toEqual([]);
   });
 
+  it("skips references to symbols defined in the same file", () => {
+    // A non-definition occurrence of a symbol whose definition lives in
+    // the same document is an ordinary local reference: neither an edge
+    // nor an unresolved contract violation.
+    const bytes = index([
+      metadata(VERSION),
+      lenDelim(
+        2,
+        document("pkg/app.py", "python", [
+          occurrence("pkg.app.local.Helper", 1),
+          occurrence("pkg.app.local.Helper", 0),
+        ]),
+      ),
+    ]);
+    const decoded = decodeScipIndex(bytes, clock);
+    if (!decoded.ok) throw new Error("decode failed");
+    const extracted = extractScipPythonEdges(decoded.index);
+    if (!extracted.collected) throw new Error("extract failed");
+    expect(extracted.edges).toEqual([]);
+    expect(extracted.unresolved).toEqual([]);
+  });
+
   it("is byte-stable: identical input yields identical JSON output", () => {
     const decoded = decodeScipIndex(goodIndex(), clock);
     if (!decoded.ok) throw new Error("decode failed");

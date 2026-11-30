@@ -17,6 +17,7 @@ import { runImportPass } from "../imports/pass.js";
 import {
   decodeScipIndex,
   extractScipPythonEdges,
+  MAX_SCIP_BYTES,
   SUPPORTED_SCIP_VERSIONS,
 } from "../imports/scip-wire.js";
 
@@ -131,8 +132,9 @@ function extractorInput(root: string): ImportEdgeExtractorInput {
   };
 }
 
-/** app.py references a symbol defined in other.py; optionally an unknown one. */
-function scipIndex(withUnknown = false): Uint8Array {
+/** app.py references a symbol defined in other.py; optionally an unknown one.
+ *  `withPyi` controls whether the index covers the walked `pkg/types.pyi`. */
+function scipIndex(withUnknown = false, withPyi = true): Uint8Array {
   return indexBytes([
     metadata(VERSION),
     lenDelim(
@@ -148,6 +150,16 @@ function scipIndex(withUnknown = false): Uint8Array {
         occurrence("pkg.other.mod.Member", 1),
       ]),
     ),
+    ...(withPyi
+      ? [
+          lenDelim(
+            2,
+            document("pkg/types.pyi", "python", [
+              occurrence("pkg.types.helper", 1),
+            ]),
+          ),
+        ]
+      : []),
     lenDelim(3, symbolInfo("pkg.other.mod.Member")),
   ]);
 }
@@ -300,6 +312,43 @@ describe("createScipPythonExtractor hostile input", () => {
     if (!tinyResult.collected) expect(tinyResult.code).toBe("BOUNDS_EXCEEDED");
   });
 
+  it("clamps maxScipBytes to the 16 MiB bound before reading", async () => {
+    const root = await mkRepo({
+      "big.scip": new Uint8Array(MAX_SCIP_BYTES + 1),
+    });
+    const allocSpy = vi.spyOn(Buffer, "alloc");
+    try {
+      const extractor = createScipPythonExtractor({
+        scipIndexPath: "big.scip",
+        maxScipBytes: Number.POSITIVE_INFINITY,
+      });
+      const result = await extractor.extract(extractorInput(root));
+      expect(result.collected).toBe(false);
+      if (!result.collected) expect(result.code).toBe("BOUNDS_EXCEEDED");
+      // No allocation may exceed the fixed 16 MiB bound, however the
+      // caller set `maxScipBytes`.
+      for (const call of allocSpy.mock.calls) {
+        expect(call[0] as number).toBeLessThanOrEqual(MAX_SCIP_BYTES);
+      }
+    } finally {
+      allocSpy.mockRestore();
+    }
+  });
+
+  it("keeps an uncovered extension unread instead of claiming it was read", async () => {
+    const root = await mkRepo({ "idx.scip": scipIndex(false, false) });
+    const extractor = createScipPythonExtractor({ scipIndexPath: "idx.scip" });
+    const input = {
+      ...extractorInput(root),
+      files: ["pkg/app.py", "pkg/other.py", "pkg/types.pyi"],
+    };
+    const result = await extractor.extract(input);
+    expect(result.collected).toBe(true);
+    if (!result.collected) return;
+    expect(result.readExtensions.has("py")).toBe(true);
+    expect(result.readExtensions.has("pyi")).toBe(false);
+  });
+
   it("refuses missing optional port method when invoked", async () => {
     const missingExtract = await extractEdgesWithPort(
       { id: "broken", readExtensions: new Set<string>() },
@@ -397,6 +446,17 @@ describe("observe with a SCIP index", () => {
     if (!report.edges.collected) return;
     expect(report.edges.unreadLanguages).toContain("py");
     expect(report.edges.unreadLanguages).toContain("pyi");
+  });
+
+  it("keeps pyi unread when a partial index does not cover the pyi file", async () => {
+    const root = await mkRepo({
+      ...PY_REPO,
+      "pkg/scip-python.scip": scipIndex(false, false),
+    });
+    const report = await observe({ root, scipIndex: "pkg/scip-python.scip" });
+    expect(report.edges.collected).toBe(true);
+    if (!report.edges.collected) return;
+    expect(report.edges.unreadLanguages).toEqual(["pyi"]);
   });
 
   it("passes evaluateContract for a Python slice (clean and violating)", async () => {

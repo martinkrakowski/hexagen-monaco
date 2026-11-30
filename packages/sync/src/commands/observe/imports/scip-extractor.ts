@@ -83,9 +83,15 @@ export function createScipPythonExtractor(options: {
     "scip-python-extractor",
   );
   if (!bytesRead.ok) return refusingPort(bytesRead);
+  // The caller-supplied byte limit is clamped to the fixed 16 MiB maximum
+  // *here*, before any read: `safeReadBytesNoFollow` sizes its allocation
+  // against this limit, so `Infinity` or an oversized setting must never
+  // reach it. Lower (finite, positive) limits stay honoured for tests.
   const maxScipBytes =
-    typeof bytesRead.value === "number" && bytesRead.value > 0
-      ? bytesRead.value
+    typeof bytesRead.value === "number" &&
+    Number.isFinite(bytesRead.value) &&
+    bytesRead.value > 0
+      ? Math.min(bytesRead.value, MAX_SCIP_BYTES)
       : MAX_SCIP_BYTES;
   const msRead = readOwnProperty(record, "maxScipMs", "scip-python-extractor");
   if (!msRead.ok) return refusingPort(msRead);
@@ -159,6 +165,30 @@ export function createScipPythonExtractor(options: {
         start: input.start,
       });
       if (!decoded.ok) return decoded;
+      // Only claim an extension was read when the index actually covers
+      // every walked file of that extension. A partial index (for example
+      // one with `.py` documents but no `.pyi` document) must preserve the
+      // unread status of the uncovered files instead of making
+      // `contract check` treat their missing edges as complete.
+      const docPaths = new Set<string>();
+      for (const doc of decoded.index.documents) {
+        if (doc !== null && typeof doc === "object" && !Array.isArray(doc)) {
+          const rel = (doc as { relativePath?: unknown }).relativePath;
+          if (typeof rel === "string") docPaths.add(rel);
+        }
+      }
+      const covered = new Set<string>();
+      for (const file of input.files) {
+        if (typeof file !== "string") continue;
+        const dot = file.lastIndexOf(".");
+        const ext = dot >= 0 ? file.slice(dot + 1).toLowerCase() : "";
+        if (!PYTHON_EXTENSIONS.has(ext)) continue;
+        const absolute = path.isAbsolute(file)
+          ? path.resolve(file)
+          : path.resolve(input.root, file);
+        const relative = path.relative(path.resolve(input.root), absolute);
+        if (docPaths.has(relative) || docPaths.has(file)) covered.add(ext);
+      }
       const extracted = extractScipPythonEdges(decoded.index, {
         now: input.now,
         start: input.start,
@@ -167,7 +197,7 @@ export function createScipPythonExtractor(options: {
       if (!extracted.collected) return extracted;
       return {
         collected: true,
-        readExtensions: PYTHON_EXTENSIONS,
+        readExtensions: covered,
         edges: extracted.edges,
         unresolved: extracted.unresolved,
       };
