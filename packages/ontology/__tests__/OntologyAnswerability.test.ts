@@ -247,9 +247,11 @@ describe("ontology answerability check (HXO10)", () => {
       }
     }
 
-    const onlyMissing = checkAnswerability(doc, [
-      { kind: "link", link: "NO_LINK" },
-    ], "owner");
+    const onlyMissing = checkAnswerability(
+      doc,
+      [{ kind: "link", link: "NO_LINK" }],
+      "owner",
+    );
     if (!onlyMissing.success) throw onlyMissing.error;
     expect(onlyMissing.value.status).toBe("unanswerable");
     expect(onlyMissing.value.counts.missing).toBe(0);
@@ -304,7 +306,11 @@ describe("ontology answerability check (HXO10)", () => {
     );
     expect(nullError.path).toBe("query");
     expectErr(
-      checkAnswerability(doc, undefined as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        undefined as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "MALFORMED_ONTOLOGY",
     );
     expectErr(
@@ -316,10 +322,14 @@ describe("ontology answerability check (HXO10)", () => {
       "MALFORMED_ONTOLOGY",
     );
     expectErr(
-      checkAnswerability(doc, {
-        kind: "entity",
-        entity: "Customer",
-      } as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        {
+          kind: "entity",
+          entity: "Customer",
+        } as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "MALFORMED_ONTOLOGY",
     );
   });
@@ -391,7 +401,11 @@ describe("ontology answerability check (HXO10)", () => {
       },
     ];
     expectErr(
-      checkAnswerability(doc, tooMany as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        tooMany as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "BOUNDS_EXCEEDED",
     );
     const withSymbol: Record<PropertyKey, unknown> = {
@@ -399,9 +413,11 @@ describe("ontology answerability check (HXO10)", () => {
       entity: "Customer",
     };
     withSymbol[Symbol("hostile")] = 1;
-    const symbolResult = checkAnswerability(doc, [
-      withSymbol,
-    ] as unknown as AnswerabilityQuery, "owner");
+    const symbolResult = checkAnswerability(
+      doc,
+      [withSymbol] as unknown as AnswerabilityQuery,
+      "owner",
+    );
     expectErr(symbolResult, "HOSTILE_INPUT");
   });
 
@@ -418,7 +434,11 @@ describe("ontology answerability check (HXO10)", () => {
       entity = "Customer";
     }
     expectErr(
-      checkAnswerability(doc, [new Hostile()] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [new Hostile()] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "MALFORMED_ONTOLOGY",
     );
     // Non-enumerable own property.
@@ -428,7 +448,11 @@ describe("ontology answerability check (HXO10)", () => {
       enumerable: false,
     });
     expectErr(
-      checkAnswerability(doc, [hidden] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [hidden] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "HOSTILE_INPUT",
     );
     // Accessor property on an item — the getter must never be invoked.
@@ -439,9 +463,11 @@ describe("ontology answerability check (HXO10)", () => {
       },
       enumerable: true,
     });
-    const accessorResult = checkAnswerability(doc, [
-      accessorItem,
-    ] as unknown as AnswerabilityQuery, "owner");
+    const accessorResult = checkAnswerability(
+      doc,
+      [accessorItem] as unknown as AnswerabilityQuery,
+      "owner",
+    );
     if (accessorResult.success) throw new Error("accessor accepted");
     expect(accessorResult.error.code).toBe("HOSTILE_INPUT");
   });
@@ -455,7 +481,11 @@ describe("ontology answerability check (HXO10)", () => {
       enumerable: true,
     });
     expectErr(
-      checkAnswerability(doc, polluted as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        polluted as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "PROTOTYPE_POLLUTION",
     );
     // Polluted item.
@@ -473,9 +503,13 @@ describe("ontology answerability check (HXO10)", () => {
   it("refuses_unsupported_reference_kind", async () => {
     const doc = await decodeFixture();
     const error = expectErr(
-      checkAnswerability(doc, [
-        { kind: "table", entity: "Customer" },
-      ] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [
+          { kind: "table", entity: "Customer" },
+        ] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "UNSUPPORTED_TYPE",
     );
     expect(error.path).toBe("query[0].kind");
@@ -485,41 +519,59 @@ describe("ontology answerability check (HXO10)", () => {
     const doc = await decodeFixture();
     // Non-string and empty names.
     expectErr(
-      checkAnswerability(doc, [
-        { kind: "entity", entity: 42 },
-      ] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [{ kind: "entity", entity: 42 }] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "MALFORMED_ONTOLOGY",
     );
     expectErr(
-      checkAnswerability(doc, [
-        { kind: "entity", entity: "" },
-      ] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [{ kind: "entity", entity: "" }] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "MALFORMED_ONTOLOGY",
     );
     // Non-identifier shapes.
     expectErr(
-      checkAnswerability(doc, [
-        { kind: "entity", entity: "9bad" },
-      ] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [{ kind: "entity", entity: "9bad" }] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "INVALID_IDENTIFIER",
     );
     expectErr(
-      checkAnswerability(doc, [
-        { kind: "field", entity: "Project", field: "has space" },
-      ] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [
+          { kind: "field", entity: "Project", field: "has space" },
+        ] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "INVALID_IDENTIFIER",
     );
     // Oversized (beyond MAX_STRING_LENGTH).
     expectErr(
-      checkAnswerability(doc, [
-        { kind: "link", link: "x".repeat(300) },
-      ] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [
+          { kind: "link", link: "x".repeat(300) },
+        ] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "BOUNDS_EXCEEDED",
     );
     expectErr(
-      checkAnswerability(doc, [
-        { kind: "action", action: "x".repeat(300) },
-      ] as unknown as AnswerabilityQuery, "owner"),
+      checkAnswerability(
+        doc,
+        [
+          { kind: "action", action: "x".repeat(300) },
+        ] as unknown as AnswerabilityQuery,
+        "owner",
+      ),
       "BOUNDS_EXCEEDED",
     );
   });
@@ -527,10 +579,14 @@ describe("ontology answerability check (HXO10)", () => {
   it("refuses_duplicate_references_in_query", async () => {
     const doc = await decodeFixture();
     const error = expectErr(
-      checkAnswerability(doc, [
-        { kind: "entity", entity: "Customer" },
-        { kind: "entity", entity: "Customer" },
-      ], "owner"),
+      checkAnswerability(
+        doc,
+        [
+          { kind: "entity", entity: "Customer" },
+          { kind: "entity", entity: "Customer" },
+        ],
+        "owner",
+      ),
       "DUPLICATE_NAME",
     );
     expect(error.path).toBe("query[1]");

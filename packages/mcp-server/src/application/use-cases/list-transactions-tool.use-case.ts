@@ -94,10 +94,7 @@ export class ListTransactionsToolUseCase implements ListTransactionsToolPort {
       let status: ListTransactionsToolInput["status"];
       const rawStatus = ownValue(input, "status");
       if (rawStatus !== undefined) {
-        if (
-          typeof rawStatus !== "string" ||
-          !VALID_STATUSES.has(rawStatus)
-        ) {
+        if (typeof rawStatus !== "string" || !VALID_STATUSES.has(rawStatus)) {
           return {
             success: false,
             error: new Error(
@@ -109,8 +106,7 @@ export class ListTransactionsToolUseCase implements ListTransactionsToolPort {
       }
 
       const rawLimit = ownValue(input, "limit");
-      const limit =
-        rawLimit === undefined ? DEFAULT_LIST_LIMIT : rawLimit;
+      const limit = rawLimit === undefined ? DEFAULT_LIST_LIMIT : rawLimit;
       if (
         typeof limit !== "number" ||
         !Number.isFinite(limit) ||

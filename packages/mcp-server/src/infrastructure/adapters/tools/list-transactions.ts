@@ -102,13 +102,16 @@ export const listTransactionsTool: ToolDefinition = {
           content: [
             {
               type: "text" as const,
-              text:
-                'status must be one of "pending", "speculative", "committed", "rolled_back"',
+              text: 'status must be one of "pending", "speculative", "committed", "rolled_back"',
             },
           ],
         };
       }
-      status = rawStatus as "pending" | "speculative" | "committed" | "rolled_back";
+      status = rawStatus as
+        | "pending"
+        | "speculative"
+        | "committed"
+        | "rolled_back";
     }
 
     const rawLimit = ownValue(args, "limit");

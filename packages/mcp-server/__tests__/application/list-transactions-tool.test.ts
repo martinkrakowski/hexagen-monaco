@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from "vitest";
 import type { TransactionManagerPort } from "@hexagen/transaction-system";
-import { ListTransactionsToolUseCase, DEFAULT_LIST_LIMIT } from "../../src/application/use-cases/list-transactions-tool.use-case.js";
+import {
+  ListTransactionsToolUseCase,
+  DEFAULT_LIST_LIMIT,
+} from "../../src/application/use-cases/list-transactions-tool.use-case.js";
 import type { Transaction } from "@hexagen/transaction-system";
 
 function makeManager(
@@ -21,9 +24,7 @@ const ITEMS: Transaction[] = Array.from({ length: 120 }, (_, i) => ({
 
 describe("ListTransactionsToolUseCase", () => {
   it("applies_default_limit_offset_and_reports_total", async () => {
-    const useCase = new ListTransactionsToolUseCase(
-      makeManager(() => ITEMS),
-    );
+    const useCase = new ListTransactionsToolUseCase(makeManager(() => ITEMS));
     const result = await useCase.execute({});
     expect(result.success).toBe(true);
     if (!result.success) return;
@@ -35,9 +36,7 @@ describe("ListTransactionsToolUseCase", () => {
   });
 
   it("slices_the_requested_page_within_bounds", async () => {
-    const useCase = new ListTransactionsToolUseCase(
-      makeManager(() => ITEMS),
-    );
+    const useCase = new ListTransactionsToolUseCase(makeManager(() => ITEMS));
     const result = await useCase.execute({ limit: 10, offset: 115 });
     expect(result.success).toBe(true);
     if (!result.success) return;
@@ -89,13 +88,7 @@ describe("ListTransactionsToolUseCase", () => {
 
   it("refuses_non_plain_object_null_and_throwing_getter_input", async () => {
     const useCase = new ListTransactionsToolUseCase(makeManager(() => []));
-    for (const bad of [
-      null,
-      42,
-      "x",
-      [],
-      { length: 0 },
-    ]) {
+    for (const bad of [null, 42, "x", [], { length: 0 }]) {
       const result = await useCase.execute(bad as never);
       expect(result.success).toBe(false);
       if (!result.success) expect(result.error).toBeInstanceOf(Error);
@@ -178,9 +171,7 @@ describe("ListTransactionsToolUseCase", () => {
       expect(throwingResult.error.message).toBe("boom");
     }
 
-    const nonArray = new ListTransactionsToolUseCase(
-      makeManager(() => "nope"),
-    );
+    const nonArray = new ListTransactionsToolUseCase(makeManager(() => "nope"));
     const nonArrayResult = await nonArray.execute({});
     expect(nonArrayResult.success).toBe(false);
     if (!nonArrayResult.success) {
