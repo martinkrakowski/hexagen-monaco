@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { TransactionManagerPort } from "@hexagen/transaction-system";
+import type { ListTransactionsToolInput } from "../../src/application/ports/in/list-transactions-tool.port.js";
 import {
   ListTransactionsToolUseCase,
   DEFAULT_LIST_LIMIT,
@@ -100,7 +101,11 @@ describe("ListTransactionsToolUseCase", () => {
       },
       enumerable: true,
     });
-    const result = await useCase.execute(accessor);
+    // Deliberately bypassing the input type: the accessor's throwing getter is
+    // what the use case must surface as a typed error, not a type-level failure.
+    const result = await useCase.execute(
+      accessor as unknown as ListTransactionsToolInput,
+    );
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toBeInstanceOf(Error);
   });
@@ -168,7 +173,8 @@ describe("ListTransactionsToolUseCase", () => {
     expect(throwingResult.success).toBe(false);
     if (!throwingResult.success) {
       expect(throwingResult.error).toBeInstanceOf(Error);
-      expect(throwingResult.error.message).toBe("boom");
+      const thrown = throwingResult.error as Error;
+      expect(thrown.message).toBe("boom");
     }
 
     const nonArray = new ListTransactionsToolUseCase(makeManager(() => "nope"));

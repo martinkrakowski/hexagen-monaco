@@ -6,7 +6,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { listTransactionsTool } from "../../src/infrastructure/adapters/tools/list-transactions.js";
-import type { MCPServerAdapterDependencies } from "../../src/infrastructure/adapters/tools/mcp-server.types.js";
+import type { MCPServerAdapterDependencies } from "../../src/infrastructure/adapters/mcp-server.types.js";
 
 function makeDeps(): {
   deps: MCPServerAdapterDependencies;
