@@ -108,6 +108,7 @@ export type ScipDecodeResult =
   | ExtractorRefusal;
 
 export interface DecodeScipOptions {
+  readonly maxBytes?: number;
   readonly maxDocuments?: number;
   readonly maxOccurrences?: number;
   readonly maxSymbols?: number;
@@ -132,9 +133,7 @@ const WIRE_32BIT = 5;
 const textDecoder = new TextDecoder("utf-8", { fatal: false });
 
 function outOfTime(
-  options: Required<
-    Pick<DecodeScipOptions, "now" | "start" | "maxMs">
-  >,
+  options: Required<Pick<DecodeScipOptions, "now" | "start" | "maxMs">>,
 ): boolean {
   return options.now() - options.start > options.maxMs;
 }
@@ -173,6 +172,7 @@ function readFields(
   depth: number,
   maxDepth: number,
   path: string,
+  maxFields: number,
 ): { ok: true; fields: Field[] } | ExtractorRefusal {
   if (depth > maxDepth) {
     return refusal("BOUNDS_EXCEEDED", path, `nesting deeper than ${maxDepth}`);
@@ -180,6 +180,16 @@ function readFields(
   const fields: Field[] = [];
   let at = offset;
   while (at < end) {
+    // Every field costs at least two bytes on the wire, but a hostile input
+    // of tiny fields must not turn into unbounded allocation: the per-message
+    // field count is capped before each field is pushed.
+    if (fields.length >= maxFields) {
+      return refusal(
+        "BOUNDS_EXCEEDED",
+        path,
+        `more than ${maxFields} fields in one message`,
+      );
+    }
     const tag = readVarint(bytes, at, end);
     if (!tag.ok) return tag;
     at = tag.next;
@@ -209,7 +219,11 @@ function readFields(
       at = length.next;
       const size = Number(length.value);
       if (at + size > end) {
-        return refusal("MALFORMED_SCIP", path, "length-delimited field overruns its message");
+        return refusal(
+          "MALFORMED_SCIP",
+          path,
+          "length-delimited field overruns its message",
+        );
       }
       fields.push({ no, wire, bytes: bytes.subarray(at, at + size) });
       at += size;
@@ -270,7 +284,11 @@ export function decodeScipIndex(
   options?: DecodeScipOptions,
 ): ScipDecodeResult {
   if (!(bytes instanceof Uint8Array)) {
-    return refusal("HOSTILE_INPUT", "scip-index", "index bytes are not a Uint8Array");
+    return refusal(
+      "HOSTILE_INPUT",
+      "scip-index",
+      "index bytes are not a Uint8Array",
+    );
   }
   const checkedOptions =
     options === undefined
@@ -285,8 +303,16 @@ export function decodeScipIndex(
     const read = readOwnProperty(opts, key, "scip-index-options");
     if (!read.ok) return read;
     if (read.value === undefined) return fallback;
-    if (typeof read.value !== "number" || !Number.isInteger(read.value) || read.value <= 0) {
-      return refusal("HOSTILE_INPUT", "scip-index-options", `option ${key} is not a positive integer`);
+    if (
+      typeof read.value !== "number" ||
+      !Number.isInteger(read.value) ||
+      read.value <= 0
+    ) {
+      return refusal(
+        "HOSTILE_INPUT",
+        "scip-index-options",
+        `option ${key} is not a positive integer`,
+      );
     }
     return read.value;
   };
@@ -300,49 +326,108 @@ export function decodeScipIndex(
   if (typeof maxDepth !== "number") return maxDepth;
   const maxMs = readNum("maxMs", MAX_SCIP_MS);
   if (typeof maxMs !== "number") return maxMs;
+  const maxBytes = readNum("maxBytes", MAX_SCIP_BYTES);
+  if (typeof maxBytes !== "number") return maxBytes;
   const nowRead = readOwnProperty(opts, "now", "scip-index-options");
   if (!nowRead.ok) return nowRead;
   const startRead = readOwnProperty(opts, "start", "scip-index-options");
   if (!startRead.ok) return startRead;
   const now =
-    typeof nowRead.value === "function" ? (nowRead.value as () => number) : Date.now;
+    typeof nowRead.value === "function"
+      ? (nowRead.value as () => number)
+      : Date.now;
   const start = typeof startRead.value === "number" ? startRead.value : now();
   const clock = { now, start, maxMs };
   if (outOfTime(clock)) {
-    return refusal("BOUNDS_EXCEEDED", "scip-index", "time budget exhausted before decoding");
-  }
-
-  const top = readFields(bytes, 0, bytes.length, 0, maxDepth, "scip-index");
-  if (!top.ok) return top;
-
-  let metadataField: Field | undefined;
-  const documentFields: Field[] = [];
-  const externalFields: Field[] = [];
-  for (const field of top.fields) {
-    if (field.no === 1 && field.wire === WIRE_LEN) {
-      if (metadataField !== undefined) {
-        return refusal("MALFORMED_SCIP", "scip-index", "more than one metadata message");
-      }
-      metadataField = field;
-    } else if (field.no === 2 && field.wire === WIRE_LEN) {
-      documentFields.push(field);
-    } else if (field.no === 3 && field.wire === WIRE_LEN) {
-      externalFields.push(field);
-    }
-    // Unknown fields are skipped; their shape was still validated above.
-  }
-  if (documentFields.length > maxDocuments) {
     return refusal(
       "BOUNDS_EXCEEDED",
       "scip-index",
-      `more than ${maxDocuments} documents`,
+      "time budget exhausted before decoding",
     );
   }
-  if (externalFields.length > maxSymbols) {
-    return refusal("BOUNDS_EXCEEDED", "scip-index", `more than ${maxSymbols} external symbols`);
+  // The byte cap is enforced at the entry, before any field is scanned or
+  // allocated: a caller without an fstat gate (a direct `decodeScipIndex`
+  // call) is still bounded.
+  if (bytes.length > maxBytes) {
+    return refusal(
+      "BOUNDS_EXCEEDED",
+      "scip-index",
+      `index larger than ${maxBytes} bytes`,
+    );
   }
 
-  const metaBytes = messageBytes(metadataField, WIRE_LEN, "scip-index.metadata");
+  const top = readFields(
+    bytes,
+    0,
+    bytes.length,
+    0,
+    maxDepth,
+    "scip-index",
+    // One message cannot hold more fields than the budgets allow: every
+    // document is one field, every external symbol one field, plus the
+    // metadata message and a little slack for unknown fields.
+    maxDocuments + maxSymbols + 16,
+  );
+  if (!top.ok) return top;
+
+  let metadataField: Field | undefined;
+  let documentCount = 0;
+  let externalCount = 0;
+  const documentFields: Field[] = [];
+  const externalFields: Field[] = [];
+  for (const field of top.fields) {
+    if (field.no === 1 || field.no === 2 || field.no === 3) {
+      // A known Index field with the wrong wire type is malformed, never an
+      // unknown field: an `Index.documents` (field 2) carrying a non-
+      // length-delimited type must not degrade into a silently empty index.
+      if (field.wire !== WIRE_LEN || field.bytes === undefined) {
+        return refusal(
+          "MALFORMED_SCIP",
+          "scip-index",
+          `Index field ${field.no} has the wrong wire type`,
+        );
+      }
+      if (field.no === 1) {
+        if (metadataField !== undefined) {
+          return refusal(
+            "MALFORMED_SCIP",
+            "scip-index",
+            "more than one metadata message",
+          );
+        }
+        metadataField = field;
+      } else if (field.no === 2) {
+        // Counted during scanning: stop before accumulating or decoding
+        // past the document budget.
+        documentCount += 1;
+        if (documentCount > maxDocuments) {
+          return refusal(
+            "BOUNDS_EXCEEDED",
+            "scip-index",
+            `more than ${maxDocuments} documents`,
+          );
+        }
+        documentFields.push(field);
+      } else {
+        externalCount += 1;
+        if (externalCount > maxSymbols) {
+          return refusal(
+            "BOUNDS_EXCEEDED",
+            "scip-index",
+            `more than ${maxSymbols} external symbols`,
+          );
+        }
+        externalFields.push(field);
+      }
+    }
+    // Unknown fields are skipped; their shape was still validated above.
+  }
+
+  const metaBytes = messageBytes(
+    metadataField,
+    WIRE_LEN,
+    "scip-index.metadata",
+  );
   if (!metaBytes.ok) return metaBytes;
   if (metaBytes.bytes === undefined) {
     return refusal("MALFORMED_SCIP", "scip-index", "missing metadata message");
@@ -354,6 +439,7 @@ export function decodeScipIndex(
     1,
     maxDepth,
     "scip-index.metadata",
+    8,
   );
   if (!metaFields.ok) return metaFields;
   const versionRead = readString(
@@ -372,30 +458,29 @@ export function decodeScipIndex(
   }
 
   if (outOfTime(clock)) {
-    return refusal("BOUNDS_EXCEEDED", "scip-index", "time budget exhausted decoding documents");
+    return refusal(
+      "BOUNDS_EXCEEDED",
+      "scip-index",
+      "time budget exhausted decoding documents",
+    );
   }
 
-  let occurrencesSeen = 0;
-  let symbolsSeen = 0;
+  // Occurrence and symbol budgets are enforced during scanning: each decoded
+  // document spends from the remaining budget before its occurrences and
+  // symbols are allocated.
+  const budget = {
+    occurrences: maxOccurrences,
+    symbols: maxSymbols,
+    maxOccurrences,
+    maxSymbols,
+  };
   const documents: ParsedDocument[] = [];
   for (const docField of documentFields) {
     const docBytes = messageBytes(docField, WIRE_LEN, "scip-index.document");
     if (!docBytes.ok) return docBytes;
     if (docBytes.bytes === undefined) continue;
-    const doc = decodeDocument(docBytes.bytes, maxDepth, clock);
+    const doc = decodeDocument(docBytes.bytes, maxDepth, clock, budget);
     if (!doc.ok) return doc;
-    occurrencesSeen += doc.value.occurrences.length;
-    symbolsSeen += doc.value.symbols.length;
-    if (occurrencesSeen > maxOccurrences) {
-      return refusal(
-        "BOUNDS_EXCEEDED",
-        "scip-index",
-        `more than ${maxOccurrences} occurrences`,
-      );
-    }
-    if (symbolsSeen > maxSymbols) {
-      return refusal("BOUNDS_EXCEEDED", "scip-index", `more than ${maxSymbols} symbols`);
-    }
     documents.push(doc.value);
   }
 
@@ -412,6 +497,7 @@ export function decodeScipIndex(
       extBytes.bytes,
       maxDepth,
       "scip-index.external_symbol",
+      4,
     );
     if (!ext.ok) return ext;
     externalSymbols.push(ext.value);
@@ -429,11 +515,29 @@ function decodeDocument(
   bytes: Uint8Array,
   maxDepth: number,
   clock: Clock,
+  budget: {
+    occurrences: number;
+    symbols: number;
+    maxOccurrences: number;
+    maxSymbols: number;
+  },
 ): { ok: true; value: ParsedDocument } | ExtractorRefusal {
   if (clock.now() - clock.start > clock.maxMs) {
-    return refusal("BOUNDS_EXCEEDED", "scip-index.document", "time budget exhausted");
+    return refusal(
+      "BOUNDS_EXCEEDED",
+      "scip-index.document",
+      "time budget exhausted",
+    );
   }
-  const fields = readFields(bytes, 0, bytes.length, 2, maxDepth, "scip-index.document");
+  const fields = readFields(
+    bytes,
+    0,
+    bytes.length,
+    2,
+    maxDepth,
+    "scip-index.document",
+    budget.occurrences + budget.symbols + 8,
+  );
   if (!fields.ok) return fields;
   const pick = (no: number): Field[] =>
     fields.fields.filter((f) => f.no === no);
@@ -452,20 +556,51 @@ function decodeDocument(
   if (!langRead.ok) return langRead;
   const occurrences: ParsedOccurrence[] = [];
   for (const occField of pick(2)) {
-    const occBytes = messageBytes(occField, WIRE_LEN, "scip-index.document.occurrence");
+    // Spend the occurrence budget before decoding the next occurrence, so
+    // the limit is hit before the allocation, not after.
+    if (budget.occurrences <= 0) {
+      return refusal(
+        "BOUNDS_EXCEEDED",
+        "scip-index",
+        `more than ${budget.maxOccurrences} occurrences`,
+      );
+    }
+    const occBytes = messageBytes(
+      occField,
+      WIRE_LEN,
+      "scip-index.document.occurrence",
+    );
     if (!occBytes.ok) return occBytes;
     if (occBytes.bytes === undefined) continue;
-    const occ = decodeOccurrence(occBytes.bytes, maxDepth);
+    const occ = decodeOccurrence(occBytes.bytes, maxDepth, 8);
     if (!occ.ok) return occ;
+    budget.occurrences -= 1;
     occurrences.push(occ.value);
   }
   const symbols: ParsedSymbolInformation[] = [];
   for (const symField of pick(3)) {
-    const symBytes = messageBytes(symField, WIRE_LEN, "scip-index.document.symbol");
+    if (budget.symbols <= 0) {
+      return refusal(
+        "BOUNDS_EXCEEDED",
+        "scip-index",
+        `more than ${budget.maxSymbols} symbols`,
+      );
+    }
+    const symBytes = messageBytes(
+      symField,
+      WIRE_LEN,
+      "scip-index.document.symbol",
+    );
     if (!symBytes.ok) return symBytes;
     if (symBytes.bytes === undefined) continue;
-    const sym = decodeSymbolInformation(symBytes.bytes, maxDepth, "scip-index.document.symbol");
+    const sym = decodeSymbolInformation(
+      symBytes.bytes,
+      maxDepth,
+      "scip-index.document.symbol",
+      4,
+    );
     if (!sym.ok) return sym;
+    budget.symbols -= 1;
     symbols.push(sym.value);
   }
   return {
@@ -482,8 +617,17 @@ function decodeDocument(
 function decodeOccurrence(
   bytes: Uint8Array,
   maxDepth: number,
+  maxFields: number,
 ): { ok: true; value: ParsedOccurrence } | ExtractorRefusal {
-  const fields = readFields(bytes, 0, bytes.length, 3, maxDepth, "scip-index.document.occurrence");
+  const fields = readFields(
+    bytes,
+    0,
+    bytes.length,
+    3,
+    maxDepth,
+    "scip-index.document.occurrence",
+    maxFields,
+  );
   if (!fields.ok) return fields;
   const symbolRead = readString(
     fields.fields.find((f) => f.no === 2),
@@ -510,8 +654,17 @@ function decodeSymbolInformation(
   bytes: Uint8Array,
   maxDepth: number,
   path: string,
+  maxFields: number,
 ): { ok: true; value: ParsedSymbolInformation } | ExtractorRefusal {
-  const fields = readFields(bytes, 0, bytes.length, 3, maxDepth, path);
+  const fields = readFields(
+    bytes,
+    0,
+    bytes.length,
+    3,
+    maxDepth,
+    path,
+    maxFields,
+  );
   if (!fields.ok) return fields;
   const symbolRead = readString(
     fields.fields.find((f) => f.no === 1),
@@ -523,7 +676,11 @@ function decodeSymbolInformation(
 }
 
 export type ScipEdgeResult =
-  | { readonly collected: true; readonly edges: EdgeRow[]; readonly unresolved: UnresolvedRow[] }
+  | {
+      readonly collected: true;
+      readonly edges: EdgeRow[];
+      readonly unresolved: UnresolvedRow[];
+    }
   | ExtractorRefusal;
 
 export interface ExtractScipOptions {
@@ -548,7 +705,8 @@ function arrayOwn(
   const read = readOwnProperty(record, key, path);
   if (!read.ok) return read;
   // A proto3 repeated field may be absent; that is empty, not hostile.
-  if (read.value === undefined) return { ok: true, value: [] as readonly unknown[] };
+  if (read.value === undefined)
+    return { ok: true, value: [] as readonly unknown[] };
   if (!Array.isArray(read.value)) {
     return refusal("HOSTILE_INPUT", path, `${key} is not an array`);
   }
@@ -557,7 +715,11 @@ function arrayOwn(
   try {
     ownCount = Object.keys(array).length;
   } catch {
-    return refusal("HOSTILE_INPUT", path, `proxy trap threw while reading ${key}`);
+    return refusal(
+      "HOSTILE_INPUT",
+      path,
+      `proxy trap threw while reading ${key}`,
+    );
   }
   if (ownCount !== array.length) {
     return refusal("HOSTILE_INPUT", path, `${key} is a sparse array`);
@@ -590,9 +752,17 @@ export function extractScipPythonEdges(
     typeof metadataRead.value !== "object" ||
     Array.isArray(metadataRead.value)
   ) {
-    return refusal("HOSTILE_INPUT", "scip-index.metadata", "metadata is not an object");
+    return refusal(
+      "HOSTILE_INPUT",
+      "scip-index.metadata",
+      "metadata is not an object",
+    );
   }
-  const documentsRead = arrayOwn(indexRecord, "documents", "scip-index.documents");
+  const documentsRead = arrayOwn(
+    indexRecord,
+    "documents",
+    "scip-index.documents",
+  );
   if (!documentsRead.ok) return documentsRead;
   const externalRead = arrayOwn(
     indexRecord,
@@ -624,7 +794,11 @@ export function extractScipPythonEdges(
   const symbolToFile = new Map<string, string>();
   for (const doc of documentsRead.value) {
     if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
-      return refusal("HOSTILE_INPUT", "scip-index.documents", "document is not an object");
+      return refusal(
+        "HOSTILE_INPUT",
+        "scip-index.documents",
+        "document is not an object",
+      );
     }
     const docRecord = doc as Record<string, unknown>;
     const pathRead = readOwnProperty(
@@ -674,7 +848,11 @@ export function extractScipPythonEdges(
         "scip-index.document.symbols.symbol",
       );
       if (!symRead.ok) return symRead;
-      if (typeof symRead.value === "string" && symRead.value !== "" && !symbolToFile.has(symRead.value)) {
+      if (
+        typeof symRead.value === "string" &&
+        symRead.value !== "" &&
+        !symbolToFile.has(symRead.value)
+      ) {
         symbolToFile.set(symRead.value, pathRead.value);
       }
     }
@@ -769,7 +947,11 @@ export function extractScipPythonEdges(
       if (target !== undefined && target !== relativePath) {
         const key = `${relativePath}\u0000${target}\u0000${symbol}`;
         if (!edgeSet.has(key)) {
-          edgeSet.set(key, { from: relativePath, to: target, specifier: symbol });
+          edgeSet.set(key, {
+            from: relativePath,
+            to: target,
+            specifier: symbol,
+          });
         }
       } else if (externalSymbols.has(symbol)) {
         // External by explicit listing: neither an edge nor unresolved.

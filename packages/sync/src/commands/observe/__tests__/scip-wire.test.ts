@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_SCIP_BYTES,
   MAX_SCIP_DOCUMENTS,
   MAX_WIRE_DEPTH,
   SUPPORTED_SCIP_VERSIONS,
@@ -219,18 +220,15 @@ describe("refusals", () => {
       lenDelim(2, document("a.py", "python", [])),
       lenDelim(2, document("b.py", "python", [])),
     ]);
-    expect(assertRefusal(decodeScipIndex(two, { ...clock, maxDocuments: 1 })).code).toBe(
-      "BOUNDS_EXCEEDED",
-    );
+    expect(
+      assertRefusal(decodeScipIndex(two, { ...clock, maxDocuments: 1 })).code,
+    ).toBe("BOUNDS_EXCEEDED");
     const occurrences = decodeScipIndex(
       index([
         metadata(VERSION),
         lenDelim(
           2,
-          document("a.py", "python", [
-            occurrence("s", 0),
-            occurrence("t", 0),
-          ]),
+          document("a.py", "python", [occurrence("s", 0), occurrence("t", 0)]),
         ),
       ]),
       { ...clock, maxOccurrences: 1 },
@@ -243,6 +241,53 @@ describe("refusals", () => {
     expect(depth.ok).toBe(true);
     const tight = decodeScipIndex(goodIndex(), { ...clock, maxDepth: 2 });
     expect(assertRefusal(tight).code).toBe("BOUNDS_EXCEEDED");
+  });
+
+  it("refuses index bytes beyond the byte cap at the decoder entry", () => {
+    const oversized = new Uint8Array(MAX_SCIP_BYTES + 1);
+    expect(assertRefusal(decodeScipIndex(oversized, clock)).code).toBe(
+      "BOUNDS_EXCEEDED",
+    );
+    const small = decodeScipIndex(goodIndex(), { ...clock, maxBytes: 4 });
+    expect(assertRefusal(small).code).toBe("BOUNDS_EXCEEDED");
+    expect(decodeScipIndex(goodIndex(), clock).ok).toBe(true);
+  });
+
+  it("refuses a message of many tiny fields before accumulating past the budget", () => {
+    // 40 tiny unknown varint fields plus metadata: with documents and
+    // symbols capped at 1 each, the per-message field budget (1 + 1 + 16)
+    // is exceeded during scanning, long before any decoding work.
+    const tinyFields: number[][] = [];
+    for (let i = 0; i < 40; i++) tinyFields.push([...tag(9, 0), ...varint(0)]);
+    const bytes = index([metadata(VERSION), ...tinyFields]);
+    const decoded = decodeScipIndex(bytes, {
+      ...clock,
+      maxDocuments: 1,
+      maxSymbols: 1,
+    });
+    expect(assertRefusal(decoded).code).toBe("BOUNDS_EXCEEDED");
+  });
+
+  it("refuses a known Index field with the wrong wire type", () => {
+    // `Index.documents` (field 2) sent as a varint: malformed, never a
+    // silently empty index.
+    const wrongDocuments = decodeScipIndex(
+      index([metadata(VERSION), [...tag(2, 0), ...varint(0)]]),
+      clock,
+    );
+    expect(assertRefusal(wrongDocuments).code).toBe("MALFORMED_SCIP");
+    // `Index.metadata` (field 1) sent as a varint too.
+    const wrongMetadata = decodeScipIndex(
+      index([[...tag(1, 0), ...varint(0)]]),
+      clock,
+    );
+    expect(assertRefusal(wrongMetadata).code).toBe("MALFORMED_SCIP");
+    // `Index.external_symbols` (field 3) sent as a 32-bit fixed value.
+    const wrongExternal = decodeScipIndex(
+      index([metadata(VERSION), [...tag(3, 5), 0, 0, 0, 0]]),
+      clock,
+    );
+    expect(assertRefusal(wrongExternal).code).toBe("MALFORMED_SCIP");
   });
 
   it("refuses discovery parse on timeout", () => {
@@ -284,9 +329,9 @@ describe("refusals", () => {
   });
 
   it("refuses non-array or sparse documents in extraction input", () => {
-    expect(assertRefusal(extractScipPythonEdges({ documents: "nope" })).code).toBe(
-      "HOSTILE_INPUT",
-    );
+    expect(
+      assertRefusal(extractScipPythonEdges({ documents: "nope" })).code,
+    ).toBe("HOSTILE_INPUT");
     expect(
       assertRefusal(extractScipPythonEdges({ documents: new Array(3) })).code,
     ).toBe("HOSTILE_INPUT");

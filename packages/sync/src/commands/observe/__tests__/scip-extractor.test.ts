@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Slice } from "@hexagen/shared";
 import { evaluateContract } from "../../../commands/contract/evaluate.js";
-import { observe } from "../../../commands/observe/index.js";
+import { ObserveError, observe } from "../../../commands/observe/index.js";
 import { createScipPythonExtractor } from "../imports/scip-extractor.js";
+import { safeReadBytesNoFollow } from "../imports/safe-read.js";
 import {
   extractEdgesWithPort,
   type ImportEdgeExtractorInput,
@@ -89,14 +90,7 @@ async function mkRepo(
   execFileSync("git", ["init", "-q"], { cwd: root, stdio: "ignore" });
   execFileSync(
     "git",
-    [
-      "-c",
-      "user.name=t",
-      "-c",
-      "user.email=t@example.com",
-      "add",
-      "-A",
-    ],
+    ["-c", "user.name=t", "-c", "user.email=t@example.com", "add", "-A"],
     { cwd: root, stdio: "ignore" },
   );
   execFileSync(
@@ -143,18 +137,16 @@ function scipIndex(withUnknown = false): Uint8Array {
     metadata(VERSION),
     lenDelim(
       2,
-      document(
-        "pkg/app.py",
-        "python",
-        [
-          occurrence("pkg.other.mod.Member", 0),
-          ...(withUnknown ? [occurrence("pkg.unknown.Thing", 0)] : []),
-        ],
-      ),
+      document("pkg/app.py", "python", [
+        occurrence("pkg.other.mod.Member", 0),
+        ...(withUnknown ? [occurrence("pkg.unknown.Thing", 0)] : []),
+      ]),
     ),
     lenDelim(
       2,
-      document("pkg/other.py", "python", [occurrence("pkg.other.mod.Member", 1)]),
+      document("pkg/other.py", "python", [
+        occurrence("pkg.other.mod.Member", 1),
+      ]),
     ),
     lenDelim(3, symbolInfo("pkg.other.mod.Member")),
   ]);
@@ -163,7 +155,9 @@ function scipIndex(withUnknown = false): Uint8Array {
 describe("createScipPythonExtractor refusals", () => {
   it("refuses empty SCIP index", async () => {
     const root = await mkRepo({ "empty.scip": new Uint8Array() });
-    const extractor = createScipPythonExtractor({ scipIndexPath: "empty.scip" });
+    const extractor = createScipPythonExtractor({
+      scipIndexPath: "empty.scip",
+    });
     const result = await extractor.extract(extractorInput(root));
     expect(result.collected).toBe(false);
     if (!result.collected) expect(result.code).toBe("MALFORMED_SCIP");
@@ -171,13 +165,18 @@ describe("createScipPythonExtractor refusals", () => {
 
   it("refuses unreadable discovery file instead of treating as missing", async () => {
     const root = await mkRepo({ "real.scip": new Uint8Array([1]) });
-    await fs.symlink(path.join(root, "real.scip"), path.join(root, "link.scip"));
+    await fs.symlink(
+      path.join(root, "real.scip"),
+      path.join(root, "link.scip"),
+    );
     const extractor = createScipPythonExtractor({ scipIndexPath: "link.scip" });
     const result = await extractor.extract(extractorInput(root));
     expect(result.collected).toBe(false);
     if (!result.collected) expect(result.code).toBe("HOSTILE_INPUT");
     await fs.symlink(path.join(root, "dir"), path.join(root, "sdir"));
-    const deep = createScipPythonExtractor({ scipIndexPath: "sdir/index.scip" });
+    const deep = createScipPythonExtractor({
+      scipIndexPath: "sdir/index.scip",
+    });
     const deepResult = await deep.extract(extractorInput(root));
     expect(deepResult.collected).toBe(false);
     if (!deepResult.collected) expect(deepResult.code).toBe("HOSTILE_INPUT");
@@ -242,10 +241,7 @@ describe("createScipPythonExtractor hostile input", () => {
     const result = await noPath.extract(extractorInput("."));
     expect(result.collected).toBe(false);
     if (!result.collected) expect(result.code).toBe("HOSTILE_INPUT");
-    const noBytes = await extractEdgesWithPort(
-      createTsImportExtractor(),
-      null,
-    );
+    const noBytes = await extractEdgesWithPort(createTsImportExtractor(), null);
     expect(noBytes.collected).toBe(false);
     if (!noBytes.collected) expect(noBytes.code).toBe("HOSTILE_INPUT");
   });
@@ -277,7 +273,8 @@ describe("createScipPythonExtractor hostile input", () => {
     );
     const trappedResult = await trapped.extract(extractorInput("."));
     expect(trappedResult.collected).toBe(false);
-    if (!trappedResult.collected) expect(trappedResult.code).toBe("HOSTILE_INPUT");
+    if (!trappedResult.collected)
+      expect(trappedResult.code).toBe("HOSTILE_INPUT");
   });
 
   it("refuses discovery parse on timeout", async () => {
@@ -357,7 +354,8 @@ describe("createTsImportExtractor", () => {
 
 const PY_REPO: Record<string, string> = {
   "package.json": JSON.stringify({ name: "pyslice", private: true }),
-  "pkg/app.py": "from pkg.other import Member\n\ndef use():\n    return Member\n",
+  "pkg/app.py":
+    "from pkg.other import Member\n\ndef use():\n    return Member\n",
   "pkg/other.py": "class Member:\n    pass\n",
   "pkg/types.pyi": "def helper() -> int: ...\n",
 };
@@ -440,5 +438,144 @@ describe("observe with a SCIP index", () => {
       specifier: "pkg.unknown.Thing",
       severity: "error",
     });
+  });
+});
+
+describe("pinned-handle no-follow reads", () => {
+  it("reads through pinned directory handles, so a swapped component cannot redirect the lookup", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-pin-"));
+    tmpDirs.push(root);
+    await put(root, "d/sub/index.scip", "MAGIC-BYTES");
+    await put(root, "else/sub/index.scip", "TAMPERED");
+    const realOpen = fs.open.bind(fs);
+    let swapped = false;
+    const spy = vi
+      .spyOn(fs, "open")
+      .mockImplementation(async (p: unknown, flags?: unknown) => {
+        const handle = await realOpen(p as string, flags as number);
+        // Simulate the race: the moment the walk opens `d` by pathname,
+        // an attacker swaps it for a symlink to a look-alike directory.
+        if (!swapped && typeof p === "string" && p === path.join(root, "d")) {
+          swapped = true;
+          await fs.rename(path.join(root, "d"), path.join(root, "d.real"));
+          await fs.symlink(path.join(root, "else"), path.join(root, "d"));
+        }
+        return handle;
+      });
+    try {
+      const read = await safeReadBytesNoFollow(root, "d/sub/index.scip", 1024);
+      expect(read.ok).toBe(true);
+      if (read.ok) expect(read.bytes.toString("utf8")).toBe("MAGIC-BYTES");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("hostile option accessors", () => {
+  it("refuses hostile accessor limits on the scip extractor", async () => {
+    const hostile: Record<string, unknown> = { scipIndexPath: "idx.scip" };
+    Object.defineProperty(hostile, "maxScipBytes", {
+      get() {
+        throw new Error("boom");
+      },
+      enumerable: true,
+    });
+    const extractor = createScipPythonExtractor(hostile as never);
+    const result = await extractor.extract(extractorInput("."));
+    expect(result.collected).toBe(false);
+    if (!result.collected) expect(result.code).toBe("HOSTILE_INPUT");
+  });
+
+  it("refuses hostile observe option accessors through the typed path", async () => {
+    const root = await mkRepo(PY_REPO);
+    const hostileDontTouch: Record<string, unknown> = { root };
+    Object.defineProperty(hostileDontTouch, "dontTouch", {
+      get() {
+        throw new Error("boom");
+      },
+      enumerable: true,
+    });
+    await expect(observe(hostileDontTouch as never)).rejects.toBeInstanceOf(
+      ObserveError,
+    );
+    await expect(observe(hostileDontTouch as never)).rejects.toThrow(
+      /observe options rejected/,
+    );
+    const hostileMaxFiles: Record<string, unknown> = { root };
+    Object.defineProperty(hostileMaxFiles, "maxFiles", {
+      get() {
+        throw new Error("boom");
+      },
+      enumerable: true,
+    });
+    await expect(observe(hostileMaxFiles as never)).rejects.toBeInstanceOf(
+      ObserveError,
+    );
+  });
+});
+
+describe("port boundary result validation", () => {
+  const makePort = (result: unknown) => ({
+    id: "hostile",
+    readExtensions: new Set<string>(),
+    async extract() {
+      return result;
+    },
+  });
+
+  it("refuses malformed extractor success results", async () => {
+    const nullEdges = await extractEdgesWithPort(
+      makePort({
+        collected: true,
+        readExtensions: new Set(["py"]),
+        edges: null,
+        unresolved: [],
+      }),
+      extractorInput("."),
+    );
+    expect(nullEdges.collected).toBe(false);
+    if (!nullEdges.collected) {
+      expect(nullEdges.code).toBe("UNSUPPORTED_TYPE");
+    }
+    const nonSetExtensions = await extractEdgesWithPort(
+      makePort({
+        collected: true,
+        readExtensions: "py",
+        edges: [],
+        unresolved: [],
+      }),
+      extractorInput("."),
+    );
+    expect(nonSetExtensions.collected).toBe(false);
+    if (!nonSetExtensions.collected) {
+      expect(nonSetExtensions.code).toBe("UNSUPPORTED_TYPE");
+    }
+    const badRows = await extractEdgesWithPort(
+      makePort({
+        collected: true,
+        readExtensions: new Set(["py"]),
+        edges: [{ from: "a", to: "b", specifier: "s" }],
+        unresolved: [null],
+      }),
+      extractorInput("."),
+    );
+    expect(badRows.collected).toBe(false);
+    if (!badRows.collected) {
+      expect(badRows.code).toBe("UNSUPPORTED_TYPE");
+    }
+  });
+
+  it("still accepts a well-formed success result", async () => {
+    const good = await extractEdgesWithPort(
+      makePort({
+        collected: true,
+        readExtensions: new Set(["py"]),
+        edges: [],
+        unresolved: [],
+      }),
+      extractorInput("."),
+    );
+    expect(good.collected).toBe(true);
   });
 });

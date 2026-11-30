@@ -1,5 +1,4 @@
 import { constants, promises as fs } from "node:fs";
-import path from "node:path";
 import { normalizeSlicePath } from "@hexagen/shared";
 
 export type SafeRead =
@@ -66,14 +65,15 @@ export type SafeReadBytes =
 /**
  * Component-wise no-follow read of `rel` under `root`.
  *
- * `safeReadBytes`'s `O_NOFOLLOW` protects only the final path component; this
- * variant opens every intermediate directory with `O_NOFOLLOW | O_DIRECTORY`
- * before opening the file itself, so a symlink planted anywhere along the
- * relative path fails the read instead of being followed. The path must be a
- * valid repo-relative slice path (no traversal, no absolute, no backslash,
- * no control characters). This is race-resistant per component, not a
- * full openat chain: Node exposes no `openat`, so each component is opened
- * and pinned in order.
+ * Every component is opened *relative to the already-pinned parent directory
+ * handle* (`/proc/self/fd/<fd>/<component>`), never by re-deriving a pathname
+ * from `root`. An earlier directory replaced by a symlink between two opens
+ * therefore cannot redirect a later pathname lookup outside the repository:
+ * each open resolves against the inode pinned one step earlier, and every
+ * component itself is opened `O_NOFOLLOW` (`O_DIRECTORY` for directories).
+ * Where that pinned-handle mechanism cannot be guaranteed (no `O_NOFOLLOW`,
+ * or no procfs), the read fails closed rather than silently losing the
+ * no-follow guarantee for part of the path.
  */
 export async function safeReadBytesNoFollow(
   root: string,
@@ -90,16 +90,21 @@ export async function safeReadBytesNoFollow(
   const parts = rel.split("/");
   const opened: Array<Awaited<ReturnType<typeof fs.open>>> = [];
   try {
-    let walked = "";
+    const rootHandle = await fs.open(root, dirFlags);
+    opened.push(rootHandle);
+    let pinned = `/proc/self/fd/${rootHandle.fd}`;
     for (const part of parts.slice(0, -1)) {
-      walked = walked === "" ? part : `${walked}/${part}`;
-      const handle = await fs.open(path.join(root, walked), dirFlags);
-      opened.push(handle);
-      if (!(await handle.stat()).isDirectory()) {
+      const dirHandle = await fs.open(`${pinned}/${part}`, dirFlags);
+      opened.push(dirHandle);
+      if (!(await dirHandle.stat()).isDirectory()) {
         return { ok: false, why: "unreadable" };
       }
+      pinned = `/proc/self/fd/${dirHandle.fd}`;
     }
-    const fileHandle = await fs.open(path.join(root, rel), fileFlags);
+    const fileHandle = await fs.open(
+      `${pinned}/${parts[parts.length - 1] as string}`,
+      fileFlags,
+    );
     opened.push(fileHandle);
     const st = await fileHandle.stat();
     if (!st.isFile()) return { ok: false, why: "unreadable" };
@@ -125,7 +130,6 @@ export async function safeReadBytesNoFollow(
     }
   }
 }
-
 
 /** `safeReadText`'s twin that returns the exact bytes (for files that are hashed or signed). */
 export async function safeReadBytes(

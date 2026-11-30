@@ -34,6 +34,15 @@ const refusal = (
   reason,
 });
 
+/** A port whose every `extract` returns the given refusal. */
+const refusingPort = (captured: ExtractorRefusal): ImportEdgeExtractorPort => ({
+  id: "scip-python",
+  readExtensions: PYTHON_EXTENSIONS,
+  async extract(): Promise<ImportEdgeExtractorResult> {
+    return captured;
+  },
+});
+
 export function createScipPythonExtractor(options: {
   scipIndexPath: string;
   maxScipBytes?: number;
@@ -55,43 +64,34 @@ export function createScipPythonExtractor(options: {
     "scipIndexPath",
     "scip-python-extractor",
   );
-  if (!pathRead.ok) {
-    return {
-      id: "scip-python",
-      readExtensions: PYTHON_EXTENSIONS,
-      async extract(): Promise<ImportEdgeExtractorResult> {
-        return pathRead;
-      },
-    };
-  }
+  if (!pathRead.ok) return refusingPort(pathRead);
   if (typeof pathRead.value !== "string" || pathRead.value === "") {
-    return {
-      id: "scip-python",
-      readExtensions: PYTHON_EXTENSIONS,
-      async extract(): Promise<ImportEdgeExtractorResult> {
-        return refusal(
-          "HOSTILE_INPUT",
-          "scipIndexPath must be a non-empty string",
-        );
-      },
-    };
+    return refusingPort(
+      refusal("HOSTILE_INPUT", "scipIndexPath must be a non-empty string"),
+    );
   }
   if ((pathRead.value as string).includes("\u0000")) {
-    return {
-      id: "scip-python",
-      readExtensions: PYTHON_EXTENSIONS,
-      async extract(): Promise<ImportEdgeExtractorResult> {
-        return refusal("HOSTILE_INPUT", "scipIndexPath contains a NUL byte");
-      },
-    };
+    return refusingPort(
+      refusal("HOSTILE_INPUT", "scipIndexPath contains a NUL byte"),
+    );
   }
+  // Every consumed option is read through `readOwnProperty`: an accessor or
+  // a throwing getter must take the typed refusal path, never throw.
+  const bytesRead = readOwnProperty(
+    record,
+    "maxScipBytes",
+    "scip-python-extractor",
+  );
+  if (!bytesRead.ok) return refusingPort(bytesRead);
   const maxScipBytes =
-    typeof record.maxScipBytes === "number" && record.maxScipBytes > 0
-      ? record.maxScipBytes
+    typeof bytesRead.value === "number" && bytesRead.value > 0
+      ? bytesRead.value
       : MAX_SCIP_BYTES;
+  const msRead = readOwnProperty(record, "maxScipMs", "scip-python-extractor");
+  if (!msRead.ok) return refusingPort(msRead);
   const maxScipMs =
-    typeof record.maxScipMs === "number" && record.maxScipMs > 0
-      ? record.maxScipMs
+    typeof msRead.value === "number" && msRead.value > 0
+      ? msRead.value
       : MAX_SCIP_MS;
   const scipIndexPath = pathRead.value as string;
   return {

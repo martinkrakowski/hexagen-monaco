@@ -25,13 +25,9 @@ import {
   type EdgeRow,
   type UnresolvedRow,
 } from "./imports/pass.js";
-import {
-  createScipPythonExtractor,
-} from "./imports/scip-extractor.js";
+import { createScipPythonExtractor } from "./imports/scip-extractor.js";
 import { compareCodePoint } from "./imports/scip-wire.js";
-import {
-  createTsImportExtractor,
-} from "./imports/ts-extractor.js";
+import { createTsImportExtractor } from "./imports/ts-extractor.js";
 import {
   extractEdgesWithPort,
   readOwnProperty,
@@ -563,9 +559,15 @@ export async function observe(
   // bag, an array, or a throwing getter is refused, never dereferenced.
   const checkedOptions = validatePlainOptions(options, "observe-options");
   if (!checkedOptions.ok) {
-    throw new ObserveError(`observe options rejected: ${checkedOptions.reason}`);
+    throw new ObserveError(
+      `observe options rejected: ${checkedOptions.reason}`,
+    );
   }
-  const rootRead = readOwnProperty(checkedOptions.value, "root", "observe-options");
+  const rootRead = readOwnProperty(
+    checkedOptions.value,
+    "root",
+    "observe-options",
+  );
   if (!rootRead.ok) {
     throw new ObserveError(`observe options rejected: ${rootRead.reason}`);
   }
@@ -578,7 +580,9 @@ export async function observe(
     "observe-options",
   );
   if (!extractorsRead.ok) {
-    throw new ObserveError(`observe options rejected: ${extractorsRead.reason}`);
+    throw new ObserveError(
+      `observe options rejected: ${extractorsRead.reason}`,
+    );
   }
   if (
     extractorsRead.value !== undefined &&
@@ -601,14 +605,40 @@ export async function observe(
   ) {
     throw new ObserveError("options.scipIndex must be a non-empty string");
   }
-  const root = path.resolve(options.root);
-  const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
-  const maxMs = options.maxMs ?? DEFAULT_MAX_MS;
-  const now = options.now ?? Date.now;
+  // Every remaining consumed option is read through `readOwnProperty`: an
+  // accessor or a throwing getter takes the typed refusal path (as an
+  // `ObserveError`), it is never dereferenced directly.
+  const readOption = (key: string): { ok: true; value: unknown } => {
+    const read = readOwnProperty(checkedOptions.value, key, "observe-options");
+    if (!read.ok) {
+      throw new ObserveError(`observe options rejected: ${read.reason}`);
+    }
+    return read;
+  };
+  const maxFilesOption = readOption("maxFiles").value as number | undefined;
+  const maxMsOption = readOption("maxMs").value as number | undefined;
+  const nowOption = readOption("now").value as (() => number) | undefined;
+  const dontTouchOption = readOption("dontTouch").value as string[] | undefined;
+  const maxImportFilesOption = readOption("maxImportFiles").value as
+    | number
+    | undefined;
+  const maxImportBytesOption = readOption("maxImportBytes").value as
+    | number
+    | undefined;
+  const maxImportMsOption = readOption("maxImportMs").value as
+    | number
+    | undefined;
+  const maxImportFileBytesOption = readOption("maxImportFileBytes").value as
+    | number
+    | undefined;
+  const root = path.resolve(rootRead.value as string);
+  const maxFiles = maxFilesOption ?? DEFAULT_MAX_FILES;
+  const maxMs = maxMsOption ?? DEFAULT_MAX_MS;
+  const now = nowOption ?? Date.now;
   const repo = readRepo(root);
   const notes: string[] = [];
   // A bad flag fails fast, before the clock starts.
-  for (const raw of options.dontTouch ?? []) {
+  for (const raw of dontTouchOption ?? []) {
     const check = normalizeSlicePath(raw.replace(/^\.\//, ""));
     if (!check.ok) {
       throw new ObserveError(`--dont-touch "${raw}": ${check.reason}`);
@@ -616,11 +646,7 @@ export async function observe(
   }
   // The deadline covers metadata collection, the walk and the header pass.
   const start = now();
-  const dontTouch = await collectDontTouch(
-    root,
-    options.dontTouch ?? [],
-    notes,
-  );
+  const dontTouch = await collectDontTouch(root, dontTouchOption ?? [], notes);
 
   const tree = await walk(root, { maxFiles, maxMs, now, start });
   notes.unshift(...tree.notes);
@@ -644,14 +670,18 @@ export async function observe(
       }>()
     : await collectGenerated(root, tree, now, start, maxMs, notes);
 
-  const activeExtractors =
-    options.extractors ??
-    [
-      createTsImportExtractor(),
-      ...(options.scipIndex
-        ? [createScipPythonExtractor({ scipIndexPath: options.scipIndex })]
-        : []),
-    ];
+  const activeExtractors = (extractorsRead.value as
+    | readonly ImportEdgeExtractorPort[]
+    | undefined) ?? [
+    createTsImportExtractor(),
+    ...(scipIndexRead.value !== undefined
+      ? [
+          createScipPythonExtractor({
+            scipIndexPath: scipIndexRead.value as string,
+          }),
+        ]
+      : []),
+  ];
   const walkReason = truncatedReason ?? "walk did not complete";
   let edges: ObservedReport["edges"] = {
     collected: false,
@@ -671,14 +701,14 @@ export async function observe(
       root,
       files: tree.files,
       packages: named,
-      maxFiles: options.maxImportFiles ?? DEFAULT_MAX_IMPORT_FILES,
-      maxBytes: options.maxImportBytes ?? DEFAULT_MAX_IMPORT_BYTES,
-      maxMs: options.maxImportMs ?? DEFAULT_MAX_IMPORT_MS,
+      maxFiles: maxImportFilesOption ?? DEFAULT_MAX_IMPORT_FILES,
+      maxBytes: maxImportBytesOption ?? DEFAULT_MAX_IMPORT_BYTES,
+      maxMs: maxImportMsOption ?? DEFAULT_MAX_IMPORT_MS,
       now,
       start: now(),
       notes,
-      ...(options.maxImportFileBytes !== undefined
-        ? { maxFileBytes: options.maxImportFileBytes }
+      ...(maxImportFileBytesOption !== undefined
+        ? { maxFileBytes: maxImportFileBytesOption }
         : {}),
     };
     const succeeded: ImportEdgeExtractorPort[] = [];
@@ -697,7 +727,10 @@ export async function observe(
       }
       succeeded.push(extractor);
       for (const edge of result.edges) {
-        mergedEdges.set(`${edge.from}\u0000${edge.to}\u0000${edge.specifier}`, edge);
+        mergedEdges.set(
+          `${edge.from}\u0000${edge.to}\u0000${edge.specifier}`,
+          edge,
+        );
       }
       for (const row of result.unresolved) {
         mergedUnresolved.set(
@@ -721,7 +754,9 @@ export async function observe(
       ].sort(cmp);
       const edgeItems = [...mergedEdges.values()].sort(
         (a, b) =>
-          cmp(a.from, b.from) || cmp(a.to, b.to) || cmp(a.specifier, b.specifier),
+          cmp(a.from, b.from) ||
+          cmp(a.to, b.to) ||
+          cmp(a.specifier, b.specifier),
       );
       const unresolvedItems = [...mergedUnresolved.values()].sort(
         (a, b) =>

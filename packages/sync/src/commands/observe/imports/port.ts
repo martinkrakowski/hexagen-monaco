@@ -33,15 +33,16 @@ export interface ExtractorSuccess {
   readonly unresolved: UnresolvedRow[];
 }
 
-export type ImportEdgeExtractorResult =
-  | ExtractorSuccess
-  | ExtractorRefusal;
+export type ImportEdgeExtractorResult = ExtractorSuccess | ExtractorRefusal;
 
 export interface ImportEdgeExtractorInput {
   readonly root: string;
   /** Repo-relative walked files. */
   readonly files: readonly string[];
-  readonly packages: readonly { readonly name: string; readonly root: string }[];
+  readonly packages: readonly {
+    readonly name: string;
+    readonly root: string;
+  }[];
   readonly maxFiles: number;
   readonly maxBytes: number;
   readonly maxMs: number;
@@ -233,15 +234,9 @@ export async function extractEdgesWithPort(
       input: ImportEdgeExtractorInput,
     ) => Promise<ImportEdgeExtractorResult>;
     const result = await extract.call(port, checkedInput.value as never);
-    if (isPlainObject(result) && "collected" in result) {
-      return result as ImportEdgeExtractorResult;
-    }
-    return {
-      collected: false,
-      code: "UNSUPPORTED_TYPE",
-      path: portId,
-      reason: "port extract returned an unusable result",
-    };
+    const checked = validatePortResult(result, portId);
+    if (checked.ok) return checked.value;
+    return checked;
   } catch (e) {
     return {
       collected: false,
@@ -250,6 +245,101 @@ export async function extractEdgesWithPort(
       reason: `port extract threw: ${safeThrowable(e)}`,
     };
   }
+}
+
+/**
+ * Validates a result returned through the port boundary. A success must be a
+ * real `ExtractorSuccess`: a `true` discriminant, a `Set` of read extensions
+ * and dense arrays of well-formed edge and unresolved rows. A refusal must
+ * carry string `code`, `path` and `reason`. Anything else is refused as
+ * `UNSUPPORTED_TYPE` — a malformed "success" must never reach `observe`.
+ */
+function validatePortResult(
+  result: unknown,
+  portId: string,
+): { ok: true; value: ImportEdgeExtractorResult } | ExtractorRefusal {
+  const unusable = (why: string): ExtractorRefusal => ({
+    collected: false,
+    code: "UNSUPPORTED_TYPE",
+    path: portId,
+    reason: `port extract returned an unusable result: ${why}`,
+  });
+  if (!isPlainObject(result)) {
+    return unusable("not an object");
+  }
+  const collectedRead = readOwnProperty(
+    result,
+    "collected",
+    "extractor-result",
+  );
+  if (!collectedRead.ok) return unusable("unreadable collected discriminant");
+  if (collectedRead.value === false) {
+    const codeRead = readOwnProperty(result, "code", "extractor-result");
+    if (!codeRead.ok || typeof codeRead.value !== "string") {
+      return unusable("refusal without a string code");
+    }
+    const pathRead = readOwnProperty(result, "path", "extractor-result");
+    if (!pathRead.ok || typeof pathRead.value !== "string") {
+      return unusable("refusal without a string path");
+    }
+    const reasonRead = readOwnProperty(result, "reason", "extractor-result");
+    if (!reasonRead.ok || typeof reasonRead.value !== "string") {
+      return unusable("refusal without a string reason");
+    }
+    return { ok: true, value: result as unknown as ExtractorRefusal };
+  }
+  if (collectedRead.value !== true) {
+    return unusable("collected is neither true nor false");
+  }
+  const extensionsRead = readOwnProperty(
+    result,
+    "readExtensions",
+    "extractor-result",
+  );
+  if (!extensionsRead.ok || !(extensionsRead.value instanceof Set)) {
+    return unusable("readExtensions is not a Set");
+  }
+  const edgesRead = readOwnProperty(result, "edges", "extractor-result");
+  if (
+    !edgesRead.ok ||
+    !isDenseArrayOfRows(edgesRead.value, ["from", "to", "specifier"])
+  ) {
+    return unusable("edges is not a dense array of edge rows");
+  }
+  const unresolvedRead = readOwnProperty(
+    result,
+    "unresolved",
+    "extractor-result",
+  );
+  if (
+    !unresolvedRead.ok ||
+    !isDenseArrayOfRows(unresolvedRead.value, ["from", "specifier", "reason"])
+  ) {
+    return unusable("unresolved is not a dense array of unresolved rows");
+  }
+  return { ok: true, value: result as unknown as ExtractorSuccess };
+}
+
+function isDenseArrayOfRows(
+  value: unknown,
+  fields: readonly string[],
+): boolean {
+  if (!Array.isArray(value)) return false;
+  if (Object.keys(value).length !== value.length) return false;
+  for (const row of value) {
+    if (row === null || typeof row !== "object" || Array.isArray(row)) {
+      return false;
+    }
+    for (const field of fields) {
+      const read = readOwnProperty(
+        row as Record<string, unknown>,
+        field,
+        "extractor-result",
+      );
+      if (!read.ok || typeof read.value !== "string") return false;
+    }
+  }
+  return true;
 }
 
 function safeThrowable(e: unknown): string {
