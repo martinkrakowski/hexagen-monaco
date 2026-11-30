@@ -152,8 +152,13 @@ Cycles between entities are allowed: ontologies are graphs.
 | HXO14 | Plan for offline discovery inputs: schema dumps, sample exports, documents and notes. Anything read from documents or notes becomes a draft that a person accepts, never a direct edit to the ontology. The plan decides whether a model may read the material and where it may be sent | —            | 0    |
 | HXO15 | Link proposals with evidence from offline inputs, written to a review file and never straight into the ontology; sample values never appear in output                                                                                                                                   | HXO14        | 2    |
 | HXO16 | Source change detection: diff two schema snapshots and report the affected elements                                                                                                                                                                                                     | HXO13, HXO14 | 2    |
+| HXO17 | Change plan with blast radius: for an ontology change (two `ontology.yaml` versions), a pure, byte-stable report of every generated artefact, RLS policy, MCP tool, kinetic action, work order and certified element the change touches, and the new consequences it introduces (a widened access group, a new destructive migration, an action that loses its approval gate). Read-only; it runs before HXO9's migration and refuses nothing by itself | HXO9, HXO11  | 2    |
+| HXO18 | Re-checkable certificates: when an element is certified (HXO11), write a certificate naming the ontology digest, the element, the checks that passed and their inputs' digests. A standalone verifier re-runs those checks offline and reports `valid`, `stale` (the element changed) or `invalid`. No signing key in this slice | HXO11, HXO13 | 2    |
+| HXO19 | Shape checks on sample inputs: derive declarative shapes (required properties, types, cardinality, allowed values, link targets) from `ontology.yaml` and check an offline sample export against them, reporting counts and element references only. Sample values never appear in output; nothing is sent to a model or the network | HXO14        | 2    |
 
-Build order for HXO10–HXO16: 10, 11, 12, 14, 13, 15, 16.
+Build order for HXO10–HXO16: 10, 11, 12, 14, 13, 15, 16. HXO17–HXO19 after their parents: 19 (unblocked now), then 17 and 18.
+
+HXO17–HXO19 (added 2026-11-30) borrow three ideas from a review of an RDF/OWL ontology-governance tool: a plan step that shows a change's reach before it lands, certificates a later run can re-check, and shape validation of sample data. They stay inside this package's YAML model; no RDF/OWL dependency is added.
 
 Every slice ships byte-stable output for the same input, and golden snapshot tests that fail on any change to the output.
 
