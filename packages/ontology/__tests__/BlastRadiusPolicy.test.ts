@@ -29,7 +29,9 @@ function refused(result: { success: boolean; error?: unknown }): string {
 }
 
 /** Build a minimal "changed" plan report with the given lists. */
-function plan(fields: Partial<Record<string, unknown>>): Record<string, unknown> {
+function plan(
+  fields: Partial<Record<string, unknown>>,
+): Record<string, unknown> {
   return {
     schema_version: "1.0",
     status: "changed",
@@ -49,11 +51,7 @@ function evaluated(
   overrides: unknown = [],
   options: Record<string, unknown> = EVAL_OPTIONS,
 ): BlastRadiusVerdict {
-  const result = evaluateBlastRadiusPolicy(
-    report,
-    overrides,
-    options as never,
-  );
+  const result = evaluateBlastRadiusPolicy(report, overrides, options as never);
   if (!result.success) {
     throw new Error(`expected evaluation success, got ${result.error.message}`);
   }
@@ -75,11 +73,18 @@ function serialized(
 /** A plan report exercising every non-blocking category. */
 const REPORTED_ONLY_PLAN = plan({
   artefacts: [{ path: "src/api.ts", kind: "modified" }],
-  rls_policies: [{ policy_name: "tenant_isolation", table: "orders", kind: "added" }],
+  rls_policies: [
+    { policy_name: "tenant_isolation", table: "orders", kind: "added" },
+  ],
   mcp_tools: [{ name: "read_orders", tool_kind: "read", kind: "added" }],
   kinetic_actions: [{ name: "archive_order", kind: "added" }],
   certified_elements: [
-    { element_kind: "entity", name: "Invoice", status_before: "certified", reason: "changed" },
+    {
+      element_kind: "entity",
+      name: "Invoice",
+      status_before: "certified",
+      reason: "changed",
+    },
   ],
 });
 
@@ -91,9 +96,21 @@ const BLOCKING_PLAN = plan({
     { policy_name: "audit_rls", table: "audit", kind: "removed" },
   ],
   consequences: [
-    { kind: "widened_access_group", subject: "ops", detail: "ops group widened" },
-    { kind: "approval_gate_removed", subject: "deploy", detail: "gate dropped" },
-    { kind: "new_destructive_migration", subject: "drop_orders", detail: "table dropped" },
+    {
+      kind: "widened_access_group",
+      subject: "ops",
+      detail: "ops group widened",
+    },
+    {
+      kind: "approval_gate_removed",
+      subject: "deploy",
+      detail: "gate dropped",
+    },
+    {
+      kind: "new_destructive_migration",
+      subject: "drop_orders",
+      detail: "table dropped",
+    },
   ],
 });
 
@@ -157,7 +174,11 @@ describe("evaluateBlastRadiusPolicy", () => {
   it("reports a blocked plan as reported after a valid override with deterministic audit entries", () => {
     const singleBlockPlan = plan({
       consequences: [
-        { kind: "widened_access_group", subject: "ops", detail: "ops group widened" },
+        {
+          kind: "widened_access_group",
+          subject: "ops",
+          detail: "ops group widened",
+        },
       ],
     });
     const verdict = evaluated(singleBlockPlan, [override()], {
@@ -188,7 +209,11 @@ describe("evaluateBlastRadiusPolicy", () => {
   it("uses the injected clock for evaluated_at and the expiry cutoff", () => {
     const singleBlockPlan = plan({
       consequences: [
-        { kind: "widened_access_group", subject: "ops", detail: "ops group widened" },
+        {
+          kind: "widened_access_group",
+          subject: "ops",
+          detail: "ops group widened",
+        },
       ],
     });
     const verdict = evaluated(singleBlockPlan, [override()], {
@@ -206,7 +231,9 @@ describe("evaluateBlastRadiusPolicy", () => {
       rls_policies: [...(BLOCKING_PLAN.rls_policies as unknown[])].reverse(),
       artefacts: BLOCKING_PLAN.artefacts,
     });
-    const b = evaluated(shuffled, [override({ subject: "deploy", kind: "approval_gate_removed" })]);
+    const b = evaluated(shuffled, [
+      override({ subject: "deploy", kind: "approval_gate_removed" }),
+    ]);
     expect(a.blocks.map((block) => [block.kind, block.subject])).toEqual(
       b.blocks.map((block) => [block.kind, block.subject]),
     );
@@ -226,14 +253,14 @@ describe("serializeBlastRadiusVerdict", () => {
   it("serialises byte-stably: reordered input arrays and keys produce identical output", () => {
     const verdict = evaluated(BLOCKING_PLAN, [override()]);
     const straight = serialized(verdict);
-    // Rebuild the same semantic verdict with reversed array order and
-    // reordered object keys.
+    // Rebuild the same semantic verdict with REVERSED array order (not just
+    // a copy) and reordered object keys.
     const reordered: BlastRadiusVerdict = {
-      audit_entries: [...verdict.audit_entries],
+      audit_entries: [...verdict.audit_entries].reverse(),
       verdict: verdict.verdict,
       schema_version: "1.0",
-      blocks: [...verdict.blocks],
-      reported: [...verdict.reported],
+      blocks: [...verdict.blocks].reverse(),
+      reported: [...verdict.reported].reverse(),
     };
     const reorderedOutput = serialized(reordered);
     expect(straight).toBe(reorderedOutput);
@@ -253,6 +280,66 @@ describe("serializeBlastRadiusVerdict", () => {
     const json = JSON.parse(serialized(verdict));
     expect(json.verdict).toBe("blocked");
     expect(json.blocks).toHaveLength(5);
+  });
+
+  it("refuses a blocked verdict when every block is overridden (must be reported)", () => {
+    const liftedVerdict: BlastRadiusVerdict = {
+      schema_version: "1.0",
+      verdict: "blocked",
+      blocks: [
+        {
+          kind: "widened_access_group",
+          subject: "ops",
+          detail: "ops group widened",
+          overridden: true,
+        },
+      ],
+      reported: [],
+      audit_entries: [],
+    };
+    expect(
+      refused(
+        serializeBlastRadiusVerdict(liftedVerdict, EVAL_OPTIONS as never),
+      ),
+    ).toBe("MALFORMED_ONTOLOGY");
+    // The same shape with verdict "reported" is consistent and serialises.
+    const consistent: BlastRadiusVerdict = {
+      ...liftedVerdict,
+      verdict: "reported",
+    };
+    const json = JSON.parse(serialized(consistent));
+    expect(json.verdict).toBe("reported");
+    expect(json.blocks[0].overridden).toBe(true);
+  });
+
+  it("refuses reported entries whose change_kind is not permitted for the category", () => {
+    const base = evaluated(REPORTED_ONLY_PLAN);
+    const invalidChangeKind: BlastRadiusVerdict = {
+      ...base,
+      reported: [
+        { category: "artefact", name: "src/api.ts", change_kind: "exploded" },
+      ],
+    };
+    expect(
+      refused(
+        serializeBlastRadiusVerdict(invalidChangeKind, EVAL_OPTIONS as never),
+      ),
+    ).toBe("MALFORMED_ONTOLOGY");
+    const invalidReason: BlastRadiusVerdict = {
+      ...base,
+      reported: [
+        {
+          category: "certified_element",
+          name: "Invoice",
+          change_kind: "modified",
+        },
+      ],
+    };
+    expect(
+      refused(
+        serializeBlastRadiusVerdict(invalidReason, EVAL_OPTIONS as never),
+      ),
+    ).toBe("MALFORMED_ONTOLOGY");
   });
 });
 
@@ -285,19 +372,15 @@ describe("override edge cases", () => {
   });
 
   it("does not lift a block when the subject mismatches", () => {
-    const verdict = evaluated(
-      BLOCKING_PLAN,
-      [override({ subject: "other" })],
-    );
+    const verdict = evaluated(BLOCKING_PLAN, [override({ subject: "other" })]);
     expect(verdict.verdict).toBe("blocked");
     expect(verdict.audit_entries).toEqual([]);
   });
 
   it("does not lift a block when the kind mismatches", () => {
-    const verdict = evaluated(
-      BLOCKING_PLAN,
-      [override({ kind: "approval_gate_removed" })],
-    );
+    const verdict = evaluated(BLOCKING_PLAN, [
+      override({ kind: "approval_gate_removed" }),
+    ]);
     expect(verdict.verdict).toBe("blocked");
     expect(verdict.audit_entries).toEqual([]);
   });
@@ -344,7 +427,8 @@ describe("hostile and malformed inputs", () => {
 
   it("refuses Proxy plan, overrides, and verdict", () => {
     const planProxy = new Proxy(REPORTED_ONLY_PLAN, {});
-    let result: { success: boolean; error?: unknown } = evaluateBlastRadiusPolicy(planProxy, [], EVAL_OPTIONS as never);
+    let result: { success: boolean; error?: unknown } =
+      evaluateBlastRadiusPolicy(planProxy, [], EVAL_OPTIONS as never);
     expect(refused(result)).toBe("HOSTILE_INPUT");
     const overrideProxy = new Proxy([override()], {});
     result = evaluateBlastRadiusPolicy(
@@ -366,7 +450,8 @@ describe("hostile and malformed inputs", () => {
         throw new Error("boom");
       },
     };
-    let result: { success: boolean; error?: unknown } = evaluateBlastRadiusPolicy(getterPlan, [], EVAL_OPTIONS as never);
+    let result: { success: boolean; error?: unknown } =
+      evaluateBlastRadiusPolicy(getterPlan, [], EVAL_OPTIONS as never);
     expect(refused(result)).toBe("HOSTILE_INPUT");
     expect(invoked).toBe(false);
     const getterOverride = {
@@ -437,7 +522,9 @@ describe("hostile and malformed inputs", () => {
         [],
         EVAL_OPTIONS as never,
       );
-      expect(refused(result)).toBe(code === "HOSTILE_INPUT" ? "HOSTILE_INPUT" : "MALFORMED_ONTOLOGY");
+      expect(refused(result)).toBe(
+        code === "HOSTILE_INPUT" ? "HOSTILE_INPUT" : "MALFORMED_ONTOLOGY",
+      );
     }
     // Sparse plan array and sparse overrides.
     const sparse: unknown[] = [];
@@ -460,7 +547,8 @@ describe("hostile and malformed inputs", () => {
 
   it("refuses null or malformed plan and verdict records", () => {
     for (const value of [null, 42, "plan", [], true]) {
-      let result: { success: boolean; error?: unknown } = evaluateBlastRadiusPolicy(value, [], EVAL_OPTIONS as never);
+      let result: { success: boolean; error?: unknown } =
+        evaluateBlastRadiusPolicy(value, [], EVAL_OPTIONS as never);
       expect(refused(result)).toBe("HOSTILE_INPUT");
       result = serializeBlastRadiusVerdict(value, EVAL_OPTIONS as never);
       expect(refused(result)).toBe("HOSTILE_INPUT");
@@ -485,17 +573,24 @@ describe("hostile and malformed inputs", () => {
       expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
     }
     for (const key of verdictKeys) {
-      const partialVerdict = evaluated(REPORTED_ONLY_PLAN) as unknown as Record<string, unknown>;
+      const partialVerdict = evaluated(REPORTED_ONLY_PLAN) as unknown as Record<
+        string,
+        unknown
+      >;
       delete partialVerdict[key];
-      const result = serializeBlastRadiusVerdict(partialVerdict, EVAL_OPTIONS as never);
+      const result = serializeBlastRadiusVerdict(
+        partialVerdict,
+        EVAL_OPTIONS as never,
+      );
       expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
     }
     // Bad schema_version / status / verdict status.
-    let result: { success: boolean; error?: unknown } = evaluateBlastRadiusPolicy(
-      plan({ schema_version: "2.0" }),
-      [],
-      EVAL_OPTIONS as never,
-    );
+    let result: { success: boolean; error?: unknown } =
+      evaluateBlastRadiusPolicy(
+        plan({ schema_version: "2.0" }),
+        [],
+        EVAL_OPTIONS as never,
+      );
     expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
     result = evaluateBlastRadiusPolicy(
       plan({ status: "exploded" }),
@@ -515,12 +610,20 @@ describe("hostile and malformed inputs", () => {
     expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
     // Inconsistent nested entries.
     result = serializeBlastRadiusVerdict(
-      { ...evaluated(REPORTED_ONLY_PLAN), blocks: [{ kind: "nonsense", subject: "x", detail: "y", overridden: false }] },
+      {
+        ...evaluated(REPORTED_ONLY_PLAN),
+        blocks: [
+          { kind: "nonsense", subject: "x", detail: "y", overridden: false },
+        ],
+      },
       EVAL_OPTIONS as never,
     );
     expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
     result = serializeBlastRadiusVerdict(
-      { ...evaluated(BLOCKING_PLAN), blocks: [{ ...evaluated(BLOCKING_PLAN).blocks[0], kind: "nonsense" }] },
+      {
+        ...evaluated(BLOCKING_PLAN),
+        blocks: [{ ...evaluated(BLOCKING_PLAN).blocks[0], kind: "nonsense" }],
+      },
       EVAL_OPTIONS as never,
     );
     expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
@@ -575,7 +678,10 @@ describe("hostile and malformed inputs", () => {
       reported: [],
       audit_entries: [],
     };
-    const hugeResult = serializeBlastRadiusVerdict(hugeVerdict, EVAL_OPTIONS as never);
+    const hugeResult = serializeBlastRadiusVerdict(
+      hugeVerdict,
+      EVAL_OPTIONS as never,
+    );
     expect(refused(hugeResult)).toBe("BOUNDS_EXCEEDED");
   });
 
@@ -602,6 +708,24 @@ describe("hostile and malformed inputs", () => {
       },
     });
     expect(refused(timeout)).toBe("BOUNDS_EXCEEDED");
+  });
+
+  it("enforces the policy budget during bounded iteration, not only at fixed checkpoints", () => {
+    // The clock advances by 250 ms per checkBudget read. Pre-fix the
+    // evaluator only reads the clock at a handful of fixed checkpoints (8
+    // reads total: up to 2000 ms elapsed — just inside the budget) so the
+    // evaluation SUCCEEDS. Once the budget is checked before/after every
+    // input array and during bounded iteration, the reads exceed the budget
+    // and the evaluation must refuse.
+    let calls = 0;
+    const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      isProxy: IS_PROXY,
+      now: () => {
+        calls += 1;
+        return calls === 1 ? 0 : (calls - 1) * 250;
+      },
+    });
+    expect(refused(result)).toBe("BOUNDS_EXCEEDED");
   });
 
   it("blocks unknown consequence kinds by default", () => {

@@ -172,7 +172,10 @@ const CHANGE_KINDS: ReadonlySet<string> = new Set([
   "removed",
 ]);
 
-const RLS_BLOCKING_KINDS: ReadonlySet<string> = new Set(["removed", "modified"]);
+const RLS_BLOCKING_KINDS: ReadonlySet<string> = new Set([
+  "removed",
+  "modified",
+]);
 
 const REPORTED_CATEGORIES: ReadonlySet<string> = new Set([
   "artefact",
@@ -552,11 +555,7 @@ export function evaluateBlastRadiusPolicy(
   if (!rlsRaw.success) return rlsRaw;
   const mcpRaw = readPlanArrayField(planRecord, "mcp_tools", isProxy);
   if (!mcpRaw.success) return mcpRaw;
-  const kineticRaw = readPlanArrayField(
-    planRecord,
-    "kinetic_actions",
-    isProxy,
-  );
+  const kineticRaw = readPlanArrayField(planRecord, "kinetic_actions", isProxy);
   if (!kineticRaw.success) return kineticRaw;
   const certifiedRaw = readPlanArrayField(
     planRecord,
@@ -600,6 +599,12 @@ export function evaluateBlastRadiusPolicy(
     );
     if (!override.success) return override;
     approved.push(override.value);
+    const tick = checkBudget(
+      clock.value,
+      MAX_POLICY_BUDGET_MS,
+      "evaluateBlastRadiusPolicy",
+    );
+    if (!tick.success) return tick;
   }
   const budgetOverrides2 = checkBudget(
     clock.value,
@@ -612,8 +617,18 @@ export function evaluateBlastRadiusPolicy(
   const blocks: BlastRadiusBlockEntry[] = [];
   const reported: BlastRadiusReportedEntry[] = [];
 
+  /**
+   * Budget check bound to the evaluation phase: called before and after
+   * processing each input array and during every bounded iteration, so a
+   * long-running loop cannot run past `MAX_POLICY_BUDGET_MS` unchecked.
+   */
+  const budget = (): Result<null> =>
+    checkBudget(clock.value, MAX_POLICY_BUDGET_MS, "evaluateBlastRadiusPolicy");
+
   // Consequences map to their matching block kinds; ANY other non-empty
   // string kind maps to "unknown_consequence_kind" and blocks by default.
+  const budgetOpenConsequences = budget();
+  if (!budgetOpenConsequences.success) return budgetOpenConsequences;
   for (let i = 0; i < consequencesRaw.value.length; i++) {
     const block = readConsequenceBlock(
       consequencesRaw.value[i],
@@ -622,38 +637,36 @@ export function evaluateBlastRadiusPolicy(
     );
     if (!block.success) return block;
     blocks.push(block.value);
+    const tick = budget();
+    if (!tick.success) return tick;
   }
   // RLS policies: removed / modified weaken tenant RLS and block; added is
   // reported only.
+  const budgetOpenRls = budget();
+  if (!budgetOpenRls.success) return budgetOpenRls;
   for (let i = 0; i < rlsRaw.value.length; i++) {
-    const entry = readRlsEntry(rlsRaw.value[i], `plan.rls_policies[${i}]`, isProxy);
+    const entry = readRlsEntry(
+      rlsRaw.value[i],
+      `plan.rls_policies[${i}]`,
+      isProxy,
+    );
     if (!entry.success) return entry;
     if (entry.value.block) blocks.push(entry.value.block);
     if (entry.value.reported) reported.push(entry.value.reported);
+    const tick = budget();
+    if (!tick.success) return tick;
   }
   // Artefacts.
+  const budgetOpenArtefacts = budget();
+  if (!budgetOpenArtefacts.success) return budgetOpenArtefacts;
   for (let i = 0; i < artifactsRaw.value.length; i++) {
-    const plain = readPlainObject(
-      artifactsRaw.value[i],
-      8,
-      `plan.artefacts[${i}]`,
-      isProxy,
-    );
+    const path = `plan.artefacts[${i}]`;
+    const plain = readPlainObject(artifactsRaw.value[i], 8, path, isProxy);
     if (!plain.success) return plain;
     const record = plain.value.record;
-    const entryPath = readNonEmptyField(
-      record,
-      "path",
-      `plan.artefacts[${i}]`,
-      isProxy,
-    );
+    const entryPath = readNonEmptyField(record, "path", path, isProxy);
     if (!entryPath.success) return entryPath;
-    const kind = readEnumField(
-      record,
-      "kind",
-      CHANGE_KINDS,
-      `plan.artefacts[${i}]`,
-    );
+    const kind = readEnumField(record, "kind", CHANGE_KINDS, path);
     if (!kind.success) return kind;
     const entry: BlastRadiusReportedEntry = {
       category: "artefact",
@@ -661,8 +674,12 @@ export function evaluateBlastRadiusPolicy(
       change_kind: kind.value,
     };
     reported.push(entry);
+    const tick = budget();
+    if (!tick.success) return tick;
   }
   // MCP tools.
+  const budgetOpenMcp = budget();
+  if (!budgetOpenMcp.success) return budgetOpenMcp;
   for (let i = 0; i < mcpRaw.value.length; i++) {
     const path = `plan.mcp_tools[${i}]`;
     const plain = readPlainObject(mcpRaw.value[i], 8, path, isProxy);
@@ -685,8 +702,12 @@ export function evaluateBlastRadiusPolicy(
       change_kind: kind.value,
     };
     reported.push(entry);
+    const tick = budget();
+    if (!tick.success) return tick;
   }
   // Kinetic actions.
+  const budgetOpenKinetic = budget();
+  if (!budgetOpenKinetic.success) return budgetOpenKinetic;
   for (let i = 0; i < kineticRaw.value.length; i++) {
     const path = `plan.kinetic_actions[${i}]`;
     const plain = readPlainObject(kineticRaw.value[i], 8, path, isProxy);
@@ -702,8 +723,12 @@ export function evaluateBlastRadiusPolicy(
       change_kind: kind.value,
     };
     reported.push(entry);
+    const tick = budget();
+    if (!tick.success) return tick;
   }
   // Certified elements.
+  const budgetOpenCertified = budget();
+  if (!budgetOpenCertified.success) return budgetOpenCertified;
   for (let i = 0; i < certifiedRaw.value.length; i++) {
     const reportedEntry = readCertifiedReported(
       certifiedRaw.value[i],
@@ -712,12 +737,10 @@ export function evaluateBlastRadiusPolicy(
     );
     if (!reportedEntry.success) return reportedEntry;
     reported.push(reportedEntry.value);
+    const tick = budget();
+    if (!tick.success) return tick;
   }
-  const budgetClassify = checkBudget(
-    clock.value,
-    MAX_POLICY_BUDGET_MS,
-    "evaluateBlastRadiusPolicy",
-  );
+  const budgetClassify = budget();
   if (!budgetClassify.success) return budgetClassify;
 
   // --- match overrides ----------------------------------------------------
@@ -750,6 +773,12 @@ export function evaluateBlastRadiusPolicy(
         break;
       }
     }
+    const tick = checkBudget(
+      clock.value,
+      MAX_POLICY_BUDGET_MS,
+      "evaluateBlastRadiusPolicy",
+    );
+    if (!tick.success) return tick;
   }
   const budgetMatch = checkBudget(
     clock.value,
@@ -761,9 +790,7 @@ export function evaluateBlastRadiusPolicy(
   // --- verdict ------------------------------------------------------------
   const verdict: BlastRadiusVerdict = {
     schema_version: "1.0",
-    verdict: blocks.some((block) => !block.overridden)
-      ? "blocked"
-      : "reported",
+    verdict: blocks.some((block) => !block.overridden) ? "blocked" : "reported",
     blocks: [...blocks].sort(compareBlockEntries),
     reported: [...reported].sort(compareReportedEntries),
     audit_entries: [...auditEntries].sort(compareAuditEntries),
@@ -782,7 +809,10 @@ export function evaluateBlastRadiusPolicy(
 // ---------------------------------------------------------------------------
 
 /** Blocks sort by (kind, subject, detail, overridden) in code-point order. */
-function compareBlockEntries(a: BlastRadiusBlockEntry, b: BlastRadiusBlockEntry): number {
+function compareBlockEntries(
+  a: BlastRadiusBlockEntry,
+  b: BlastRadiusBlockEntry,
+): number {
   return (
     compareCodePoint(a.kind, b.kind) ||
     compareCodePoint(a.subject, b.subject) ||
@@ -933,32 +963,39 @@ export function serializeBlastRadiusVerdict(
   if (!reported.success) return reported;
   const audit = readAuditEntries(auditRaw.value, isProxy, counter);
   if (!audit.success) return audit;
-  // Consistency: a "reported" verdict must not carry an unoverridden block.
-  if (
-    record["verdict"] === "reported" &&
-    blocks.value.some((block) => !block.overridden)
-  ) {
+  // Consistency: the verdict status must match the block state exactly —
+  // "blocked" exactly when at least one block is unoverridden, "reported"
+  // otherwise (including when there are no blocks at all).
+  const hasUnoverridden = blocks.value.some((block) => !block.overridden);
+  if (record["verdict"] === "reported" && hasUnoverridden) {
     return refuse(
       "MALFORMED_ONTOLOGY",
       "verdict.verdict",
       `a "reported" verdict must not carry an unoverridden block (inconsistent verdict at verdict.verdict)`,
     );
   }
+  if (record["verdict"] === "blocked" && !hasUnoverridden) {
+    return refuse(
+      "MALFORMED_ONTOLOGY",
+      "verdict.verdict",
+      `a "blocked" verdict requires at least one unoverridden block (inconsistent verdict at verdict.verdict)`,
+    );
+  }
 
+  // Byte-stability: the serializer must not preserve the caller's array
+  // order — sort every validated array by its specified tuple comparator so
+  // semantically identical verdicts serialise to identical JSON.
   const copy: BlastRadiusVerdict = {
     schema_version: "1.0",
     verdict: record["verdict"] as BlastRadiusVerdictStatus,
-    blocks: blocks.value,
-    reported: reported.value,
-    audit_entries: audit.value,
+    blocks: [...blocks.value].sort(compareBlockEntries),
+    reported: [...reported.value].sort(compareReportedEntries),
+    audit_entries: [...audit.value].sort(compareAuditEntries),
   };
   return ok(serializeBriefJson(copy));
 }
 
-function countNode(
-  counter: NodeCounter,
-  path: string,
-): Result<null> {
+function countNode(counter: NodeCounter, path: string): Result<null> {
   counter.count += 1;
   if (counter.count > MAX_SERIALIZE_NODES) {
     return refuse(
@@ -1031,7 +1068,13 @@ function readReportedEntries(
     if (!category.success) return category;
     const name = readNonEmptyField(record, "name", path, isProxy);
     if (!name.success) return name;
-    const changeKind = readNonEmptyField(record, "change_kind", path, isProxy);
+    // `change_kind` is enum-valued per category: certified elements report
+    // the certification reason; every other category reports a change kind.
+    const allowedKinds =
+      category.value === "certified_element"
+        ? CERTIFIED_REASON_KINDS
+        : CHANGE_KINDS;
+    const changeKind = readEnumField(record, "change_kind", allowedKinds, path);
     if (!changeKind.success) return changeKind;
     out.push({
       category: category.value as BlastRadiusReportedEntry["category"],
