@@ -28,6 +28,10 @@ The package follows the existing HexaGen layout:
 | D9  | Brownfield ingestion is language-neutral and zero-model: client systems enter through structural inputs (SQL DDL, schema JSON, later API specs) and per-language import-edge extractors that consume a client-generated SCIP index rather than bundled parsers. Sample values are dropped at the boundary; all drafts go to the review file. Extractors run locally on the engineer's clone. | Decided 2026-11-30                                                   |
 | D10 | Legacy tables without `tenant_id`: generated read tools target a mirror or views that add the tenant column; D8 is never weakened.                                                                                                                                                                                                                                                           | Decided 2026-11-30                                                   |
 | D11 | First HXO22 language: the first real engagement's language, otherwise Python. API-spec inputs (OpenAPI, protobuf, GraphQL) wait until HXO21 has merged.                                                                                                                                                                                                                                      | Decided 2026-11-30                                                   |
+| D12 | Blast-radius blocking (HXO23): a change that widens access, removes an approval gate, is destructive, or weakens `tenant_id`/RLS is blocked; everything else is reported. A block is overridden only by the client approver plus one maintainer, with a reason and an expiry, written to the audit log. | Decided 2026-11-30 |
+| D13 | Second database target: SQL Server first (HXO30), started only once two engagements need it; then MySQL; Snowflake read-only; Oracle not planned. Until then, D10 mirrors and views. | Decided 2026-11-30 |
+| D14 | Model reading of client notes (OD1 opt-in) is off by default, proposal-only when on, and requires a signed data-handling agreement. | Decided 2026-11-30 |
+| D15 | Unknown import edges (a language an extractor does not cover) are never read as "no dependents": the change goes to the report tier and needs human sign-off (HXO27). | Decided 2026-11-30 |
 
 ## Contract (`.architecture/ontology.yaml`, `schema_version: "1.0"`)
 
@@ -161,8 +165,16 @@ Cycles between entities are allowed: ontologies are graphs.
 | HXO20 | Brownfield ingestion plan (D9–D11): inputs, the neutral intermediate (`SchemaSnapshot`, `observed.json` edges), what hexagen delivers for a non-TypeScript client and what it does not                                                                                                                                                                                                                                                                  | HXO14        | 0    |
 | HXO21 | SQL DDL subset to `SchemaSnapshot` (Node adapter, bounded per OD4), plus entity proposals (not only links) into the review file                                                                                                                                                                                                                                                                                                                         | HXO15, HXO20 | 2    |
 | HXO22 | `ImportEdgeExtractorPort` for `observe`: a SCIP-index adapter emitting `observed.json` edges, first language per D11, so `contract check` resolves non-TypeScript slices                                                                                                                                                                                                                                                                                | HXO20        | 2    |
+| HXO23 | Tiered blast-radius policy (D12): block list plus a logged, expiring override | HXO17 | 2 |
+| HXO24 | Rule-elicitation workshop templates that emit candidate rules with provenance into the review file | HXO14 | 0 |
+| HXO25 | Stored-procedure signature extractor: name, parameters and tables touched, never bodies; proposals only | HXO21 | 2 |
+| HXO26 | Tests-as-evidence importer: links test names and assertions to candidate rules | HXO24 | 2 |
+| HXO27 | Extractor coverage flag and explicit unknown-edge semantics (D15) | HXO17, HXO22 | 2 |
+| HXO28 | Read-only profile: a configuration preset that emits no kinetic tools | HXO6 | 1 |
+| HXO29 | Handover pack: export the ontology, generated output and runbook, with a restore test | HXO18 | 2 |
+| HXO30 | SQL Server target behind `TargetEmitterPort` (D13; deferred until its trigger) | D13 | 2 |
 
-Build order for HXO10–HXO16: 10, 11, 12, 14, 13, 15, 16. HXO17–HXO22: 19, 20, 17, 18, 21, 22.
+Build order for HXO10–HXO16: 10, 11, 12, 14, 13, 15, 16. HXO17–HXO30: 19, 20, 28, 24, 17, 18, 21, 22, 23, 26, 25, 27, 29; HXO30 waits for D13's trigger.
 
 HXO17–HXO19 (added 2026-11-30) borrow three ideas from a review of an RDF/OWL ontology-governance tool: a plan step that shows a change's reach before it lands, certificates a later run can re-check, and shape validation of sample data. They stay inside this package's YAML model; no RDF/OWL dependency is added.
 
