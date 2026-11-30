@@ -277,6 +277,28 @@ describe("ontology answerability check (HXO10)", () => {
       result.error.code,
     );
     expect(result.error.path).toMatch(/^ontology/);
+    // A normaliser throw whose throwable is itself a Proxy refusing every
+    // reflective access must be refused too, without throwing.
+    const proxyThrowableDoc = new Proxy(
+      {} as unknown as Validated<OntologyDocument>,
+      {
+        getPrototypeOf() {
+          throw refusingThrowable();
+        },
+        getOwnPropertyDescriptor() {
+          throw refusingThrowable();
+        },
+      },
+    );
+    let proxyResult: unknown;
+    expect(() => {
+      proxyResult = checkAnswerability(proxyThrowableDoc, FULL_QUERY);
+    }).not.toThrow();
+    const proxyChecked = proxyResult as ReturnType<typeof checkAnswerability>;
+    if (proxyChecked.success) throw new Error("proxy throwable doc accepted");
+    expect(proxyChecked.error).toBeInstanceOf(OntologyCodecError);
+    expect(proxyChecked.error.code).toBe("HOSTILE_INPUT");
+    expect(proxyChecked.error.path).toMatch(/^ontology/);
   });
 
   it("refuses_null_and_non_array_query", async () => {
@@ -527,5 +549,332 @@ describe("ontology answerability check (HXO10)", () => {
       "INVALID_IDENTIFIER",
     );
     expectErr(checkAnswerability(doc, FULL_QUERY, ""), "MALFORMED_ONTOLOGY");
+  });
+
+  /** A throwable that refuses every reflective access on itself. */
+  function refusingThrowable(): unknown {
+    const refuse = (): never => {
+      throw new Error("trap refused");
+    };
+    return new Proxy(
+      {},
+      {
+        getPrototypeOf: refuse,
+        get: refuse,
+        ownKeys: refuse,
+        getOwnPropertyDescriptor: refuse,
+      },
+    );
+  }
+
+  it("refuses_revoked_proxy_query_without_throwing", async () => {
+    const doc = await decodeFixture();
+    const { proxy, revoke } = Proxy.revocable([], {});
+    revoke();
+    let result: unknown;
+    expect(() => {
+      result = checkAnswerability(doc, proxy as unknown as AnswerabilityQuery);
+    }).not.toThrow();
+    const checked = result as ReturnType<typeof checkAnswerability>;
+    if (checked.success) throw new Error("revoked proxy accepted");
+    expect(checked.error).toBeInstanceOf(OntologyCodecError);
+    expect(checked.error.code).toBe("HOSTILE_INPUT");
+    expect(checked.error.path).toBe("query");
+  });
+
+  it("refuses_proxy_query_with_throwing_traps_without_throwing", async () => {
+    const doc = await decodeFixture();
+    const throwing = (): never => {
+      throw new Error("trap refused");
+    };
+    const withTrap = (trap: PropertyKey): AnswerabilityQuery =>
+      new Proxy([{ kind: "entity", entity: "Customer" }], {
+        [trap]: throwing,
+      } as ProxyHandler<unknown[]>) as unknown as AnswerabilityQuery;
+    for (const trap of ["get", "ownKeys", "getOwnPropertyDescriptor"]) {
+      let result: unknown;
+      expect(() => {
+        result = checkAnswerability(doc, withTrap(trap));
+      }).not.toThrow();
+      const checked = result as ReturnType<typeof checkAnswerability>;
+      if (checked.success) throw new Error(`trap ${String(trap)} accepted`);
+      expect(checked.error).toBeInstanceOf(OntologyCodecError);
+      expect(checked.error.code).toBe("HOSTILE_INPUT");
+    }
+    // Item-level traps.
+    const itemThrow = (): never => {
+      throw new Error("trap refused");
+    };
+    for (const trap of [
+      "getPrototypeOf",
+      "ownKeys",
+      "getOwnPropertyDescriptor",
+    ]) {
+      const itemProxy = new Proxy({ kind: "entity", entity: "Customer" }, {
+        [trap]: itemThrow,
+      } as ProxyHandler<Record<string, unknown>>);
+      let result: unknown;
+      expect(() => {
+        result = checkAnswerability(doc, [
+          itemProxy,
+        ] as unknown as AnswerabilityQuery);
+      }).not.toThrow();
+      const checked = result as ReturnType<typeof checkAnswerability>;
+      if (checked.success) throw new Error(`item trap ${trap} accepted`);
+      expect(checked.error).toBeInstanceOf(OntologyCodecError);
+      expect(checked.error.code).toBe("HOSTILE_INPUT");
+    }
+  });
+
+  it("refuses_object_with_throwing_getter_and_proxy_throwable", async () => {
+    const doc = await decodeFixture();
+    // (a) A query item carrying a throwing getter property — the getter is
+    // never invoked; the accessor is refused instead.
+    let getterInvoked = false;
+    const item: Record<string, unknown> = { kind: "entity" };
+    Object.defineProperty(item, "entity", {
+      get() {
+        getterInvoked = true;
+        throw new Error("getter invoked");
+      },
+      enumerable: true,
+    });
+    const getterResult = checkAnswerability(doc, [
+      item,
+    ] as unknown as AnswerabilityQuery);
+    if (getterResult.success) throw new Error("getter item accepted");
+    expect(getterResult.error.code).toBe("HOSTILE_INPUT");
+    expect(getterInvoked).toBe(false);
+    // (b) A Proxy query whose get trap throws a Proxy throwable refusing
+    // every reflective access.
+    const proxyThrowable = new Proxy([{ kind: "entity", entity: "C" }], {
+      get: () => {
+        throw refusingThrowable();
+      },
+    });
+    let proxyResult: unknown;
+    expect(() => {
+      proxyResult = checkAnswerability(
+        doc,
+        proxyThrowable as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    const proxyChecked = proxyResult as ReturnType<typeof checkAnswerability>;
+    if (proxyChecked.success) throw new Error("proxy throwable accepted");
+    expect(proxyChecked.error).toBeInstanceOf(OntologyCodecError);
+    expect(proxyChecked.error.code).toBe("HOSTILE_INPUT");
+    // (c) A Proxy query whose get trap throws an object with a throwing
+    // `message` getter — the getter is never invoked.
+    let messageGetterInvoked = false;
+    const messageThrowable = new Proxy([{ kind: "entity", entity: "C" }], {
+      get: () => {
+        throw Object.defineProperty({}, "message", {
+          get() {
+            messageGetterInvoked = true;
+            throw new Error("message getter invoked");
+          },
+          enumerable: true,
+        });
+      },
+    });
+    let messageResult: unknown;
+    expect(() => {
+      messageResult = checkAnswerability(
+        doc,
+        messageThrowable as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    const messageChecked = messageResult as ReturnType<
+      typeof checkAnswerability
+    >;
+    if (messageChecked.success) throw new Error("message throwable accepted");
+    expect(messageChecked.error.code).toBe("HOSTILE_INPUT");
+    expect(messageGetterInvoked).toBe(false);
+  });
+
+  it("bounds_echoed_message_for_long_throwable_and_cyclic_value", async () => {
+    const doc = await decodeFixture();
+    const assertBounded = (result: unknown, label: string): void => {
+      const checked = result as ReturnType<typeof checkAnswerability>;
+      if (checked.success) throw new Error(`${label} accepted`);
+      expect(checked.error).toBeInstanceOf(OntologyCodecError);
+      expect(checked.error.code).toBe("HOSTILE_INPUT");
+      expect(checked.error.message.length).toBeLessThanOrEqual(256);
+    };
+    // (a) A trap throwing a 100k-character message.
+    const longMessageQuery = new Proxy([{ kind: "entity", entity: "C" }], {
+      get: () => {
+        throw new Error("a".repeat(100_000));
+      },
+    });
+    let longResult: unknown;
+    expect(() => {
+      longResult = checkAnswerability(
+        doc,
+        longMessageQuery as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    assertBounded(longResult, "long message");
+    // (b) A trap throwing a cyclic object whose string conversion throws.
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    Object.defineProperty(cyclic, Symbol.toPrimitive, {
+      value: () => {
+        throw new Error("unconvertible");
+      },
+      enumerable: true,
+    });
+    const cyclicQuery = new Proxy([{ kind: "entity", entity: "C" }], {
+      get: () => {
+        throw cyclic;
+      },
+    });
+    let cyclicResult: unknown;
+    expect(() => {
+      cyclicResult = checkAnswerability(
+        doc,
+        cyclicQuery as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    assertBounded(cyclicResult, "cyclic value");
+    // (c) A query array with an arbitrarily long all-digit extra key.
+    const longDigitKey: unknown[] = [{ kind: "entity", entity: "Customer" }];
+    Object.defineProperty(longDigitKey, "9".repeat(500), {
+      value: 1,
+      enumerable: true,
+    });
+    let digitResult: unknown;
+    expect(() => {
+      digitResult = checkAnswerability(
+        doc,
+        longDigitKey as unknown as AnswerabilityQuery,
+      );
+    }).not.toThrow();
+    assertBounded(digitResult, "long all-digit key");
+    // (d) A query item with an arbitrarily long extra key.
+    const longExtraItem = {
+      kind: "entity",
+      entity: "Customer",
+      ["k".repeat(500)]: 1,
+    };
+    let extraResult: unknown;
+    expect(() => {
+      extraResult = checkAnswerability(doc, [
+        longExtraItem,
+      ] as unknown as AnswerabilityQuery);
+    }).not.toThrow();
+    assertBounded(extraResult, "long extra key");
+  });
+
+  it("echo_truncates_by_code_points_after_stripping_control_characters", async () => {
+    const doc = await decodeFixture();
+    // A long `kind` string is echoed verbatim inside the UNSUPPORTED_TYPE
+    // refusal message, so it exercises the echo truncation directly.
+    const echoOf = (kind: string): string | null => {
+      const result = checkAnswerability(doc, [
+        { kind, entity: "Customer" },
+      ] as unknown as AnswerabilityQuery);
+      if (result.success) throw new Error("long kind accepted");
+      if (result.error.code !== "UNSUPPORTED_TYPE") {
+        return null;
+      }
+      const prefix = "unknown reference kind ";
+      const start = result.error.message.indexOf(prefix);
+      if (start < 0) return null;
+      const end = result.error.message.indexOf(" at query[0].kind", start);
+      if (end < 0) return null;
+      return result.error.message.slice(start + prefix.length, end);
+    };
+    // (a) Exactly 64 emoji (one code point each): unchanged, no ellipsis.
+    const emoji64 = "🙂".repeat(64);
+    expect(echoOf(emoji64)).toBe(emoji64);
+    // (b) 65 emoji: truncated to 64 code points, then the ellipsis.
+    expect(echoOf("🙂".repeat(65))).toBe(`${emoji64}...`);
+    // (c) 64 printable characters followed by a control character: the
+    // control character is stripped and no ellipsis is appended.
+    const printable64 = "a".repeat(64);
+    expect(echoOf(`${printable64}\u0001`)).toBe(printable64);
+  });
+
+  it("echo_of_oversized_input_returns_bounded_output_quickly", async () => {
+    const doc = await decodeFixture();
+    // A 5 MB string reaching the echo path must not be copied in full: the
+    // result is capped at 64 code points plus "..." and the echo finishes
+    // without scanning into a second, proportional copy.
+    const oversized = `${"a".repeat(2_500_000)}🙂${"a".repeat(2_500_000)}`;
+    const startedAt = Date.now();
+    const result = checkAnswerability(doc, [
+      { kind: oversized, entity: "Customer" },
+    ] as unknown as AnswerabilityQuery);
+    const elapsedMs = Date.now() - startedAt;
+    if (result.success) throw new Error("oversized kind accepted");
+    expect(result.error.code).toBe("UNSUPPORTED_TYPE");
+    const prefix = "unknown reference kind ";
+    const start = result.error.message.indexOf(prefix);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const echo = result.error.message.slice(
+      start + prefix.length,
+      result.error.message.indexOf(" at query[0].kind", start),
+    );
+    expect([...echo].length).toBeLessThanOrEqual(67);
+    expect(echo.endsWith("...")).toBe(true);
+    expect(echo.startsWith("a".repeat(64))).toBe(true);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it("echo_scan_is_bounded_for_control_character_padded_input", async () => {
+    const doc = await decodeFixture();
+    const echoOf = (kind: string): string => {
+      const result = checkAnswerability(doc, [
+        { kind, entity: "Customer" },
+      ] as unknown as AnswerabilityQuery);
+      if (result.success) throw new Error("kind accepted");
+      expect(result.error.code).toBe("UNSUPPORTED_TYPE");
+      const prefix = "unknown reference kind ";
+      const start = result.error.message.indexOf(prefix);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const end = result.error.message.indexOf(" at query[0].kind", start);
+      expect(end).toBeGreaterThanOrEqual(0);
+      return result.error.message.slice(start + prefix.length, end);
+    };
+    // 64 printable characters followed by a very long control-character
+    // suffix: the scan must stop at its fixed cap instead of walking the
+    // whole suffix, and the emitted text is still the first 64 printable
+    // code points (the scan cap appends the ellipsis).
+    const printable64 = "a".repeat(64);
+    const padded = printable64 + "\u0001".repeat(1_000_000);
+    const startedAt = Date.now();
+    const echo = echoOf(padded);
+    const elapsedMs = Date.now() - startedAt;
+    expect(echo).toBe(`${printable64}...`);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it("echo_of_huge_bigint_is_a_placeholder_and_small_bigint_is_stringified", async () => {
+    const doc = await decodeFixture();
+    const echoOfThrown = (thrown: unknown): string => {
+      const query = new Proxy([{ kind: "entity", entity: "C" }], {
+        get: () => {
+          throw thrown;
+        },
+      });
+      const result = checkAnswerability(
+        doc,
+        query as unknown as AnswerabilityQuery,
+      );
+      expect(result.success).toBe(false);
+      if (result.success) throw new Error("unreachable");
+      expect(result.error.code).toBe("HOSTILE_INPUT");
+      const prefix = "query inspection refused: ";
+      const start = result.error.message.indexOf(prefix);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return result.error.message.slice(start + prefix.length);
+    };
+    // A huge bigint is never stringified — the fixed placeholder is emitted.
+    expect(echoOfThrown(10n ** 100000n)).toBe("[bigint]");
+    expect(echoOfThrown(-(10n ** 100000n))).toBe("[bigint]");
+    // A small bigint is stringified and echoed as usual.
+    expect(echoOfThrown(42n)).toBe("42");
+    expect(echoOfThrown(-(10n ** 62n))).toBe(`-1${"0".repeat(62)}`);
   });
 });
