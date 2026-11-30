@@ -45,6 +45,10 @@ describe("ListTransactionsToolUseCase", () => {
     expect(result.value.total).toBe(120);
     expect(result.value.limit).toBe(10);
     expect(result.value.offset).toBe(115);
+    expect(result.value.transactions).toHaveLength(5);
+    expect(
+      result.value.transactions.map((transaction) => transaction.id),
+    ).toEqual(["tx-115", "tx-116", "tx-117", "tx-118", "tx-119"]);
   });
 
   it("forwards_the_validated_status_to_the_port", async () => {
