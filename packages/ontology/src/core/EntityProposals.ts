@@ -551,8 +551,8 @@ export function proposeEntities(
   // single source, so the duplicate is per source by construction.
   const seenTables = new Set<string>();
   for (const table of snap.tables) {
-    const folded = table.name.toLowerCase();
-    if (seenTables.has(folded)) {
+    const folded = toPascalCase(table.name).toLowerCase();
+    if (seenTables.has(folded) || seenTables.has(table.name.toLowerCase())) {
       return err(
         new OntologyCodecError(
           "DUPLICATE_NAME",
@@ -562,6 +562,7 @@ export function proposeEntities(
       );
     }
     seenTables.add(folded);
+    seenTables.add(table.name.toLowerCase());
   }
 
   const proposals: EntityProposal[] = [];

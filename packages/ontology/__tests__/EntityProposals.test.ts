@@ -684,6 +684,26 @@ describe("EntityProposals refusals", () => {
     );
   });
 
+  it("refuses distinct table names that derive the same proposal name", () => {
+    for (const pair of [
+      ["foo_bar", "fooBar"],
+      ["foo_bar", "foo__bar"],
+    ]) {
+      const raw = {
+        source: "s",
+        tables: pair.map((name) => ({
+          name,
+          columns: [{ name: "id", type: "int" }],
+        })),
+      };
+      expectErr(
+        proposeEntities(validOntology(), decodeOk(raw)),
+        "DUPLICATE_NAME",
+        "tables",
+      );
+    }
+  });
+
   it("refuses an options object with accessor or throwing fields", () => {
     const accessor = {
       get now(): () => number {
