@@ -1166,6 +1166,45 @@ describe("OntologyMigration — link and enum emission (fix round 2)", () => {
     });
   });
 
+  it("orders link drops BEFORE link adds: a replaced link reusing the same junction table name drops before it creates", () => {
+    // PAIR (m2m Customer<->Project) is dropped and a DIFFERENTLY named m2m
+    // link between the same entities is added — both generate the junction
+    // table "customer_project", so the DROP must precede the CREATE.
+    const pair = LINK({ name: "PAIR", cardinality: "many_to_many" });
+    const replacement = LINK({
+      name: "ZLINK",
+      cardinality: "many_to_many",
+    });
+    const result = diff(linksDoc(BASE, [pair]), linksDoc(BASE, [replacement]), {
+      allowDestructive: [{ link: "PAIR" }],
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const content = result.value.files[0]!.content;
+    const dropAt = content.indexOf('DROP TABLE "customer_project";');
+    const createAt = content.indexOf('CREATE TABLE "customer_project" (');
+    expect(dropAt).toBeGreaterThanOrEqual(0);
+    expect(createAt).toBeGreaterThan(dropAt);
+    // Same for the FK-column form: the dropped one_to_many's column drop
+    // precedes the added link's ADD COLUMN on the same holder table.
+    const fkDrop = LINK({ name: "HAS_PROJECT" });
+    const fkAdd = LINK({ name: "OWNS_PROJECT" });
+    const fkResult = diff(linksDoc(BASE, [fkDrop]), linksDoc(BASE, [fkAdd]), {
+      allowDestructive: [{ link: "HAS_PROJECT" }],
+    });
+    expect(fkResult.success).toBe(true);
+    if (!fkResult.success) return;
+    const fkContent = fkResult.value.files[0]!.content;
+    const columnDropAt = fkContent.indexOf(
+      'ALTER TABLE "project" DROP COLUMN "customer_id";',
+    );
+    const columnAddAt = fkContent.indexOf(
+      'ALTER TABLE "project" ADD COLUMN "customer_id"',
+    );
+    expect(columnDropAt).toBeGreaterThanOrEqual(0);
+    expect(columnAddAt).toBeGreaterThan(columnDropAt);
+  });
+
   it("refuses a malformed { link } allowance (extra key, empty, unsafe, non-string)", () => {
     const from = linksDoc(BASE, [LINK({ name: "HAS_PROJECT" })]);
     const to = linksDoc(BASE, []);

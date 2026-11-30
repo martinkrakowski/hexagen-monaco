@@ -929,6 +929,7 @@ function junctionIdentifier(
 function diffLinks(
   statements: string[],
   dropStatements: string[],
+  addStatements: string[],
   changes: OntologyMigrationChange[],
   registry: SqlNameRegistry,
   allowDestructive: readonly DestructiveAllowance[],
@@ -1077,7 +1078,11 @@ function diffLinks(
           `junction index name "${safeEcho(indexName)}"`,
         );
         registry.claim(junctionId, path, "junction table");
-        statements.push(
+        // Link ADDs are held apart from entity creates/alters so the final
+        // statement list can order every link DROP before every link ADD
+        // (a replaced link may reuse the dropped link's junction table or
+        // FK column name).
+        addStatements.push(
           `CREATE TABLE "${junctionId}" (\n` +
             `  "tenant_id" uuid NOT NULL,\n` +
             `  "source_system" text NOT NULL,\n` +
@@ -1087,7 +1092,7 @@ function diffLinks(
             `  "${toColumn}" ${referencedIdSqlType(toEntity, toTableId, path)} NOT NULL REFERENCES "${toTableId}"("id")\n` +
             `);`,
         );
-        statements.push(
+        addStatements.push(
           `CREATE UNIQUE INDEX "${indexName}" ON "${junctionId}" ("tenant_id", "${fromColumn}", "${toColumn}");`,
         );
         changes.push({
@@ -1107,16 +1112,22 @@ function diffLinks(
       claimFkColumn(placement.holderTableId, placement.column, path);
       const targetEntity =
         placement.targetTableId === fromTableId ? fromEntity : toEntity;
+      // NOTE on one_to_one uniqueness: the initial-schema emitter
+      // (PostgresTargetEmitter#planLinks) renders one_to_one foreign keys
+      // exactly like many_to_one — a plain FK column with NO UNIQUE
+      // constraint — so this migration path matches it and emits no
+      // uniqueness either. Any future UNIQUE here must be mirrored in the
+      // emitter first, or the initial and diff schemas would diverge.
       // A holder table that already exists (and may hold rows) cannot take a
       // NOT NULL column without a default — emit a nullable column instead.
       // A holder table created in THIS migration is still empty and keeps
       // its NOT NULL rule.
       if (fromByTableId.has(placement.holderTableId)) {
-        statements.push(
+        addStatements.push(
           `ALTER TABLE "${placement.holderTableId}" ADD COLUMN "${placement.column}" ${referencedIdSqlType(targetEntity, placement.targetTableId, path)} REFERENCES "${placement.targetTableId}"("id"); -- nullable: safe add on existing rows`,
         );
       } else {
-        statements.push(
+        addStatements.push(
           `ALTER TABLE "${placement.holderTableId}" ADD COLUMN "${placement.column}" ${referencedIdSqlType(targetEntity, placement.targetTableId, path)} NOT NULL REFERENCES "${placement.targetTableId}"("id");`,
         );
       }
@@ -1647,10 +1658,15 @@ function buildPlan(
 
   // -- diff walk -------------------------------------------------------------
   const statements: string[] = [];
-  // Link drops and entity-table drops are held apart so the emitted SQL
-  // orders every link drop (incl. junction tables) BEFORE the entity drops.
+  // Link drops, entity-table drops, and link adds are held apart so the
+  // emitted SQL orders every link drop (incl. junction tables) BEFORE the
+  // entity drops and BEFORE every link add: a link dropped and re-added
+  // under a different name between the same entities regenerates the SAME
+  // junction table name (or FK column), so the CREATE would collide with
+  // the not-yet-dropped table if the add ran first.
   const linkDropStatements: string[] = [];
   const entityDropStatements: string[] = [];
+  const linkAddStatements: string[] = [];
   const changes: OntologyMigrationChange[] = [];
   for (const tableId of tableIds) {
     const fromEntity = fromByTableId.get(tableId);
@@ -1681,6 +1697,7 @@ function buildPlan(
   diffLinks(
     statements,
     linkDropStatements,
+    linkAddStatements,
     changes,
     registry,
     allowDestructive,
@@ -1692,7 +1709,11 @@ function buildPlan(
   // Final statement order: entity creates/alters, then link drops (junction
   // tables first, redundant FK-column drops on dropped holder tables
   // already skipped), then the entity-table drops, then link adds.
-  statements.push(...linkDropStatements, ...entityDropStatements);
+  statements.push(
+    ...linkDropStatements,
+    ...entityDropStatements,
+    ...linkAddStatements,
+  );
 
   // -- deterministic file ----------------------------------------------------
   const content =
