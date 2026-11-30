@@ -383,6 +383,38 @@ describe("OntologyInputValidation", () => {
     expectErr(result, "HOSTILE_INPUT", "proposeLinks");
   });
 
+  it("returns_typed_hostile_input_when_the_caught_error_message_is_a_hostile_object", () => {
+    const decoded = decodeSchemaSnapshot(snapshotRaw(), { isProxy });
+    assert.equal(decoded.success, true);
+    if (!decoded.success) return;
+
+    // A thrown Error whose `message` getter returns a non-string object
+    // with a throwing Symbol.toPrimitive: template interpolation of the
+    // message would throw, so the catch handler of the proposal entry
+    // point must only accept a string `message` and must return the typed
+    // HOSTILE_INPUT error without throwing.
+    const doc = docWith();
+    const hostileError = new Error();
+    Object.defineProperty(hostileError, "message", {
+      get() {
+        return {
+          [Symbol.toPrimitive]: (): never => {
+            throw new Error("toPrimitive boom");
+          },
+        };
+      },
+      enumerable: true,
+    });
+    Object.defineProperty(doc, "entities", {
+      get() {
+        throw hostileError;
+      },
+      enumerable: true,
+    });
+    const result = proposeLinks(markValidated(doc), decoded.value);
+    expectErr(result, "HOSTILE_INPUT", "proposeLinks");
+  });
+
   it("returns_typed_hostile_input_when_the_caught_value_is_a_proxy_with_a_throwing_getPrototypeOf_trap", () => {
     const decoded = decodeSchemaSnapshot(snapshotRaw(), { isProxy });
     assert.equal(decoded.success, true);

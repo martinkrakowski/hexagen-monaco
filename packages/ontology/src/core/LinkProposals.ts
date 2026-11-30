@@ -766,20 +766,27 @@ export function proposeLinks(
     // prototype chain, so a Proxy whose `getPrototypeOf` trap throws would make
     // this handler throw. The check runs inside the same guarded region as the
     // formatting, which falls back to the typed HOSTILE_INPUT error.
-    let detail: string;
     try {
       if (cause instanceof OntologyCodecError) return err(cause);
-      detail = cause instanceof Error ? cause.message : String(cause);
+      const message = cause instanceof Error ? cause.message : undefined;
+      const detail =
+        typeof message === "string" ? message : "an unreadable thrown value";
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "proposeLinks",
+          `link proposal refused: ${detail}`,
+        ),
+      );
     } catch {
-      detail = "an unreadable thrown value";
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "proposeLinks",
+          "link proposal refused: an unreadable thrown value",
+        ),
+      );
     }
-    return err(
-      new OntologyCodecError(
-        "HOSTILE_INPUT",
-        "proposeLinks",
-        `link proposal refused: ${detail}`,
-      ),
-    );
   }
 }
 
