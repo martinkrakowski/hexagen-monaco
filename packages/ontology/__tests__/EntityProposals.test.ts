@@ -301,6 +301,34 @@ describe("EntityProposals", () => {
     assert.ok(!json.value.includes(SENTINEL));
   });
 
+  it("serializes only the allow-listed proposal fields", () => {
+    const proposals = proposeOk(snapshotRaw()) as unknown as Record<
+      string,
+      unknown
+    >[];
+    const polluted = proposals.map((proposal) => ({
+      ...proposal,
+      extra_field: "EXTRA_TOP",
+      provenance: {
+        ...(proposal.provenance as Record<string, unknown>),
+        extra_prov: "EXTRA_PROV",
+      },
+      evidence: (proposal.evidence as Record<string, unknown>[]).map((e) => ({
+        ...e,
+        extra_evidence: "EXTRA_EV",
+      })),
+    }));
+    const json = serializeEntityProposalReview(
+      polluted as unknown as Parameters<
+        typeof serializeEntityProposalReview
+      >[0],
+    );
+    assert.equal(json.success, true);
+    if (!json.success) return;
+    assert.ok(!json.value.includes("EXTRA_"));
+    assert.ok(!json.value.includes("extra_"));
+  });
+
   // -------------------------------------------------------------------------
   // Determinism / golden
   // -------------------------------------------------------------------------

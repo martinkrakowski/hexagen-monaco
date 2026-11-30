@@ -702,7 +702,36 @@ export function serializeEntityProposalReview(
     schema_version: "1.0",
     target: LINK_PROPOSAL_REVIEW_TARGET,
     data_only_notice: DISCOVERY_DATA_ONLY_NOTICE,
-    proposals,
+    proposals: proposals.map(projectEntityProposal),
   };
   return ok(serializeBriefJson(document));
+}
+
+/** Copy only the declared proposal fields; nothing else passes through. */
+function projectEntityProposal(proposal: EntityProposal): EntityProposal {
+  const properties: Record<string, EntityProposalProperty> = {};
+  for (const key of Object.keys(proposal.properties)) {
+    const property = proposal.properties[key];
+    if (property === undefined) continue;
+    properties[key] = {
+      type: property.type,
+      source_type: property.source_type,
+    };
+  }
+  return {
+    name: proposal.name,
+    source_table: proposal.source_table,
+    properties,
+    identity_keys: [...proposal.identity_keys],
+    evidence: proposal.evidence.map((entry) => ({
+      kind: entry.kind,
+      ...(entry.column === undefined ? {} : { column: entry.column }),
+      detail: entry.detail,
+    })),
+    status: proposal.status,
+    provenance: {
+      source: proposal.provenance.source,
+      path: proposal.provenance.path,
+    },
+  };
 }
