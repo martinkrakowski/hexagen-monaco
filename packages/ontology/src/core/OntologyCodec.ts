@@ -2960,7 +2960,10 @@ function sortInvariantValue(
         String(i),
         `${path}.value[${i}]`,
       );
-      if (typeof leaf === "string" || (typeof leaf === "number" && Number.isFinite(leaf))) {
+      if (
+        typeof leaf === "string" ||
+        (typeof leaf === "number" && Number.isFinite(leaf))
+      ) {
         sorted.push(leaf);
       } else {
         throw new OntologyCodecError(

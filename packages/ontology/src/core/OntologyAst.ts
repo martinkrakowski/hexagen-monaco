@@ -60,7 +60,9 @@ export function markValidated<T>(value: T): Validated<T> {
  * the brand symbol with a hostile `value` getter) are refused.
  */
 export function isValidated(value: unknown): value is Validated<unknown> {
-  return typeof value === "object" && value !== null && validatedObjects.has(value);
+  return (
+    typeof value === "object" && value !== null && validatedObjects.has(value)
+  );
 }
 
 /** Typed refusal reasons for the ontology trust boundary. */

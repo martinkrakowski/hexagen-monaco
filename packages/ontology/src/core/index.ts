@@ -25,12 +25,7 @@ export type {
   Result,
   Validated,
 } from "./OntologyAst.js";
-export {
-  OntologyCodecError,
-  err,
-  isValidated,
-  ok,
-} from "./OntologyAst.js";
+export { OntologyCodecError, err, isValidated, ok } from "./OntologyAst.js";
 export * from "./OntologyCodec.js";
 export * from "./TargetEmitterPort.js";
 export * from "./OntologyPreview.js";
