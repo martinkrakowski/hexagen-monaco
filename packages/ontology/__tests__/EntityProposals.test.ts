@@ -684,6 +684,43 @@ describe("EntityProposals refusals", () => {
     );
   });
 
+  it("refuses an options object with accessor or throwing fields", () => {
+    const accessor = {
+      get now(): () => number {
+        throw new Error("getter boom");
+      },
+    };
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(snapshotRaw()), accessor),
+      "HOSTILE_INPUT",
+      "options.now",
+    );
+    const proxied = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw new Error("trap boom");
+        },
+      },
+    );
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(snapshotRaw()), proxied),
+      "HOSTILE_INPUT",
+      "options.now",
+    );
+    const mapperAccessor = {
+      useCustomTypeMapper: true,
+      get mapColumnType(): (rawType: string) => never {
+        throw new Error("getter boom");
+      },
+    };
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(snapshotRaw()), mapperAccessor),
+      "HOSTILE_INPUT",
+      "options.mapColumnType",
+    );
+  });
+
   it("refuses a throwing or non-string custom type mapper", () => {
     const raw = {
       source: "s",

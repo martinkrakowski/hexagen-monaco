@@ -374,6 +374,57 @@ export function refuseOverMaxProposals(
 }
 
 /**
+ * Read the option fields once, through own data-property descriptors, so an
+ * options object with accessors or a throwing reflection is a typed refusal
+ * rather than an escaping exception.
+ */
+function readProposeEntitiesOptions(
+  options: unknown,
+): Result<ProposeEntitiesOptions> {
+  if (options === undefined) return ok({});
+  if (
+    options === null ||
+    typeof options !== "object" ||
+    Array.isArray(options)
+  ) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "options",
+        "options must be a plain object",
+      ),
+    );
+  }
+  const out: Record<string, unknown> = {};
+  for (const key of ["now", "useCustomTypeMapper", "mapColumnType"] as const) {
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(options, key);
+    } catch (cause) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          `options.${key}`,
+          `reflection threw while reading options.${key}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        ),
+      );
+    }
+    if (desc === undefined) continue;
+    if ("get" in desc || "set" in desc) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          `options.${key}`,
+          `options.${key} must be a data property (accessors are never invoked)`,
+        ),
+      );
+    }
+    out[key] = desc.value;
+  }
+  return ok(out as ProposeEntitiesOptions);
+}
+
+/**
  * Deterministically propose ENTITIES from a validated snapshot: every table
  * that does not already map to an existing ontology entity (exact or unique
  * case-insensitive match on either the table name or its PascalCase
@@ -395,7 +446,10 @@ export function proposeEntities(
   snapshot: Validated<SchemaSnapshot>,
   options?: ProposeEntitiesOptions,
 ): Result<readonly EntityProposal[]> {
-  const nowFn = options?.now ?? Date.now;
+  const readOpts = readProposeEntitiesOptions(options);
+  if (!readOpts.success) return readOpts;
+  const opts = readOpts.value;
+  const nowFn = opts.now ?? Date.now;
   // The injected clock is untrusted: a throw or a non-finite reading at
   // initialisation is a typed refusal, never an escaping exception. (The
   // budget checks themselves guard `clock.now()` through `checkBudget`.)
@@ -423,8 +477,8 @@ export function proposeEntities(
   const clock: DecodeClock = { now: nowFn, startMs };
 
   // Optional port: when opted in, the mapper MUST be a function.
-  if (options?.useCustomTypeMapper === true) {
-    if (typeof options.mapColumnType !== "function") {
+  if (opts.useCustomTypeMapper === true) {
+    if (typeof opts.mapColumnType !== "function") {
       return err(
         new OntologyCodecError(
           "UNSUPPORTED_TYPE",
@@ -435,16 +489,13 @@ export function proposeEntities(
     }
   }
   const mapType = (rawType: string): Result<OntologyPropertyType> => {
-    if (
-      options?.useCustomTypeMapper === true &&
-      options.mapColumnType !== undefined
-    ) {
+    if (opts.useCustomTypeMapper === true && opts.mapColumnType !== undefined) {
       // The custom mapper is an injected port: a throw, a non-string
       // result, or an unrepresentable `"enum"` result is a typed refusal,
       // never an escaping exception and never un-decodable review data.
       let mapped: unknown;
       try {
-        mapped = options.mapColumnType(rawType);
+        mapped = opts.mapColumnType(rawType);
       } catch (cause) {
         return err(
           new OntologyCodecError(
