@@ -6,7 +6,7 @@ _Revised 2026-11-29 to match the code on `main`. Owner decisions D1–D4 were ta
 
 This plan adds a workspace package, `packages/ontology`. It reads one domain ontology from `.architecture/ontology.yaml`, decodes it at the boundary into a validated AST, and compiles that AST through emitter ports into deterministic output files. The package is `@hexagen/ontology`.
 
-On `main`: the boundary codec, the PostgreSQL target's Drizzle schema and Zod contracts, the preview core with its browser adapter, the drift check and the work-order target. Not built yet: row-level security, MCP read tools, kinetic tools and approval gates, and migrations.
+On `main` (2026-11-30): HXO1–HXO11 and HXO13–HXO16 — the boundary codec, the PostgreSQL target, row-level security, MCP read and kinetic tools with approval gates, migrations, the preview, the drift check, the work-order target, answerability, certification, provenance, link proposals and source change detection. HXO12 is a docs-only spike. Not built yet: HXO17–HXO22.
 
 The package follows the existing HexaGen layout:
 
@@ -25,6 +25,9 @@ The package follows the existing HexaGen layout:
 | D6  | Migrations across ontology versions are generated from the AST diff and refuse destructive changes without an explicit `allow_destructive` entry per field.                                                                                        | Decided 2026-11-29                                                   |
 | D7  | A third-party format ships only behind `TargetEmitterPort`, after its format and redistribution terms are confirmed.                                                                                                                               | Decided 2026-11-29                                                   |
 | D8  | Tenant isolation: every generated entity table carries `tenant_id`, and every RLS policy keys on the tenant claim. This is an invariant of the PostgreSQL target, not a manifest option.                                                           | Decided 2026-11-29; the column is on `main`, policies come with HXO4 |
+| D9  | Brownfield ingestion is language-neutral and zero-model: client systems enter through structural inputs (SQL DDL, schema JSON, later API specs) and per-language import-edge extractors that consume a client-generated SCIP index rather than bundled parsers. Sample values are dropped at the boundary; all drafts go to the review file. Extractors run locally on the engineer's clone. | Decided 2026-11-30 |
+| D10 | Legacy tables without `tenant_id`: generated read tools target a mirror or views that add the tenant column; D8 is never weakened. | Decided 2026-11-30 |
+| D11 | First HXO22 language: the first real engagement's language, otherwise Python. API-spec inputs (OpenAPI, protobuf, GraphQL) wait until HXO21 has merged. | Decided 2026-11-30 |
 
 ## Contract (`.architecture/ontology.yaml`, `schema_version: "1.0"`)
 
@@ -155,8 +158,11 @@ Cycles between entities are allowed: ontologies are graphs.
 | HXO17 | Change plan with blast radius: for an ontology change (two `ontology.yaml` versions), a pure, byte-stable report of every generated artefact, RLS policy, MCP tool, kinetic action, work order and certified element the change touches, and the new consequences it introduces (a widened access group, a new destructive migration, an action that loses its approval gate). Read-only; it runs before HXO9's migration and refuses nothing by itself | HXO9, HXO11  | 2    |
 | HXO18 | Re-checkable certificates: when an element is certified (HXO11), write a certificate naming the ontology digest, the element, the checks that passed and their inputs' digests. A standalone verifier re-runs those checks offline and reports `valid`, `stale` (the element changed) or `invalid`. No signing key in this slice | HXO11, HXO13 | 2    |
 | HXO19 | Shape checks on sample inputs: derive declarative shapes (required properties, types, cardinality, allowed values, link targets) from `ontology.yaml` and check an offline sample export against them, reporting counts and element references only. Sample values never appear in output; nothing is sent to a model or the network | HXO14        | 2    |
+| HXO20 | Brownfield ingestion plan (D9–D11): inputs, the neutral intermediate (`SchemaSnapshot`, `observed.json` edges), what hexagen delivers for a non-TypeScript client and what it does not | HXO14        | 0    |
+| HXO21 | SQL DDL subset to `SchemaSnapshot` (Node adapter, bounded per OD4), plus entity proposals (not only links) into the review file | HXO15, HXO20 | 2    |
+| HXO22 | `ImportEdgeExtractorPort` for `observe`: a SCIP-index adapter emitting `observed.json` edges, first language per D11, so `contract check` resolves non-TypeScript slices | HXO20        | 2    |
 
-Build order for HXO10–HXO16: 10, 11, 12, 14, 13, 15, 16. HXO17–HXO19 after their parents: 19 (unblocked now), then 17 and 18.
+Build order for HXO10–HXO16: 10, 11, 12, 14, 13, 15, 16. HXO17–HXO22: 19, 20, 17, 18, 21, 22.
 
 HXO17–HXO19 (added 2026-11-30) borrow three ideas from a review of an RDF/OWL ontology-governance tool: a plan step that shows a change's reach before it lands, certificates a later run can re-check, and shape validation of sample data. They stay inside this package's YAML model; no RDF/OWL dependency is added.
 
