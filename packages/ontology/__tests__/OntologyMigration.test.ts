@@ -594,29 +594,60 @@ describe("OntologyMigration — refusals", () => {
     expect(error.path).toBe("entities[Customer].properties.legacy_flag");
   });
 
-  it("refuses link diffs, field type changes, and existing enum value diffs even with allowDestructive", () => {
+  it("refuses changed links, field type changes, and removed enum values even with allowDestructive; a link drop is allowed with an explicit { link } allowance", () => {
     const allow = { allowDestructive: [{ entity: "Whatever" }] };
-    // Link diffs are out of scope.
-    const toWithLinks = markValidated({
-      ...entityDoc([CUSTOMER_V1]),
-      links: [
-        {
-          name: "HAS_PROJECT",
-          from: "Customer",
-          to: "Project",
-          cardinality: "one_to_many",
-          join: { from_field: "id", to_field: "id" },
-        },
-      ],
-    } as unknown as OntologyDocument);
+    const linkDoc = (
+      link: Record<string, unknown>,
+      entities: OntologyDocument["entities"] = [CUSTOMER_V1, PROJECT_V1],
+    ): OntologyDocument => ({
+      ...entityDoc(entities),
+      links: [link] as unknown as OntologyDocument["links"],
+    });
+    const HAS_PROJECT = {
+      name: "HAS_PROJECT",
+      from: "Customer",
+      to: "Project",
+      cardinality: "one_to_many",
+      join: { from_field: "id", to_field: "id" },
+    };
+    // A CHANGED link (retarget / cardinality / join) is refused in place,
+    // even with a covering allowDestructive entry.
     expectErr(
-      diffRaw(validated(FROM_V1), toWithLinks, {
-        isProxy: types.isProxy,
-        ...allow,
-      }),
+      diff(
+        linkDoc(HAS_PROJECT),
+        linkDoc({ ...HAS_PROJECT, cardinality: "many_to_many" }),
+        allow,
+      ),
       "UNSUPPORTED_TYPE",
     );
-    // Field type changes are out of scope.
+    // A dropped link is destructive: refused without an explicit allowance.
+    expectErr(
+      diff(linkDoc(HAS_PROJECT), entityDoc([CUSTOMER_V1, PROJECT_V1])),
+      "DESTRUCTIVE_CHANGE_REFUSED",
+    );
+    // ... and allowed with an explicit { link: link-name } allowance. The
+    // drop_link change records the ACTUAL table acted on: the holder table
+    // of the FK column (one_to_many Customer->Project => project).
+    const dropped = diff(
+      linkDoc(HAS_PROJECT),
+      entityDoc([CUSTOMER_V1, PROJECT_V1]),
+      {
+        allowDestructive: [{ link: "HAS_PROJECT" }],
+      },
+    );
+    expect(dropped.success).toBe(true);
+    if (dropped.success) {
+      expect(dropped.value.changes).toContainEqual({
+        kind: "drop_link",
+        entity: "HAS_PROJECT",
+        tableId: "project",
+        destructive: true,
+      });
+      expect(dropped.value.files[0]!.content).toContain(
+        'ALTER TABLE "project" DROP COLUMN "customer_id";',
+      );
+    }
+    // Field type changes are still out of scope.
     const fromString = entityDoc([
       minimalEntity("Customer", { email: { type: "string" } }),
     ]);
@@ -624,15 +655,16 @@ describe("OntologyMigration — refusals", () => {
       minimalEntity("Customer", { email: { type: "number" } }),
     ]);
     expectErr(diff(fromString, toNumber, allow), "UNSUPPORTED_TYPE");
-    // Existing-enum value diffs are deferred.
+    // Removed existing-enum values are ALWAYS refused: PostgreSQL cannot
+    // drop a value from an existing enum type.
     const fromEnum = entityDoc([
       minimalEntity("Project", {
-        status: { type: "enum", enum_values: ["open", "closed"] },
+        status: { type: "enum", enum_values: ["open", "closed", "archived"] },
       }),
     ]);
     const toEnum = entityDoc([
       minimalEntity("Project", {
-        status: { type: "enum", enum_values: ["open", "closed", "archived"] },
+        status: { type: "enum", enum_values: ["open", "closed"] },
       }),
     ]);
     expectErr(diff(fromEnum, toEnum, allow), "UNSUPPORTED_TYPE");
@@ -861,5 +893,473 @@ describe("OntologyMigration — safe identifiers and SQL-name limits", () => {
     const to = entityDoc([minimalEntity("Bloated", properties)]);
     const error = expectErr(diff(entityDoc([]), to), "BOUNDS_EXCEEDED");
     expect(error.message).toContain("MAX_FIELDS_PER_ENTITY");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Link and enum emission (fix round 2)
+// ---------------------------------------------------------------------------
+
+const LINK = (overrides: Record<string, unknown>): Record<string, unknown> => ({
+  name: "LINK",
+  from: "Customer",
+  to: "Project",
+  cardinality: "one_to_many",
+  join: { from_field: "id", to_field: "id" },
+  ...overrides,
+});
+
+function linksDoc(
+  entities: OntologyDocument["entities"],
+  links: Record<string, unknown>[],
+): OntologyDocument {
+  return {
+    ...entityDoc(entities),
+    links,
+  } as unknown as OntologyDocument;
+}
+
+const CUSTOMER = minimalEntity("Customer", {
+  id: { type: "uuid" },
+  email: { type: "string" },
+});
+const PROJECT = minimalEntity("Project", {
+  id: { type: "uuid" },
+  status: { type: "enum", enum_values: ["open", "closed"] },
+});
+const ITEM = minimalEntity("Item", { id: { type: "uuid" } });
+
+describe("OntologyMigration — link and enum emission (fix round 2)", () => {
+  const BASE = [CUSTOMER, PROJECT, ITEM];
+
+  it("added link on an EXISTING holder table emits a NULLABLE FK column and records the holder tableId", () => {
+    const result = diff(linksDoc(BASE, []), linksDoc(BASE, [LINK({})]));
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    // one_to_many Customer->Project: the FK column lives on `project`.
+    expect(result.value.files[0]!.content).toContain(
+      'ALTER TABLE "project" ADD COLUMN "customer_id" uuid REFERENCES "customer"("id"); -- nullable: safe add on existing rows',
+    );
+    expect(result.value.files[0]!.content).not.toContain("NOT NULL REFERENCES");
+    expect(result.value.changes).toEqual([
+      {
+        kind: "add_link",
+        entity: "LINK",
+        tableId: "project",
+        destructive: false,
+      },
+    ]);
+  });
+
+  it("added link on a NEW holder table (created in the same migration) keeps NOT NULL", () => {
+    const from = linksDoc([CUSTOMER], []);
+    const to = linksDoc([CUSTOMER, PROJECT], [LINK({})]);
+    const result = diff(from, to);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.value.files[0]!.content).toContain(
+      'ALTER TABLE "project" ADD COLUMN "customer_id" uuid NOT NULL REFERENCES "customer"("id");',
+    );
+  });
+
+  it("link-add output matches the golden snapshot (junction tables, FK columns, enum value)", () => {
+    const from = linksDoc(
+      [CUSTOMER, PROJECT, ITEM],
+      [
+        LINK({
+          name: "ZLegacy",
+          cardinality: "one_to_one",
+        }),
+      ],
+    );
+    const toProject = minimalEntity("Project", {
+      id: { type: "uuid" },
+      status: {
+        type: "enum",
+        enum_values: ["open", "closed", "archived"],
+      },
+    });
+    const to = linksDoc(
+      [CUSTOMER, toProject, ITEM],
+      [
+        LINK({ name: "HAS_PROJECT" }),
+        LINK({
+          name: "ItemPeers",
+          from: "Item",
+          to: "Item",
+          cardinality: "many_to_many",
+        }),
+        LINK({
+          name: "BELONGS_TO",
+          from: "Item",
+          to: "Customer",
+          cardinality: "many_to_one",
+        }),
+        LINK({
+          name: "ITEM_SELF",
+          from: "Item",
+          to: "Item",
+          cardinality: "one_to_one",
+        }),
+        LINK({
+          name: "CUSTOMER_PROJECT",
+          cardinality: "many_to_many",
+        }),
+      ],
+    );
+    const result = diff(from, to, {
+      allowDestructive: [{ link: "ZLegacy" }],
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.value.files[0]!.content).toBe(
+      readFileSync(
+        new URL("./snapshots/migration-link-enum.sql.snap", import.meta.url),
+        "utf8",
+      ),
+    );
+    // The change list records the actual tables acted on.
+    expect(result.value.changes).toEqual([
+      {
+        kind: "add_enum_value",
+        entity: "Project",
+        tableId: "project",
+        field: "status",
+        destructive: false,
+      },
+      {
+        kind: "add_link",
+        entity: "BELONGS_TO",
+        tableId: "item",
+        destructive: false,
+      },
+      {
+        kind: "add_link",
+        entity: "CUSTOMER_PROJECT",
+        tableId: "customer_project",
+        destructive: false,
+      },
+      {
+        kind: "add_link",
+        entity: "HAS_PROJECT",
+        tableId: "project",
+        destructive: false,
+      },
+      {
+        kind: "add_link",
+        entity: "ITEM_SELF",
+        tableId: "item",
+        destructive: false,
+      },
+      {
+        kind: "add_link",
+        entity: "ItemPeers",
+        tableId: "item_item_item_peers",
+        destructive: false,
+      },
+      {
+        kind: "drop_link",
+        entity: "ZLegacy",
+        tableId: "customer",
+        destructive: true,
+      },
+    ]);
+  });
+
+  it("ALTER TYPE ... ADD VALUE emits the statement and an add_enum_value change record", () => {
+    const result = diff(
+      entityDoc([PROJECT]),
+      entityDoc([
+        minimalEntity("Project", {
+          id: { type: "uuid" },
+          status: {
+            type: "enum",
+            enum_values: ["open", "closed", "archived"],
+          },
+        }),
+      ]),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.value.files[0]!.content).toContain(
+      `ALTER TYPE "project_status_enum" ADD VALUE 'archived';`,
+    );
+    expect(result.value.changes).toEqual([
+      {
+        kind: "add_enum_value",
+        entity: "Project",
+        tableId: "project",
+        field: "status",
+        destructive: false,
+      },
+    ]);
+  });
+
+  it("UNCHANGED links reserve their generated FK column: an added link generating the same column is refused", () => {
+    // HAS_PROJECT (Customer->Project one_to_many) is unchanged and owns
+    // project.customer_id; the added OWNS_PROJECT generates the same column.
+    const hasProject = LINK({ name: "HAS_PROJECT" });
+    const from = linksDoc(BASE, [hasProject]);
+    const to = linksDoc(BASE, [hasProject, LINK({ name: "OWNS_PROJECT" })]);
+    const error = expectErr(diff(from, to), "DUPLICATE_NAME");
+    expect(error.message).toContain('"customer_id"');
+  });
+
+  it("UNCHANGED links reserve their junction table name: an added m2m link generating the same name is refused", () => {
+    // A unchanged m2m Customer<->Project link owns the junction
+    // customer_project; the added LINK also maps to customer_project.
+    const pairLink = LINK({ name: "PAIR", cardinality: "many_to_many" });
+    const from = linksDoc(BASE, [pairLink]);
+    const to = linksDoc(BASE, [
+      pairLink,
+      LINK({ cardinality: "many_to_many" }),
+    ]);
+    const error = expectErr(diff(from, to), "DUPLICATE_NAME");
+    expect(error.message).toContain('"customer_project"');
+  });
+
+  it("UNCHANGED links refuse a NEW property claiming their FK column on the holder table", () => {
+    // HAS_PROJECT (Customer->Project one_to_many) is unchanged and owns the
+    // FK column project.customer_id; the newly added Project.customer_id
+    // property would emit ADD COLUMN for a column the link already created
+    // in the live schema — refused as a collision, before any property
+    // diff runs.
+    const hasProject = LINK({ name: "HAS_PROJECT" });
+    const from = linksDoc(BASE, [hasProject]);
+    const toProject = minimalEntity("Project", {
+      id: { type: "uuid" },
+      status: { type: "enum", enum_values: ["open", "closed"] },
+      customer_id: { type: "uuid" },
+    });
+    const to = linksDoc([CUSTOMER, toProject, ITEM], [hasProject]);
+    const error = expectErr(diff(from, to), "DUPLICATE_NAME");
+    expect(error.path).toBe("links[HAS_PROJECT]");
+    expect(error.message).toContain('"customer_id"');
+    expect(error.message).toContain('table "project"');
+  });
+
+  it("UNCHANGED links refuse a NEW entity claiming their junction table name", () => {
+    // PAIR (m2m Customer<->Project) is unchanged and owns the junction
+    // customer_project; the added CustomerProject entity maps to the same
+    // table id — its CREATE TABLE would collide with the live junction —
+    // so the ENTITY claim is refused as a collision.
+    const pair = LINK({ name: "PAIR", cardinality: "many_to_many" });
+    const from = linksDoc(BASE, [pair]);
+    const to = linksDoc(
+      [...BASE, minimalEntity("CustomerProject", { name: { type: "string" } })],
+      [pair],
+    );
+    const error = expectErr(diff(from, to), "DUPLICATE_NAME");
+    expect(error.path).toBe("entities[CustomerProject]");
+    expect(error.message).toContain('"customer_project"');
+  });
+
+  it("dropping an entity together with its link skips the redundant column drop and emits the junction drop before the entity drop", () => {
+    // Column form: Project is dropped AND the FK column holder is Project —
+    // the ALTER TABLE ... DROP COLUMN is redundant with DROP TABLE project.
+    const result = diff(
+      linksDoc(BASE, [LINK({})]),
+      linksDoc([CUSTOMER, ITEM], []),
+      { allowDestructive: [{ link: "LINK" }, { entity: "Project" }] },
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const content = result.value.files[0]!.content;
+    expect(content).toContain('DROP TABLE "project";');
+    expect(content).not.toContain('DROP COLUMN "customer_id"');
+    expect(result.value.changes).toContainEqual({
+      kind: "drop_link",
+      entity: "LINK",
+      tableId: "project",
+      destructive: true,
+    });
+    // Junction form: the junction table drop precedes the dropped
+    // endpoint's own DROP TABLE.
+    const pair = LINK({
+      name: "PAIR",
+      cardinality: "many_to_many",
+    });
+    const junctionResult = diff(
+      linksDoc(BASE, [pair]),
+      linksDoc([PROJECT, ITEM], []),
+      { allowDestructive: [{ link: "PAIR" }, { entity: "Customer" }] },
+    );
+    expect(junctionResult.success).toBe(true);
+    if (!junctionResult.success) return;
+    const junctionContent = junctionResult.value.files[0]!.content;
+    const junctionAt = junctionContent.indexOf(
+      'DROP TABLE "customer_project";',
+    );
+    const entityAt = junctionContent.indexOf('DROP TABLE "customer";');
+    expect(junctionAt).toBeGreaterThanOrEqual(0);
+    expect(entityAt).toBeGreaterThanOrEqual(0);
+    expect(junctionAt).toBeLessThan(entityAt);
+    expect(junctionResult.value.changes).toContainEqual({
+      kind: "drop_link",
+      entity: "PAIR",
+      tableId: "customer_project",
+      destructive: true,
+    });
+  });
+
+  it("orders link drops BEFORE link adds: a replaced link reusing the same junction table name drops before it creates", () => {
+    // PAIR (m2m Customer<->Project) is dropped and a DIFFERENTLY named m2m
+    // link between the same entities is added — both generate the junction
+    // table "customer_project", so the DROP must precede the CREATE.
+    const pair = LINK({ name: "PAIR", cardinality: "many_to_many" });
+    const replacement = LINK({
+      name: "ZLINK",
+      cardinality: "many_to_many",
+    });
+    const result = diff(linksDoc(BASE, [pair]), linksDoc(BASE, [replacement]), {
+      allowDestructive: [{ link: "PAIR" }],
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const content = result.value.files[0]!.content;
+    const dropAt = content.indexOf('DROP TABLE "customer_project";');
+    const createAt = content.indexOf('CREATE TABLE "customer_project" (');
+    expect(dropAt).toBeGreaterThanOrEqual(0);
+    expect(createAt).toBeGreaterThan(dropAt);
+    // Same for the FK-column form: the dropped one_to_many's column drop
+    // precedes the added link's ADD COLUMN on the same holder table.
+    const fkDrop = LINK({ name: "HAS_PROJECT" });
+    const fkAdd = LINK({ name: "OWNS_PROJECT" });
+    const fkResult = diff(linksDoc(BASE, [fkDrop]), linksDoc(BASE, [fkAdd]), {
+      allowDestructive: [{ link: "HAS_PROJECT" }],
+    });
+    expect(fkResult.success).toBe(true);
+    if (!fkResult.success) return;
+    const fkContent = fkResult.value.files[0]!.content;
+    const columnDropAt = fkContent.indexOf(
+      'ALTER TABLE "project" DROP COLUMN "customer_id";',
+    );
+    const columnAddAt = fkContent.indexOf(
+      'ALTER TABLE "project" ADD COLUMN "customer_id"',
+    );
+    expect(columnDropAt).toBeGreaterThanOrEqual(0);
+    expect(columnAddAt).toBeGreaterThan(columnDropAt);
+  });
+
+  it("fix round 3: a dropped link's FK column drop precedes an added property's ADD COLUMN with the same name", () => {
+    // HAS_PROJECT (Customer->Project one_to_many) is dropped AND the
+    // Project entity gains a `customer_id` property — both act on the
+    // column project."customer_id". The DROP COLUMN must run before the
+    // ADD COLUMN, or the ADD would fail on the live schema.
+    const from = linksDoc(BASE, [LINK({ name: "HAS_PROJECT" })]);
+    const toProjectWithColumn = minimalEntity("Project", {
+      id: { type: "uuid" },
+      status: { type: "enum", enum_values: ["open", "closed"] },
+      customer_id: { type: "uuid" },
+    });
+    const to = linksDoc([CUSTOMER, toProjectWithColumn, ITEM], []);
+    const result = diff(from, to, {
+      allowDestructive: [{ link: "HAS_PROJECT" }],
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const content = result.value.files[0]!.content;
+    const dropAt = content.indexOf(
+      'ALTER TABLE "project" DROP COLUMN "customer_id";',
+    );
+    const addAt = content.indexOf(
+      'ALTER TABLE "project" ADD COLUMN "customer_id"',
+    );
+    expect(dropAt).toBeGreaterThanOrEqual(0);
+    expect(addAt).toBeGreaterThan(dropAt);
+    expect(result.value.changes).toEqual(
+      expect.arrayContaining([
+        {
+          kind: "drop_link",
+          entity: "HAS_PROJECT",
+          tableId: "project",
+          destructive: true,
+        },
+        {
+          kind: "add_field",
+          entity: "Project",
+          tableId: "project",
+          field: "customer_id",
+          destructive: false,
+        },
+      ]),
+    );
+  });
+
+  it("fix round 3: a dropped m2m link's junction DROP TABLE precedes a new entity's CREATE TABLE with the junction's name", () => {
+    // PAIR (m2m Customer<->Project) is dropped AND a new entity
+    // CustomerProject maps to the same table id customer_project — the
+    // junction's name. The DROP TABLE must precede the CREATE TABLE.
+    const pair = LINK({ name: "PAIR", cardinality: "many_to_many" });
+    const from = linksDoc(BASE, [pair]);
+    const to = linksDoc(
+      [...BASE, minimalEntity("CustomerProject", { name: { type: "string" } })],
+      [],
+    );
+    const result = diff(from, to, {
+      allowDestructive: [{ link: "PAIR" }],
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const content = result.value.files[0]!.content;
+    const dropAt = content.indexOf('DROP TABLE "customer_project";');
+    const createAt = content.indexOf('CREATE TABLE "customer_project" (');
+    expect(dropAt).toBeGreaterThanOrEqual(0);
+    expect(createAt).toBeGreaterThan(dropAt);
+    expect(result.value.changes).toEqual(
+      expect.arrayContaining([
+        {
+          kind: "drop_link",
+          entity: "PAIR",
+          tableId: "customer_project",
+          destructive: true,
+        },
+        {
+          kind: "add_entity",
+          entity: "CustomerProject",
+          tableId: "customer_project",
+          destructive: false,
+        },
+      ]),
+    );
+  });
+
+  it("refuses a malformed { link } allowance (extra key, empty, unsafe, non-string)", () => {
+    const from = linksDoc(BASE, [LINK({ name: "HAS_PROJECT" })]);
+    const to = linksDoc(BASE, []);
+    // A link allowance rides with no other key.
+    expectErr(
+      diff(from, to, {
+        allowDestructive: [{ link: "HAS_PROJECT", entity: "HAS_PROJECT" }],
+      }),
+      "MALFORMED_ONTOLOGY",
+    );
+    // An empty link name is refused.
+    expectErr(
+      diff(from, to, { allowDestructive: [{ link: "" }] }),
+      "MALFORMED_ONTOLOGY",
+    );
+    // A non-string link name is refused.
+    expectErr(
+      diff(from, to, {
+        allowDestructive: [{ link: 42 }],
+      } as unknown as Partial<OntologyMigrationOptions>),
+      "MALFORMED_ONTOLOGY",
+    );
+    // A link name outside the safe-identifier rule is refused.
+    const unsafe = expectErr(
+      diff(from, to, { allowDestructive: [{ link: "bad name" }] }),
+      "INVALID_IDENTIFIER",
+    );
+    expect(unsafe.path).toBe("options.allowDestructive[0].link");
+  });
+
+  it("a { entity } allowance does NOT authorise a link drop", () => {
+    const from = linksDoc(BASE, [LINK({ name: "HAS_PROJECT" })]);
+    const to = linksDoc(BASE, []);
+    expectErr(
+      diff(from, to, { allowDestructive: [{ entity: "HAS_PROJECT" }] }),
+      "DESTRUCTIVE_CHANGE_REFUSED",
+    );
   });
 });
