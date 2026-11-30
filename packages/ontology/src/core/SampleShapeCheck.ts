@@ -203,21 +203,27 @@ interface StrictOptions {
  * caught — no invalid options input may throw.
  */
 function validateStrictOptions(options: unknown): Result<StrictOptions> {
-  if (
-    options === null ||
-    typeof options !== "object" ||
-    Array.isArray(options)
-  ) {
+  // `Array.isArray` throws for a revoked Proxy; the check itself must be
+  // inside a catching boundary so the public entry point never throws.
+  let isArray: boolean;
+  try {
+    isArray = Array.isArray(options);
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "options",
+        "reflection threw while inspecting options (revoked or hostile Proxy)",
+      ),
+    );
+  }
+  if (options === null || typeof options !== "object" || isArray) {
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         "options",
         `options must be a plain object with a function isProxy detector, got ${
-          options === null
-            ? "null"
-            : Array.isArray(options)
-              ? "an array"
-              : typeof options
+          options === null ? "null" : isArray ? "an array" : typeof options
         }`,
       ),
     );
@@ -713,9 +719,7 @@ function checkRecord(
       prop.allowed_values !== undefined &&
       !(prop.allowed_values as readonly unknown[]).includes(value)
     ) {
-      if (
-        !collector.add(shape.entity, "disallowed_value", elementFor(field))
-      ) {
+      if (!collector.add(shape.entity, "disallowed_value", elementFor(field))) {
         return err(violationsOverflow());
       }
       valid = false;
@@ -745,14 +749,25 @@ function checkRecord(
   return ok(valid);
 }
 
-/** Evaluate one outgoing link against decoded source/target records. */
+/** Records implicated by a link violation, by index into the source/target lists. */
+interface LinkImplication {
+  readonly sourceIndices: ReadonlySet<number>;
+  readonly targetIndices: ReadonlySet<number>;
+}
+
+/**
+ * Evaluate one outgoing link against decoded source/target records. Returns
+ * the per-record indices implicated by each violation so callers can exclude
+ * those records from `valid_count` — including target-side records for
+ * cardinalities that constrain targets.
+ */
 function checkLink(
   shape: EntityShape,
   link: LinkTargetShape,
   targetRecords: readonly Record<string, unknown>[],
   sourceRecords: readonly Record<string, unknown>[],
   collector: ViolationCollector,
-): Result<null> {
+): Result<LinkImplication> {
   const sourceCounts = new Map<unknown, number>();
   for (const record of sourceRecords) {
     const value = record[link.from_field];
@@ -765,9 +780,18 @@ function checkLink(
     if (!isJoinable(value)) continue;
     targetCounts.set(value, (targetCounts.get(value) ?? 0) + 1);
   }
+  const sourceImplicated = new Set<number>();
+  const targetImplicated = new Set<number>();
   let unresolved = 0;
-  for (const [value, count] of sourceCounts) {
-    if (!targetCounts.has(value)) unresolved += count;
+  for (let i = 0; i < sourceRecords.length; i++) {
+    const record = sourceRecords[i];
+    if (record === undefined) continue;
+    const value = record[link.from_field];
+    if (!isJoinable(value)) continue;
+    if (!targetCounts.has(value)) {
+      unresolved += 1;
+      sourceImplicated.add(i);
+    }
   }
   if (unresolved > 0) {
     if (
@@ -782,23 +806,33 @@ function checkLink(
     }
   }
   let offending = 0;
-  switch (link.cardinality) {
-    case "one_to_one":
-      for (const count of sourceCounts.values())
-        if (count > 1) offending += count;
-      for (const count of targetCounts.values())
-        if (count > 1) offending += count;
-      break;
-    case "one_to_many":
-      for (const count of sourceCounts.values())
-        if (count > 1) offending += count;
-      break;
-    case "many_to_one":
-      for (const count of targetCounts.values())
-        if (count > 1) offending += count;
-      break;
-    case "many_to_many":
-      break;
+  const constrainSource =
+    link.cardinality === "one_to_one" || link.cardinality === "one_to_many";
+  const constrainTarget =
+    link.cardinality === "one_to_one" || link.cardinality === "many_to_one";
+  if (constrainSource) {
+    for (let i = 0; i < sourceRecords.length; i++) {
+      const record = sourceRecords[i];
+      if (record === undefined) continue;
+      const value = record[link.from_field];
+      if (!isJoinable(value)) continue;
+      if ((sourceCounts.get(value) ?? 0) > 1) {
+        offending += 1;
+        sourceImplicated.add(i);
+      }
+    }
+  }
+  if (constrainTarget) {
+    for (let i = 0; i < targetRecords.length; i++) {
+      const record = targetRecords[i];
+      if (record === undefined) continue;
+      const value = record[link.to_field];
+      if (!isJoinable(value)) continue;
+      if ((targetCounts.get(value) ?? 0) > 1) {
+        offending += 1;
+        targetImplicated.add(i);
+      }
+    }
   }
   if (offending > 0) {
     if (
@@ -812,7 +846,10 @@ function checkLink(
       return err(violationsOverflow());
     }
   }
-  return ok(null);
+  return ok({
+    sourceIndices: sourceImplicated,
+    targetIndices: targetImplicated,
+  });
 }
 
 /**
@@ -856,11 +893,23 @@ export function checkSampleShapes(
   const collector = new ViolationCollector();
   const recordCounts = new Map<string, number>();
   const validCounts = new Map<string, number>();
+  // Per-record property validity (true = passed the property checks).
+  const validFlags = new Map<string, boolean[]>();
+  // Record indices implicated by link violations, per entity — these records
+  // are excluded from the relevant entity's `valid_count`.
+  const implicated = new Map<string, Set<number>>();
+
+  // Property pass. The budget is checked during evaluation's entity/record
+  // traversal as well — evaluation must never run unbounded after decoding.
   for (const shape of shapes.entities) {
     const records = sample.value.records.get(shape.entity) ?? [];
     recordCounts.set(shape.entity, records.length);
-    let validCount = 0;
+    const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!budget.success) return budget;
+    const flags: boolean[] = [];
     for (const record of records) {
+      const recordBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+      if (!recordBudget.success) return recordBudget;
       const checked = checkRecord(
         shape,
         record,
@@ -868,13 +917,45 @@ export function checkSampleShapes(
         opts.value.customFormatCheck,
       );
       if (!checked.success) return checked;
-      if (checked.value) validCount += 1;
+      flags.push(checked.value);
     }
+    validFlags.set(shape.entity, flags);
+  }
+
+  // Link pass. An absent KNOWN target entity means zero records, so a
+  // non-null source join value resolves against an empty target list and is
+  // reported as unresolved — the link is never silently skipped.
+  for (const shape of shapes.entities) {
+    const records = sample.value.records.get(shape.entity) ?? [];
+    const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!budget.success) return budget;
     for (const link of shape.links) {
-      const targetRecords = sample.value.records.get(link.target_entity);
-      if (targetRecords === undefined) continue;
+      const targetRecords = sample.value.records.get(link.target_entity) ?? [];
       const linked = checkLink(shape, link, targetRecords, records, collector);
       if (!linked.success) return linked;
+      if (linked.value.sourceIndices.size > 0) {
+        const set = implicated.get(shape.entity) ?? new Set<number>();
+        for (const index of linked.value.sourceIndices) set.add(index);
+        implicated.set(shape.entity, set);
+      }
+      if (linked.value.targetIndices.size > 0) {
+        const set = implicated.get(link.target_entity) ?? new Set<number>();
+        for (const index of linked.value.targetIndices) set.add(index);
+        implicated.set(link.target_entity, set);
+      }
+    }
+  }
+
+  // valid_count excludes records implicated by link violations, on both the
+  // source and the constrained target side.
+  for (const shape of shapes.entities) {
+    const flags = validFlags.get(shape.entity) ?? [];
+    const bad = implicated.get(shape.entity);
+    let validCount = 0;
+    for (let i = 0; i < flags.length; i++) {
+      if (flags[i] === true && !(bad !== undefined && bad.has(i))) {
+        validCount += 1;
+      }
     }
     validCounts.set(shape.entity, validCount);
   }
@@ -1077,17 +1158,28 @@ function validateReportCopy(
   report: unknown,
   isProxy: IsProxyDetector,
 ): Result<SampleShapeReport> {
-  if (report === null || typeof report !== "object" || Array.isArray(report)) {
+  // `Array.isArray` throws for a revoked Proxy; the detector is available, but
+  // the array check itself must still be inside a catching boundary so the
+  // public entry point returns a typed error instead of throwing.
+  let isArray: boolean;
+  try {
+    isArray = Array.isArray(report);
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "report",
+        "reflection threw while inspecting report (revoked or hostile Proxy)",
+      ),
+    );
+  }
+  if (report === null || typeof report !== "object" || isArray) {
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         "report",
         `expected a report object at report, got ${
-          report === null
-            ? "null"
-            : Array.isArray(report)
-              ? "an array"
-              : typeof report
+          report === null ? "null" : isArray ? "an array" : typeof report
         }`,
       ),
     );
@@ -1148,7 +1240,12 @@ function validateReportCopy(
   const summaries: EntityShapeCheckSummary[] = [];
   for (let i = 0; i < summariesRaw.value.length; i++) {
     const path = `report.entity_summaries[${i}]`;
-    const summary = validateSummary(summariesRaw.value[i], path, isProxy, nodes);
+    const summary = validateSummary(
+      summariesRaw.value[i],
+      path,
+      isProxy,
+      nodes,
+    );
     if (!summary.success) return summary;
     summaries.push(summary.value);
   }

@@ -275,7 +275,10 @@ describe("checkSampleShapes", () => {
 
   it("reports missing_required for absent and null required properties", () => {
     const sample = validSample();
-    const entities = sample.entities as Record<string, Array<Record<string, unknown>>>;
+    const entities = sample.entities as Record<
+      string,
+      Array<Record<string, unknown>>
+    >;
     delete entities.Customer[0]!.email;
     entities.Customer.push({
       id: UUID_A,
@@ -283,11 +286,7 @@ describe("checkSampleShapes", () => {
       display_name: "B",
       is_active: false,
     });
-    const result = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      validOptions(),
-    );
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.status).toBe("violations");
@@ -306,17 +305,16 @@ describe("checkSampleShapes", () => {
 
   it("reports invalid_type for string, uuid, number, boolean and enum mismatches", () => {
     const sample = validSample();
-    const entities = sample.entities as Record<string, Array<Record<string, unknown>>>;
+    const entities = sample.entities as Record<
+      string,
+      Array<Record<string, unknown>>
+    >;
     entities.Customer[0]!.display_name = 42;
     entities.Customer[0]!.id = "not-a-uuid";
     entities.Customer[0]!.is_active = "yes";
     entities.Project[0]!.budget = "lots";
     entities.Project[0]!.status = 7;
-    const result = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      validOptions(),
-    );
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.violations).toEqual([
@@ -325,27 +323,42 @@ describe("checkSampleShapes", () => {
         element: "entities.Customer.properties.display_name",
         count: 1,
       },
-      { kind: "invalid_type", element: "entities.Customer.properties.id", count: 1 },
+      {
+        kind: "invalid_type",
+        element: "entities.Customer.properties.id",
+        count: 1,
+      },
       {
         kind: "invalid_type",
         element: "entities.Customer.properties.is_active",
         count: 1,
       },
-      { kind: "invalid_type", element: "entities.Project.properties.budget", count: 1 },
-      { kind: "invalid_type", element: "entities.Project.properties.status", count: 1 },
-      { kind: "unresolved_link_target", element: "links.HAS_PROJECT", count: 1 },
+      {
+        kind: "invalid_type",
+        element: "entities.Project.properties.budget",
+        count: 1,
+      },
+      {
+        kind: "invalid_type",
+        element: "entities.Project.properties.status",
+        count: 1,
+      },
+      {
+        kind: "unresolved_link_target",
+        element: "links.HAS_PROJECT",
+        count: 1,
+      },
     ]);
   });
 
   it("reports disallowed_value for an enum value outside allowed_values", () => {
     const sample = validSample();
-    const entities = sample.entities as Record<string, Array<Record<string, unknown>>>;
+    const entities = sample.entities as Record<
+      string,
+      Array<Record<string, unknown>>
+    >;
     entities.Project[0]!.status = "archived";
-    const result = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      validOptions(),
-    );
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.violations).toEqual([
@@ -360,7 +373,11 @@ describe("checkSampleShapes", () => {
   it("reports unresolved_link_target for a from_field matching no target record", () => {
     const doc = cardinalityDoc("many_to_many");
     const sample = cardinalitySample([UUID_A, UUID_B], [UUID_B]);
-    const result = checkSampleShapes(markValidated(doc), sample, validOptions());
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.violations).toEqual([
@@ -371,7 +388,11 @@ describe("checkSampleShapes", () => {
   it("counts offending records for one_to_one cardinality violations", () => {
     const doc = cardinalityDoc("one_to_one");
     const sample = cardinalitySample([UUID_A, UUID_A], [UUID_A, UUID_A]);
-    const result = checkSampleShapes(markValidated(doc), sample, validOptions());
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.violations).toEqual([
@@ -382,7 +403,11 @@ describe("checkSampleShapes", () => {
   it("counts offending source records for one_to_many cardinality violations", () => {
     const doc = cardinalityDoc("one_to_many");
     const sample = cardinalitySample([UUID_A, UUID_A], [UUID_A, UUID_B]);
-    const result = checkSampleShapes(markValidated(doc), sample, validOptions());
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.violations).toEqual([
@@ -393,7 +418,11 @@ describe("checkSampleShapes", () => {
   it("counts offending target records for many_to_one cardinality violations", () => {
     const doc = cardinalityDoc("many_to_one");
     const sample = cardinalitySample([UUID_A], [UUID_A, UUID_A]);
-    const result = checkSampleShapes(markValidated(doc), sample, validOptions());
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.violations).toEqual([
@@ -404,39 +433,75 @@ describe("checkSampleShapes", () => {
   it("reports no cardinality violation for many_to_many joins", () => {
     const doc = cardinalityDoc("many_to_many");
     const sample = cardinalitySample([UUID_A, UUID_A], [UUID_A, UUID_A]);
-    const result = checkSampleShapes(markValidated(doc), sample, validOptions());
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.status).toBe("valid");
     expect(result.value.violations).toEqual([]);
   });
 
+  it("excludes source records implicated by unresolved links from valid_count", () => {
+    const doc = cardinalityDoc("many_to_many");
+    const sample = cardinalitySample([UUID_A, UUID_B], [UUID_B]);
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const src = result.value.entity_summaries.find((e) => e.entity === "Src");
+    const dst = result.value.entity_summaries.find((e) => e.entity === "Dst");
+    expect(src?.record_count).toBe(2);
+    // Only the UUID_B record resolves; the UUID_A record is implicated by the
+    // unresolved link and excluded from valid_count.
+    expect(src?.valid_count).toBe(1);
+    expect(dst?.record_count).toBe(1);
+    expect(dst?.valid_count).toBe(1);
+  });
+
+  it("excludes target records implicated by target-constrained cardinalities from valid_count", () => {
+    const doc = cardinalityDoc("many_to_one");
+    const sample = cardinalitySample([UUID_A], [UUID_A, UUID_A]);
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const src = result.value.entity_summaries.find((e) => e.entity === "Src");
+    const dst = result.value.entity_summaries.find((e) => e.entity === "Dst");
+    // The join is many_to_one: the source side is fine, but both duplicate
+    // target records violate the target constraint and are excluded from the
+    // TARGET entity's valid_count.
+    expect(src?.record_count).toBe(1);
+    expect(src?.valid_count).toBe(1);
+    expect(dst?.record_count).toBe(2);
+    expect(dst?.valid_count).toBe(0);
+  });
+
   it("invokes customFormatCheck and refuses a missing port only when required", () => {
     const sample = validSample();
-    const refused = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      { ...validOptions(), requireCustomFormatCheck: true },
-    );
+    const refused = checkSampleShapes(decodeGolden(), sample, {
+      ...validOptions(),
+      requireCustomFormatCheck: true,
+    });
     expectErr(refused, "UNSUPPORTED_TYPE", "options.customFormatCheck");
-    const okResult = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      {
-        ...validOptions(),
-        requireCustomFormatCheck: true,
-        customFormatCheck: () => true,
-      },
-    );
+    const okResult = checkSampleShapes(decodeGolden(), sample, {
+      ...validOptions(),
+      requireCustomFormatCheck: true,
+      customFormatCheck: () => true,
+    });
     expect(okResult.success).toBe(true);
-    const flagged = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      {
-        ...validOptions(),
-        customFormatCheck: (type) => type !== "string",
-      },
-    );
+    const flagged = checkSampleShapes(decodeGolden(), sample, {
+      ...validOptions(),
+      customFormatCheck: (type) => type !== "string",
+    });
     expect(flagged.success).toBe(true);
     if (!flagged.success) return;
     expect(flagged.value.violations).toEqual([
@@ -461,42 +526,50 @@ describe("checkSampleShapes", () => {
         count: 1,
       },
     ]);
-    const thrown = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      {
-        ...validOptions(),
-        customFormatCheck: () => {
-          throw new Error("port failed");
-        },
+    const thrown = checkSampleShapes(decodeGolden(), sample, {
+      ...validOptions(),
+      customFormatCheck: () => {
+        throw new Error("port failed");
       },
+    });
+    expectErr(
+      thrown,
+      "HOSTILE_INPUT",
+      "entities.Customer.properties.display_name",
     );
-    expectErr(thrown, "HOSTILE_INPUT", "entities.Customer.properties.display_name");
   });
 
-  it("treats an absent known entity key as zero records", () => {
+  it("treats an absent known entity key as zero records and reports unresolved links", () => {
     const sample = validSample();
     delete (sample.entities as Record<string, unknown>).Project;
-    const result = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      validOptions(),
-    );
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
     expect(result.success).toBe(true);
     if (!result.success) return;
-    expect(result.value.status).toBe("valid");
-    expect(result.value.entity_summaries.find((e) => e.entity === "Project"))
-      .toMatchObject({ record_count: 0, valid_count: 0 });
+    // The absent known key is treated as zero records...
+    expect(
+      result.value.entity_summaries.find((e) => e.entity === "Project"),
+    ).toMatchObject({ record_count: 0, valid_count: 0 });
+    // ...which means the Customer record's non-null join value resolves
+    // against an empty target list and is reported as unresolved — never
+    // silently accepted.
+    expect(result.value.status).toBe("violations");
+    expect(result.value.violations).toEqual([
+      {
+        kind: "unresolved_link_target",
+        element: "links.HAS_PROJECT",
+        count: 1,
+      },
+    ]);
+    expect(
+      result.value.entity_summaries.find((e) => e.entity === "Customer")
+        ?.valid_count,
+    ).toBe(0);
   });
 
   it("refuses an unknown sample entity key without echoing it", () => {
     const sample = validSample();
     (sample.entities as Record<string, unknown>)["GHOST_ENTITY"] = [];
-    const result = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      validOptions(),
-    );
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
     const error = expectErr(result, "MALFORMED_ONTOLOGY", "sample.entities");
     expect(error.message).not.toContain("GHOST_ENTITY");
   });
@@ -504,14 +577,13 @@ describe("checkSampleShapes", () => {
   it("never leaks a sample value into reports or error messages", () => {
     const canary = "CANARY-SECRET-SAMPLE-VALUE";
     const sample = validSample();
-    const entities = sample.entities as Record<string, Array<Record<string, unknown>>>;
+    const entities = sample.entities as Record<
+      string,
+      Array<Record<string, unknown>>
+    >;
     entities.Project[0]!.status = canary;
     entities.Customer[0]!.id = canary;
-    const result = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      validOptions(),
-    );
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
     expect(result.success).toBe(true);
     if (!result.success) return;
     const serialized = serializeSampleShapeReport(result.value, {
@@ -524,19 +596,15 @@ describe("checkSampleShapes", () => {
     for (const violation of result.value.violations) {
       expect(violation.element).not.toContain(canary);
     }
-    const custom = checkSampleShapes(
-      decodeGolden(),
-      sample,
-      {
-        ...validOptions(),
-        customFormatCheck: (type, value) => {
-          if (typeof value === "string" && value.includes("CANARY")) {
-            throw new Error(`leak? ${String(value)}`);
-          }
-          return type !== "never";
-        },
+    const custom = checkSampleShapes(decodeGolden(), sample, {
+      ...validOptions(),
+      customFormatCheck: (type, value) => {
+        if (typeof value === "string" && value.includes("CANARY")) {
+          throw new Error(`leak? ${String(value)}`);
+        }
+        return type !== "never";
       },
-    );
+    });
     if (!custom.success) {
       expect(custom.error.message).not.toContain(canary);
     }
@@ -610,7 +678,10 @@ describe("serializeSampleShapeReport", () => {
     expect(direct.success).toBe(true);
     if (!direct.success) return;
     const shuffledInput = cardinalitySample([UUID_B, UUID_A], [UUID_B, UUID_A]);
-    const entities = shuffledInput.entities as Record<string, Array<Record<string, unknown>>>;
+    const entities = shuffledInput.entities as Record<
+      string,
+      Array<Record<string, unknown>>
+    >;
     entities.Src.reverse();
     const shuffled = checkSampleShapes(
       markValidated(doc),
@@ -637,10 +708,7 @@ describe("serializeSampleShapeReport", () => {
     hostile.status = "valid";
     hostile.entity_summaries = [];
     hostile.violations = [];
-    const result = serializeSampleShapeReport(
-      hostile as never,
-      validOptions(),
-    );
+    const result = serializeSampleShapeReport(hostile as never, validOptions());
     expectErr(result, "HOSTILE_INPUT", "report");
   });
 
@@ -796,7 +864,10 @@ describe("SampleShapeCheck refusals", () => {
     const doc = decodeGolden();
     // Sample record with a throwing accessor.
     const accessorSample = validSample();
-    const entities = accessorSample.entities as Record<string, Array<Record<string, unknown>>>;
+    const entities = accessorSample.entities as Record<
+      string,
+      Array<Record<string, unknown>>
+    >;
     const hostileRecord: Record<string, unknown> = { id: UUID_A };
     Object.defineProperty(hostileRecord, "email", {
       get() {
@@ -846,6 +917,29 @@ describe("SampleShapeCheck refusals", () => {
     );
   });
 
+  it("refuses a revoked proxy on options or report without throwing", () => {
+    const doc = decodeGolden();
+    // Array.isArray throws for a revoked Proxy — the public entry points must
+    // still return a typed HOSTILE_INPUT error instead of throwing.
+    const revoked = Proxy.revocable<Record<string, unknown>>({}, {});
+    revoked.revoke();
+    expectErr(
+      deriveOntologyShapes(doc, revoked.proxy as never),
+      "HOSTILE_INPUT",
+      "options",
+    );
+    expectErr(
+      checkSampleShapes(doc, validSample(), revoked.proxy as never),
+      "HOSTILE_INPUT",
+      "options",
+    );
+    expectErr(
+      serializeSampleShapeReport(revoked.proxy as never, validOptions()),
+      "HOSTILE_INPUT",
+      "report",
+    );
+  });
+
   it("refuses sample shape check on timeout", () => {
     const doc = decodeGolden();
     let calls = 0;
@@ -854,6 +948,22 @@ describe("SampleShapeCheck refusals", () => {
       now: () => {
         calls += 1;
         return calls === 1 ? 1_000 : 1_000 + MAX_PARSE_BUDGET_MS + 1;
+      },
+    });
+    expectErr(result, "BOUNDS_EXCEEDED", "timeout");
+  });
+
+  it("refuses a timeout during evaluation after decoding succeeded", () => {
+    const doc = decodeGolden();
+    let calls = 0;
+    // The clock stays within budget through buildClock (1 read) and decoding
+    // (1 read per entity + 1 per record = 4 reads), then exceeds the budget
+    // during the evaluation traversal — which must still enforce the budget.
+    const result = checkSampleShapes(doc, validSample(), {
+      isProxy,
+      now: () => {
+        calls += 1;
+        return calls <= 6 ? 1_000 : 1_000 + MAX_PARSE_BUDGET_MS + 1;
       },
     });
     expectErr(result, "BOUNDS_EXCEEDED", "timeout");
@@ -880,8 +990,9 @@ describe("SampleShapeCheck refusals", () => {
     // String budget: one property value above MAX_STRING_LENGTH.
     const longString = "x".repeat(MAX_STRING_LENGTH + 1);
     const stringFlood = validSample();
-    (stringFlood.entities as Record<string, Array<Record<string, unknown>>>).Customer[0]!.display_name =
-      longString;
+    (
+      stringFlood.entities as Record<string, Array<Record<string, unknown>>>
+    ).Customer[0]!.display_name = longString;
     const stringResult = checkSampleShapes(doc, stringFlood, validOptions());
     const stringError = expectErr(
       stringResult,
@@ -896,15 +1007,9 @@ describe("SampleShapeCheck refusals", () => {
       entities: Array.from({ length: 40 }, (_, i) => ({
         name: `E${i}`,
         sensitivity_group: "public",
-        identity_keys: [
-          "k0",
-          "k1",
-          "k2",
-          "k3",
-          "k4",
-          "k5",
-          "k6",
-        ].map((k) => `${k}_${i}`),
+        identity_keys: ["k0", "k1", "k2", "k3", "k4", "k5", "k6"].map(
+          (k) => `${k}_${i}`,
+        ),
         properties: Object.fromEntries(
           ["k0", "k1", "k2", "k3", "k4", "k5", "k6"].map((k) => [
             `${k}_${i}`,
@@ -934,7 +1039,6 @@ describe("SampleShapeCheck refusals", () => {
     );
     expectErr(violationResult, "BOUNDS_EXCEEDED", "violations");
   });
-
 
   it("refuses missing optional port method when required", () => {
     const doc = decodeGolden();
