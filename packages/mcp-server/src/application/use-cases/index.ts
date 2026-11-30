@@ -26,6 +26,7 @@ export * from "./list-transactions-tool.use-case.js";
 export * from "./log-agent-remediation-tool.use-case.js";
 export * from "./propose-patch-tool.use-case.js";
 export * from "./reject-transaction-tool.use-case.js";
+export * from "./removal-input-guards.js";
 export * from "./remove-adapter-tool.use-case.js";
 export * from "./remove-context-tool.use-case.js";
 export * from "./remove-dependency-tool.use-case.js";

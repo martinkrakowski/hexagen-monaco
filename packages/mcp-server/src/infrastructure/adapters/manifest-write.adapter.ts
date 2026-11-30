@@ -205,8 +205,31 @@ export class ManifestWriteAdapter implements ManifestWritePort {
     // destroy the split layout and inline every context file. The same guard
     // exists in writeManifestDocument (manifest-io.ts) — this adapter has its
     // own write path, so it needs its own check against the ON-DISK file.
-    // NOTE: non-atomic check — a race between this read and the rename below
-    // is possible; acceptable for single-operator local tooling (TUI/stdio).
+    await this.assertWritableManifestLayout();
+
+    const tempPath = `${manifestPath}.tmp`;
+    const content = yaml.dump(manifest, {
+      indent: 2,
+      sortKeys: false,
+      lineWidth: 0,
+    });
+    await fs.writeFile(tempPath, content, "utf-8");
+    await fs.rename(tempPath, manifestPath);
+  }
+
+  /**
+   * Read-only eligibility check shared by atomicWrite and the dry-run
+   * validateRemove* path: refuses a split (v2.0 index) manifest layout so a
+   * check never reports success where the matching write would refuse.
+   * Non-atomic by the same reasoning as atomicWrite: acceptable for
+   * single-operator local tooling (TUI/stdio).
+   */
+  private async assertWritableManifestLayout(): Promise<void> {
+    const manifestPath = path.join(
+      this.workspaceRoot,
+      ".architecture",
+      "manifest.yaml",
+    );
     try {
       const raw = await fs.readFile(manifestPath, "utf-8");
       if (isIndexManifest(yaml.load(raw))) {
@@ -220,15 +243,6 @@ export class ManifestWriteAdapter implements ManifestWritePort {
       // A missing file cannot be an index manifest — allow the write to create it.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-
-    const tempPath = `${manifestPath}.tmp`;
-    const content = yaml.dump(manifest, {
-      indent: 2,
-      sortKeys: false,
-      lineWidth: 0,
-    });
-    await fs.writeFile(tempPath, content, "utf-8");
-    await fs.rename(tempPath, manifestPath);
   }
 
   async validateDependency(
@@ -528,50 +542,128 @@ export class ManifestWriteAdapter implements ManifestWritePort {
     }
   }
 
+  /**
+   * Shared check for removePort and validateRemovePort: identical validation
+   * and manifest reads for both paths, so they cannot diverge. Throws on any
+   * refusal; callers catch and shape the Result.
+   */
+  private async checkRemovePort(command: RemovePortCommand): Promise<{
+    manifest: ManifestDocument;
+    contexts: ManifestContexts;
+    ctx: ManifestContexts[number];
+    layer: Record<string, unknown>;
+    appLayer: Record<string, unknown>;
+    ports: Record<string, string[]>;
+    dirPorts: string[];
+    filtered: string[];
+    wouldRemove: boolean;
+  }> {
+    assertPlainCommandObject(command);
+    assertNoGetter(command, "contextName");
+    assertNoGetter(command, "portName");
+    assertNoGetter(command, "direction");
+    const contextName = asCommandString(command.contextName, "contextName");
+    const portName = asCommandString(command.portName, "portName");
+    if (command.direction !== "in" && command.direction !== "out") {
+      throw new Error('Invalid direction: must be "in" or "out".');
+    }
+
+    const manifest = await readManifestDocument(this.workspaceRoot);
+    await this.assertWritableManifestLayout();
+    const contexts =
+      manifest.bounded_contexts === undefined
+        ? []
+        : (assertRealArray(
+            manifest.bounded_contexts,
+            "bounded_contexts",
+          ) as ManifestContexts);
+    const ctx = contexts.find((c) => c.name === contextName);
+
+    if (!ctx) {
+      throw new Error(`Bounded context not found: ${contextName}`);
+    }
+
+    const layer = (ctx.layers ?? {}) as Record<string, unknown>;
+    const appLayer = (layer.application ?? {}) as Record<string, unknown>;
+    const ports = (appLayer.ports ?? { in: [], out: [] }) as Record<
+      string,
+      string[]
+    >;
+    const rawDirPorts = ports[command.direction];
+    const dirPorts =
+      rawDirPorts === undefined
+        ? []
+        : (assertRealArray(
+            rawDirPorts,
+            `ports.${command.direction} of context ${contextName}`,
+          ) as string[]);
+
+    const filtered = dirPorts.filter((p: string) => p !== portName);
+    return {
+      manifest,
+      contexts,
+      ctx,
+      layer,
+      appLayer,
+      ports,
+      dirPorts,
+      filtered,
+      wouldRemove: filtered.length < dirPorts.length,
+    };
+  }
+
+  async validateRemovePort(
+    command: RemovePortCommand,
+  ): Promise<
+    Result<{ valid: boolean; wouldRemove: boolean; errors: string[] }>
+  > {
+    try {
+      const check = await this.checkRemovePort(command);
+      // An undeclared port is a valid no-op at accept (removed: false), not
+      // a refusal — report it as wouldRemove: false so dry-run can say so.
+      return {
+        success: true,
+        value: {
+          valid: true,
+          errors: [],
+          wouldRemove: check.wouldRemove,
+        },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
+  }
+
   async removePort(
     command: RemovePortCommand,
   ): Promise<Result<{ removed: boolean }>> {
     try {
-      const manifest = await readManifestDocument(this.workspaceRoot);
-      const contexts = manifest.bounded_contexts ?? [];
-      const ctx = contexts.find((c) => c.name === command.contextName);
+      const check = await this.checkRemovePort(command);
 
-      if (!ctx) {
-        return {
-          success: false,
-          error: new Error(`Bounded context not found: ${command.contextName}`),
-        };
-      }
-
-      const layer = (ctx.layers ?? {}) as Record<string, unknown>;
-      const appLayer = (layer.application ?? {}) as Record<string, unknown>;
-      const ports = (appLayer.ports ?? { in: [], out: [] }) as Record<
-        string,
-        string[]
-      >;
-      const dirPorts = ports[command.direction] ?? [];
-
-      const filtered = dirPorts.filter((p: string) => p !== command.portName);
-      if (filtered.length === dirPorts.length) {
+      // An undeclared port is a valid no-op, not a refusal.
+      if (!check.wouldRemove) {
         return {
           success: true,
           value: { removed: false },
         };
       }
 
-      ctx.layers = {
-        ...layer,
+      check.ctx.layers = {
+        ...check.layer,
         application: {
-          ...appLayer,
+          ...check.appLayer,
           ports: {
-            ...ports,
-            [command.direction]: filtered,
+            ...check.ports,
+            [command.direction]: check.filtered,
           },
         },
       };
 
-      manifest.bounded_contexts = contexts;
-      await this.atomicWrite(manifest as Record<string, unknown>);
+      check.manifest.bounded_contexts = check.contexts;
+      await this.atomicWrite(check.manifest as Record<string, unknown>);
 
       return {
         success: true,
@@ -585,9 +677,25 @@ export class ManifestWriteAdapter implements ManifestWritePort {
     }
   }
 
-  async removeAdapter(
-    command: RemoveAdapterCommand,
-  ): Promise<Result<{ removed: boolean }>> {
+  /**
+   * Shared check for removeAdapter and validateRemoveAdapter: identical
+   * validation and manifest reads for both paths, so they cannot diverge.
+   */
+  private async checkRemoveAdapter(command: RemoveAdapterCommand): Promise<
+    | {
+        success: true;
+        manifest: ManifestDocument;
+        contexts: ManifestContexts;
+        ctx: ManifestContexts[number];
+        layer: Record<string, unknown>;
+        infraLayer: Record<string, unknown>;
+        adapters: string[];
+        contextName: string;
+        adapterName: string;
+        portName: string;
+      }
+    | { success: false; error: Error }
+  > {
     try {
       // Hostile-input gate — O(1) per command field.
       assertPlainCommandObject(command);
@@ -599,6 +707,7 @@ export class ManifestWriteAdapter implements ManifestWritePort {
       const portName = asCommandString(command.portName, "portName");
 
       const manifest = await readManifestDocument(this.workspaceRoot);
+      await this.assertWritableManifestLayout();
       const contexts = assertRealArray(
         manifest.bounded_contexts,
         "bounded_contexts",
@@ -660,20 +769,17 @@ export class ManifestWriteAdapter implements ManifestWritePort {
         };
       }
 
-      ctx.layers = {
-        ...layer,
-        infrastructure: {
-          ...infraLayer,
-          adapters: adapters.filter((a) => a !== adapterName),
-        },
-      };
-
-      manifest.bounded_contexts = contexts;
-      await this.atomicWrite(manifest as Record<string, unknown>);
-
       return {
         success: true,
-        value: { removed: true },
+        manifest,
+        contexts,
+        ctx,
+        layer,
+        infraLayer,
+        adapters,
+        contextName,
+        adapterName,
+        portName,
       };
     } catch (error) {
       return {
@@ -683,9 +789,67 @@ export class ManifestWriteAdapter implements ManifestWritePort {
     }
   }
 
-  async removeDependency(
-    command: RemoveDependencyCommand,
+  async validateRemoveAdapter(
+    command: RemoveAdapterCommand,
+  ): Promise<Result<{ valid: boolean; errors: string[] }>> {
+    const check = await this.checkRemoveAdapter(command);
+    if (!check.success) {
+      return { success: false, error: check.error };
+    }
+    return { success: true, value: { valid: true, errors: [] } };
+  }
+
+  async removeAdapter(
+    command: RemoveAdapterCommand,
   ): Promise<Result<{ removed: boolean }>> {
+    const check = await this.checkRemoveAdapter(command);
+    if (!check.success) {
+      return { success: false, error: check.error };
+    }
+
+    check.ctx.layers = {
+      ...check.layer,
+      infrastructure: {
+        ...check.infraLayer,
+        adapters: check.adapters.filter((a) => a !== check.adapterName),
+      },
+    };
+
+    check.manifest.bounded_contexts = check.contexts;
+    try {
+      await this.atomicWrite(check.manifest as Record<string, unknown>);
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
+
+    return {
+      success: true,
+      value: { removed: true },
+    };
+  }
+
+  /**
+   * Shared check for removeDependency and validateRemoveDependency:
+   * identical validation and manifest reads for both paths, so they cannot
+   * diverge.
+   */
+  private async checkRemoveDependency(
+    command: RemoveDependencyCommand,
+  ): Promise<
+    | {
+        success: true;
+        manifest: ManifestDocument;
+        contexts: ManifestContexts;
+        source: ManifestContexts[number];
+        dependsOn: string[];
+        sourceModule: string;
+        targetModule: string;
+      }
+    | { success: false; error: Error }
+  > {
     try {
       // Hostile-input gate — O(1) per command field.
       assertPlainCommandObject(command);
@@ -710,6 +874,7 @@ export class ManifestWriteAdapter implements ManifestWritePort {
       }
 
       const manifest = await readManifestDocument(this.workspaceRoot);
+      await this.assertWritableManifestLayout();
       const contexts = assertRealArray(
         manifest.bounded_contexts,
         "bounded_contexts",
@@ -750,12 +915,14 @@ export class ManifestWriteAdapter implements ManifestWritePort {
         };
       }
 
-      source.depends_on = dependsOn.filter((d) => d !== targetModule);
-
-      await this.atomicWrite(manifest as Record<string, unknown>);
       return {
         success: true,
-        value: { removed: true },
+        manifest,
+        contexts,
+        source,
+        dependsOn,
+        sourceModule,
+        targetModule,
       };
     } catch (error) {
       return {
@@ -763,6 +930,42 @@ export class ManifestWriteAdapter implements ManifestWritePort {
         error: error instanceof Error ? error : new Error(String(error)),
       };
     }
+  }
+
+  async validateRemoveDependency(
+    command: RemoveDependencyCommand,
+  ): Promise<Result<{ valid: boolean; errors: string[] }>> {
+    const check = await this.checkRemoveDependency(command);
+    if (!check.success) {
+      return { success: false, error: check.error };
+    }
+    return { success: true, value: { valid: true, errors: [] } };
+  }
+
+  async removeDependency(
+    command: RemoveDependencyCommand,
+  ): Promise<Result<{ removed: boolean }>> {
+    const check = await this.checkRemoveDependency(command);
+    if (!check.success) {
+      return { success: false, error: check.error };
+    }
+
+    check.source.depends_on = check.dependsOn.filter(
+      (d) => d !== check.targetModule,
+    );
+
+    try {
+      await this.atomicWrite(check.manifest as Record<string, unknown>);
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error : new Error(String(error)),
+      };
+    }
+    return {
+      success: true,
+      value: { removed: true },
+    };
   }
 
   async removeContext(
