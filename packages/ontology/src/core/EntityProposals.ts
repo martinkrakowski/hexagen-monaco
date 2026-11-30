@@ -129,11 +129,27 @@ const STRING_BASE_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Property types an entity proposal property can represent. `"enum"` is
+ * deliberately excluded: `EntityProposalProperty` carries no
+ * `enum_values`, and the codec refuses an enum property without them, so
+ * an `"enum"` mapper result cannot be represented downstream and is
+ * refused instead of silently producing un-decodable review data.
+ */
+const MAPPABLE_PROPERTY_TYPES: ReadonlySet<string> = new Set([
+  "string",
+  "uuid",
+  "number",
+  "boolean",
+]);
+
+/**
  * Deterministically map a raw (possibly decorated) column type to an
  * ontology property type. Normalisation: trim, lowercase, strip any
  * parenthesised precision/scale suffix such as `(255)` or `(10,2)`. Unknown
  * base types fall back safely to `"string"` — an unknown state is never
- * treated as a numeric/boolean fact.
+ * treated as a numeric/boolean fact. `enum` also falls back to `"string"`:
+ * the default mapper never returns `"enum"`, because a proposal property
+ * has no `enum_values` to back it.
  */
 export function mapColumnTypeToOntologyType(
   rawType: string,
@@ -145,7 +161,6 @@ export function mapColumnTypeToOntologyType(
     .trim();
   if (base === "uuid") return "uuid";
   if (base === "boolean" || base === "bool") return "boolean";
-  if (base === "enum") return "enum";
   if (NUMBER_BASE_TYPES.has(base)) return "number";
   if (STRING_BASE_TYPES.has(base)) return "string";
   // Safe structural fallback: unknown types are treated as opaque strings.
@@ -221,7 +236,19 @@ export function readSnapshotInput(
         ),
       );
     }
-    return ok(file.content ?? "");
+    // A record that claims to exist but carries missing or non-string
+    // content is not an empty file — it is a malformed read. Fail closed
+    // instead of succeeding with "".
+    if (typeof file.content !== "string") {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          relativePath,
+          `discovery file at ${relativePath} has missing or non-string content — refusing to treat it as empty`,
+        ),
+      );
+    }
+    return ok(file.content);
   } catch (cause) {
     return err(
       new OntologyCodecError(
@@ -355,7 +382,12 @@ export function refuseOverMaxProposals(
  * reversing the input `primary_key` order yields byte-identical output),
  * evidence is deterministically sorted and capped at
  * `MAX_EVIDENCE_PER_PROPOSAL`, the run is capped at `MAX_PROPOSALS`, and the
- * result is sorted by `(provenance.source, name, source_table)`. The result
+ * result is sorted by `(provenance.source, name, source_table)` with a
+ * canonical tie-breaker, so the output is deterministic regardless of input
+ * order. Duplicate table names, primary keys naming absent columns, and
+ * unrepresentable mapper results (`"enum"`, non-string, throwing) are
+ * refused with typed errors; a throwing or non-finite injected clock is
+ * likewise refused, never an escaping exception. The result
  * is review data only — `.architecture/ontology.yaml` is never mutated.
  */
 export function proposeEntities(
@@ -364,7 +396,31 @@ export function proposeEntities(
   options?: ProposeEntitiesOptions,
 ): Result<readonly EntityProposal[]> {
   const nowFn = options?.now ?? Date.now;
-  const clock: DecodeClock = { now: nowFn, startMs: nowFn() };
+  // The injected clock is untrusted: a throw or a non-finite reading at
+  // initialisation is a typed refusal, never an escaping exception. (The
+  // budget checks themselves guard `clock.now()` through `checkBudget`.)
+  let startMs: number;
+  try {
+    startMs = nowFn();
+  } catch (cause) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "now",
+        `injected clock threw at initialisation: ${cause instanceof Error ? cause.message : String(cause)}`,
+      ),
+    );
+  }
+  if (!Number.isFinite(startMs)) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "now",
+        "injected clock returned a non-finite time at initialisation",
+      ),
+    );
+  }
+  const clock: DecodeClock = { now: nowFn, startMs };
 
   // Optional port: when opted in, the mapper MUST be a function.
   if (options?.useCustomTypeMapper === true) {
@@ -378,10 +434,52 @@ export function proposeEntities(
       );
     }
   }
-  const mapType = (rawType: string): OntologyPropertyType =>
-    options?.useCustomTypeMapper === true && options.mapColumnType !== undefined
-      ? options.mapColumnType(rawType)
-      : mapColumnTypeToOntologyType(rawType);
+  const mapType = (rawType: string): Result<OntologyPropertyType> => {
+    if (
+      options?.useCustomTypeMapper === true &&
+      options.mapColumnType !== undefined
+    ) {
+      // The custom mapper is an injected port: a throw, a non-string
+      // result, or an unrepresentable `"enum"` result is a typed refusal,
+      // never an escaping exception and never un-decodable review data.
+      let mapped: unknown;
+      try {
+        mapped = options.mapColumnType(rawType);
+      } catch (cause) {
+        return err(
+          new OntologyCodecError(
+            "UNSUPPORTED_TYPE",
+            "mapColumnType",
+            `custom type mapper threw for ${safeEcho(rawType)}: ${cause instanceof Error ? cause.message : String(cause)}`,
+          ),
+        );
+      }
+      if (typeof mapped !== "string" || !MAPPABLE_PROPERTY_TYPES.has(mapped)) {
+        return err(
+          new OntologyCodecError(
+            "UNSUPPORTED_TYPE",
+            "mapColumnType",
+            `custom type mapper returned an invalid property type ${safeEcho(mapped)} for ${safeEcho(rawType)}`,
+          ),
+        );
+      }
+      if (mapped === "enum") {
+        return err(
+          new OntologyCodecError(
+            "UNSUPPORTED_TYPE",
+            "mapColumnType",
+            `custom type mapper returned "enum" for ${safeEcho(rawType)} — an entity proposal property cannot represent enum values (no enum_values)`,
+          ),
+        );
+      }
+      // Membership in MAPPABLE_PROPERTY_TYPES was just verified; the Set
+      // does not narrow, so the validated value is asserted once here.
+      return ok(mapped as OntologyPropertyType);
+    }
+    // The default mapper never returns "enum" (see
+    // `mapColumnTypeToOntologyType`), so it needs no mappability re-check.
+    return ok(mapColumnTypeToOntologyType(rawType));
+  };
 
   const doc: OntologyDocument = ontology.value;
   const snap: SchemaSnapshot = snapshot.value;
@@ -394,6 +492,26 @@ export function proposeEntities(
   // success return (the loop body is bounded by the decoder's table cap).
   const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
   if (!budget.success) return budget;
+
+  // Duplicate table names make the output order depend on the input order
+  // (two proposals with identical sort keys could still differ in their
+  // properties) and produce ambiguous review data — refuse them up front,
+  // folded case-insensitively like column names. Each snapshot carries a
+  // single source, so the duplicate is per source by construction.
+  const seenTables = new Set<string>();
+  for (const table of snap.tables) {
+    const folded = table.name.toLowerCase();
+    if (seenTables.has(folded)) {
+      return err(
+        new OntologyCodecError(
+          "DUPLICATE_NAME",
+          "tables",
+          `duplicate table name ${safeEcho(table.name)} in snapshot source ${safeEcho(snap.source)}`,
+        ),
+      );
+    }
+    seenTables.add(folded);
+  }
 
   const proposals: EntityProposal[] = [];
 
@@ -446,10 +564,28 @@ export function proposeEntities(
     );
     const properties: Record<string, EntityProposalProperty> = {};
     for (const column of sortedColumns) {
+      const mapped = mapType(column.type);
+      if (!mapped.success) return mapped;
       properties[column.name] = {
-        type: mapType(column.type),
+        type: mapped.value,
         source_type: column.type,
       };
+    }
+
+    // Primary-key names are copied verbatim into `identity_keys` — a key
+    // naming a column the table does not have would dangle in the review
+    // output as an identity key with no matching property. Refuse instead.
+    const columnNames = new Set(table.columns.map((c) => c.name));
+    for (const key of table.primary_key ?? []) {
+      if (!columnNames.has(key)) {
+        return err(
+          new OntologyCodecError(
+            "UNKNOWN_FIELD",
+            `${tablePath}.primary_key.${safeEcho(key)}`,
+            `primary key ${safeEcho(key)} does not name a column of ${tablePath}`,
+          ),
+        );
+      }
     }
 
     // Canonical identity keys: sorted by code point so reversing the input
@@ -485,7 +621,13 @@ export function proposeEntities(
     (a, b) =>
       compareCodePoint(a.provenance.source, b.provenance.source) ||
       compareCodePoint(a.name, b.name) ||
-      compareCodePoint(a.source_table, b.source_table),
+      compareCodePoint(a.source_table, b.source_table) ||
+      // Final canonical tie-breaker: two proposals that survive the earlier
+      // keys unchanged are ordered by their full serialised form, so the
+      // output is deterministic regardless of the input order. Properties
+      // and evidence are already emitted in canonical order, so the
+      // serialisation itself is order-stable.
+      compareCodePoint(JSON.stringify(a), JSON.stringify(b)),
   );
   const finalBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
   if (!finalBudget.success) return finalBudget;

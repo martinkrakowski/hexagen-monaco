@@ -77,6 +77,8 @@ function snapshotRaw(): Record<string, unknown> {
       {
         name: "order_item",
         columns: [
+          { name: "order_id", type: "uuid" },
+          { name: "item_id", type: "uuid" },
           { name: "price", type: "numeric(10,2)" },
           { name: "active", type: "bool" },
         ],
@@ -165,10 +167,19 @@ describe("EntityProposals", () => {
     // identity_keys are emitted sorted by code point (canonical), even though
     // the input primary_key is ["order_id", "item_id"].
     assert.deepEqual(item.identity_keys, ["item_id", "order_id"]);
-    assert.deepEqual(Object.keys(item.properties), ["active", "price"]);
+    assert.deepEqual(Object.keys(item.properties), [
+      "active",
+      "item_id",
+      "order_id",
+      "price",
+    ]);
     assert.deepEqual(item.properties.active, {
       type: "boolean",
       source_type: "bool",
+    });
+    assert.deepEqual(item.properties.order_id, {
+      type: "uuid",
+      source_type: "uuid",
     });
     assert.deepEqual(item.properties.price, {
       type: "number",
@@ -218,10 +229,23 @@ describe("EntityProposals", () => {
     };
     const proposals = proposeOk(raw, emptyDoc(), {
       useCustomTypeMapper: true,
+      mapColumnType: () => "number",
+    });
+    assert.equal(proposals[0].properties.blob.type, "number");
+    assert.equal(proposals[0].properties.blob.source_type, "bytea");
+  });
+
+  it('refuses a custom type mapper that returns "enum" (unrepresentable in a proposal property)', () => {
+    const raw = {
+      source: "s",
+      tables: [{ name: "thing", columns: [{ name: "blob", type: "bytea" }] }],
+    };
+    const refused = proposeEntities(validOntology(), decodeOk(raw), {
+      useCustomTypeMapper: true,
       mapColumnType: () => "enum",
     });
-    assert.equal(proposals[0].properties.blob.type, "enum");
-    assert.equal(proposals[0].properties.blob.source_type, "bytea");
+    const error = expectErr(refused, "UNSUPPORTED_TYPE", "mapColumnType");
+    assert.match(error.message, /enum/);
   });
 
   it("maps base column types deterministically", () => {
@@ -236,7 +260,9 @@ describe("EntityProposals", () => {
     );
     assert.equal(mapColumnTypeToOntologyType("citext"), "string");
     assert.equal(mapColumnTypeToOntologyType("timestamptz"), "string");
-    assert.equal(mapColumnTypeToOntologyType("enum"), "enum");
+    // The default mapper never returns "enum": a proposal property has no
+    // enum_values, so the enum base falls back to the safe string fallback.
+    assert.equal(mapColumnTypeToOntologyType("enum"), "string");
     // Safe structural fallback for unknown types.
     assert.equal(mapColumnTypeToOntologyType("bytea"), "string");
   });
@@ -381,6 +407,19 @@ describe("EntityProposals refusals", () => {
     }));
     assert.equal(okRead.success, true);
     if (okRead.success) assert.equal(okRead.value, "{}");
+
+    // A record that exists but has missing or non-string content is a
+    // typed failure, never a success with "".
+    const noContent = readSnapshotInput(
+      path,
+      () => ({ exists: true }) as never,
+    );
+    expectErr(noContent, "HOSTILE_INPUT", path);
+    const nonStringContent = readSnapshotInput(
+      path,
+      () => ({ exists: true, content: 42 }) as never,
+    );
+    expectErr(nonStringContent, "HOSTILE_INPUT", path);
   });
 
   it("refuses malformed discovery record with typed error", () => {
@@ -536,6 +575,137 @@ describe("EntityProposals refusals", () => {
       proposeEntities(validOntology(), decodeOk(dupe("text-first"))),
       "DUPLICATE_NAME",
       "tables.user_account.columns",
+    );
+  });
+
+  it("refuses duplicate table names in the snapshot (exact and case-folded)", () => {
+    const dupe = (second: string): unknown => ({
+      source: "s",
+      tables: [
+        {
+          name: "user_account",
+          columns: [{ name: "id", type: "uuid" }],
+          primary_key: ["id"],
+        },
+        {
+          name: second,
+          columns: [{ name: "id", type: "text" }],
+          primary_key: ["id"],
+        },
+      ],
+    });
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(dupe("user_account"))),
+      "DUPLICATE_NAME",
+      "tables",
+    );
+    // Folded duplicates would derive the same PascalCase proposal name.
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(dupe("User_Account"))),
+      "DUPLICATE_NAME",
+      "tables",
+    );
+  });
+
+  it("gives byte-identical output for a shuffled table order", () => {
+    const tables = [
+      {
+        name: "alpha_thing",
+        columns: [{ name: "id", type: "uuid" }],
+        primary_key: ["id"],
+      },
+      {
+        name: "beta_thing",
+        columns: [{ name: "code", type: "text" }],
+        primary_key: ["code"],
+      },
+      {
+        name: "gamma_thing",
+        columns: [{ name: "count", type: "integer" }],
+        primary_key: ["count"],
+      },
+      {
+        name: "delta_thing",
+        columns: [{ name: "flag", type: "bool" }],
+        primary_key: ["flag"],
+      },
+    ];
+    const forward = serializeOk(proposeOk({ source: "s", tables }));
+    const shuffled = serializeOk(
+      proposeOk({
+        source: "s",
+        tables: [tables[2], tables[0], tables[3], tables[1]],
+      }),
+    );
+    assert.equal(shuffled, forward);
+  });
+
+  it("refuses a primary key naming a column the table does not have", () => {
+    const raw = {
+      source: "s",
+      tables: [
+        {
+          name: "user_account",
+          columns: [{ name: "uid", type: "uuid" }],
+          primary_key: ["ghost"],
+        },
+      ],
+    };
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(raw)),
+      "UNKNOWN_FIELD",
+      "tables.user_account.primary_key.ghost",
+    );
+  });
+
+  it("refuses a throwing or non-finite injected clock at initialisation", () => {
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(snapshotRaw()), {
+        now: () => {
+          throw new Error("clock boom");
+        },
+      }),
+      "HOSTILE_INPUT",
+      "now",
+    );
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(snapshotRaw()), {
+        now: () => Number.NaN,
+      }),
+      "HOSTILE_INPUT",
+      "now",
+    );
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(snapshotRaw()), {
+        now: () => Number.POSITIVE_INFINITY,
+      }),
+      "HOSTILE_INPUT",
+      "now",
+    );
+  });
+
+  it("refuses a throwing or non-string custom type mapper", () => {
+    const raw = {
+      source: "s",
+      tables: [{ name: "thing", columns: [{ name: "blob", type: "bytea" }] }],
+    };
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(raw), {
+        useCustomTypeMapper: true,
+        mapColumnType: () => {
+          throw new Error("mapper boom");
+        },
+      }),
+      "UNSUPPORTED_TYPE",
+      "mapColumnType",
+    );
+    expectErr(
+      proposeEntities(validOntology(), decodeOk(raw), {
+        useCustomTypeMapper: true,
+        mapColumnType: () => 42 as never,
+      }),
+      "UNSUPPORTED_TYPE",
+      "mapColumnType",
     );
   });
 
