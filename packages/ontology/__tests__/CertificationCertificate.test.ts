@@ -33,6 +33,7 @@ import {
   verifyCertificate,
   type CertificateOptions,
   type CertificateVerificationReport,
+  type DigestFn,
 } from "../src/index.js";
 
 const isProxy = types.isProxy;
@@ -42,9 +43,7 @@ function sha256(canonicalInput: string): string {
   return createHash("sha256").update(canonicalInput, "utf8").digest("hex");
 }
 
-function makeOptions(
-  extra: Record<string, unknown> = {},
-): CertificateOptions {
+function makeOptions(extra: Record<string, unknown> = {}): CertificateOptions {
   return { isProxy, digest: sha256, ...extra } as CertificateOptions;
 }
 
@@ -82,7 +81,11 @@ function expectErrAnyOf(
 }
 
 function expectOk<T>(result: Result_like): T {
-  assert.equal(result.success, true, `expected ok, got ${JSON.stringify((result as { error?: OntologyCodecError }).error?.message ?? result)}`);
+  assert.equal(
+    result.success,
+    true,
+    `expected ok, got ${JSON.stringify((result as { error?: OntologyCodecError }).error?.message ?? result)}`,
+  );
   return (result as { value: T }).value;
 }
 
@@ -169,9 +172,7 @@ describe("CertificationCertificate golden snapshots", () => {
         issueCertificate(doc, ref, options),
       );
       // Byte-stable: serializing twice yields identical output.
-      const first = expectOk<string>(
-        serializeCertificate(issued, { isProxy }),
-      );
+      const first = expectOk<string>(serializeCertificate(issued, { isProxy }));
       const second = expectOk<string>(
         serializeCertificate(issued, { isProxy }),
       );
@@ -319,10 +320,15 @@ describe("CertificationCertificate golden snapshots", () => {
     assert.equal(report.certificate_digest_matches, true);
     assert.equal(report.element_matches, false);
     // The certificate's own body still matches its recorded digest.
-    const schemaCheck = report.checks.find((c) => c.name === "schema_integrity");
+    const schemaCheck = report.checks.find(
+      (c) => c.name === "schema_integrity",
+    );
     assert.ok(schemaCheck);
     assert.equal(schemaCheck.status, "stale");
-    assert.notEqual(schemaCheck.actual_input_digest, schemaCheck.expected_input_digest);
+    assert.notEqual(
+      schemaCheck.actual_input_digest,
+      schemaCheck.expected_input_digest,
+    );
   });
 
   it("verifies stale when provenance changes while the certificate body still matches", () => {
@@ -521,7 +527,10 @@ describe("CertificationCertificate refusals", () => {
       (): string => "",
       (): string => 42 as never,
       (): string => undefined as never,
-      () => ({ success: false as const, error: new OntologyCodecError("BOUNDS_EXCEEDED", "digest", "boom") }),
+      () => ({
+        success: false as const,
+        error: new OntologyCodecError("BOUNDS_EXCEEDED", "digest", "boom"),
+      }),
     ]) {
       const result = issueCertificate(doc, ENTITY_REF, {
         isProxy,
@@ -543,7 +552,7 @@ describe("CertificationCertificate refusals", () => {
       }),
       "HOSTILE_INPUT",
       "digest",
-    );    // Throwing clock.
+    ); // Throwing clock.
     expectErr(
       issueCertificate(doc, ENTITY_REF, {
         isProxy,
@@ -610,7 +619,7 @@ describe("CertificationCertificate refusals", () => {
     ]) {
       const result = issueCertificate(doc, ENTITY_REF, {
         isProxy,
-        digest: bad,
+        digest: bad as unknown as DigestFn,
       });
       assert.equal(result.success, false, "expected an err result");
       const error = (result as { error: OntologyCodecError }).error;
@@ -653,7 +662,11 @@ describe("CertificationCertificate refusals", () => {
       return MAX_CERTIFICATE_BUDGET_MS + 1;
     };
     expectErr(
-      verifyCertificate(doc, issued, { isProxy, digest: sha256, now: verifyNow }),
+      verifyCertificate(doc, issued, {
+        isProxy,
+        digest: sha256,
+        now: verifyNow,
+      }),
       "BOUNDS_EXCEEDED",
       "timeout",
     );
@@ -689,7 +702,11 @@ describe("CertificationCertificate refusals", () => {
     );
     // Unknown element kind.
     expectErr(
-      issueCertificate(doc, { kind: "widget", entity: "Customer" } as never, makeOptions()),
+      issueCertificate(
+        doc,
+        { kind: "widget", entity: "Customer" } as never,
+        makeOptions(),
+      ),
       "MALFORMED_ONTOLOGY",
     );
     // Certificate with an invalid schema_version.
@@ -697,7 +714,11 @@ describe("CertificationCertificate refusals", () => {
       issueCertificate(doc, ENTITY_REF, makeOptions()),
     );
     expectErr(
-      verifyCertificate(doc, { ...issued, schema_version: "2.0" }, makeOptions()),
+      verifyCertificate(
+        doc,
+        { ...issued, schema_version: "2.0" },
+        makeOptions(),
+      ),
       "MALFORMED_ONTOLOGY",
     );
   });
@@ -727,7 +748,10 @@ describe("CertificationCertificate refusals", () => {
     const doc = decodeDoc(certifiedOntology());
     for (const bad of [null, undefined, 42, "str", [], true]) {
       // options.
-      expectErr(issueCertificate(doc, ENTITY_REF, bad as never), "HOSTILE_INPUT");
+      expectErr(
+        issueCertificate(doc, ENTITY_REF, bad as never),
+        "HOSTILE_INPUT",
+      );
       expectErr(verifyCertificate(doc, {}, bad as never), "HOSTILE_INPUT");
       expectErr(serializeCertificate({}, bad as never), "HOSTILE_INPUT");
       expectErr(
@@ -735,8 +759,16 @@ describe("CertificationCertificate refusals", () => {
         "HOSTILE_INPUT",
       );
       // doc.
-      expectErr(issueCertificate(bad as never, ENTITY_REF, makeOptions()), "HOSTILE_INPUT", "doc");
-      expectErr(verifyCertificate(bad as never, {}, makeOptions()), "HOSTILE_INPUT", "doc");
+      expectErr(
+        issueCertificate(bad as never, ENTITY_REF, makeOptions()),
+        "HOSTILE_INPUT",
+        "doc",
+      );
+      expectErr(
+        verifyCertificate(bad as never, {}, makeOptions()),
+        "HOSTILE_INPUT",
+        "doc",
+      );
       // element (readPlainObject refuses null as MALFORMED_ONTOLOGY; the
       // table allows HOSTILE_INPUT | MALFORMED_ONTOLOGY).
       expectErrAnyOf(
@@ -774,8 +806,14 @@ describe("CertificationCertificate refusals", () => {
       },
       enumerable: true,
     });
-    expectErr(issueCertificate(doc, ENTITY_REF, hostileOptions as never), "HOSTILE_INPUT");
-    expectErr(verifyCertificate(doc, {}, hostileOptions as never), "HOSTILE_INPUT");
+    expectErr(
+      issueCertificate(doc, ENTITY_REF, hostileOptions as never),
+      "HOSTILE_INPUT",
+    );
+    expectErr(
+      verifyCertificate(doc, {}, hostileOptions as never),
+      "HOSTILE_INPUT",
+    );
     // Accessor on certificate.
     const hostileCert: Record<string, unknown> = {};
     Object.defineProperty(hostileCert, "schema_version", {
@@ -784,13 +822,70 @@ describe("CertificationCertificate refusals", () => {
       },
       enumerable: true,
     });
-    expectErr(verifyCertificate(doc, hostileCert, makeOptions()), "HOSTILE_INPUT");
+    expectErr(
+      verifyCertificate(doc, hostileCert, makeOptions()),
+      "HOSTILE_INPUT",
+    );
     expectErr(serializeCertificate(hostileCert, { isProxy }), "HOSTILE_INPUT");
     // Proxy trap.
     const proxy = new Proxy({}, {});
     expectErr(verifyCertificate(doc, proxy, makeOptions()), "HOSTILE_INPUT");
     expectErr(serializeCertificate(proxy, { isProxy }), "HOSTILE_INPUT");
-    expectErr(issueCertificate(doc, new Proxy({}, {}), makeOptions()), "HOSTILE_INPUT");
+    expectErr(
+      issueCertificate(doc, new Proxy({}, {}), makeOptions()),
+      "HOSTILE_INPUT",
+    );
+  });
+
+  it("refuses a revoked Proxy on options and doc without throwing", () => {
+    // Finding: `Array.isArray(options)` / `Array.isArray(doc)` can themselves
+    // throw on a revoked Proxy, breaking the no-throw contract. The entry
+    // points must catch that and return HOSTILE_INPUT instead of throwing;
+    // for `doc`, the proxyGate runs BEFORE the array check so the injected
+    // detector can refuse the Proxy first.
+    const doc = decodeDoc(certifiedOntology());
+    const { proxy: revokedOptions, revoke: revokeOptions } = Proxy.revocable(
+      {},
+      {},
+    );
+    revokeOptions();
+    expectErr(
+      issueCertificate(doc, ENTITY_REF, revokedOptions as never),
+      "HOSTILE_INPUT",
+    );
+    const { proxy: revokedDoc, revoke: revokeDoc } = Proxy.revocable({}, {});
+    revokeDoc();
+    expectErr(
+      issueCertificate(revokedDoc as never, ENTITY_REF, makeOptions()),
+      "HOSTILE_INPUT",
+    );
+    expectErr(
+      verifyCertificate(revokedDoc as never, {}, makeOptions()),
+      "HOSTILE_INPUT",
+    );
+  });
+
+  it("refuses element kinds inherited from Object.prototype", () => {
+    // Finding: ELEMENT_KIND_FIELDS was a plain object literal, so an
+    // unrecognized kind such as "toString" or "constructor" resolved to an
+    // inherited function, slipped past the `fields === undefined` guard, and
+    // made the field iteration throw instead of returning an error.
+    const doc = decodeDoc(certifiedOntology());
+    for (const kind of [
+      "toString",
+      "constructor",
+      "valueOf",
+      "hasOwnProperty",
+    ]) {
+      expectErr(
+        issueCertificate(
+          doc,
+          { kind, entity: "Customer" } as never,
+          makeOptions(),
+        ),
+        "MALFORMED_ONTOLOGY",
+      );
+    }
   });
 
   it("refuses certificate operation on timeout", () => {
@@ -815,7 +910,11 @@ describe("CertificationCertificate refusals", () => {
       return verifyCalls === 1 ? 0 : MAX_CERTIFICATE_BUDGET_MS + 1;
     };
     expectErr(
-      verifyCertificate(doc, issued, { isProxy, digest: sha256, now: verifyNow }),
+      verifyCertificate(doc, issued, {
+        isProxy,
+        digest: sha256,
+        now: verifyNow,
+      }),
       "BOUNDS_EXCEEDED",
       "timeout",
     );
@@ -829,7 +928,11 @@ describe("CertificationCertificate refusals", () => {
     // More than MAX_CERTIFICATE_CHECKS records.
     const tooMany: Record<string, unknown>[] = [];
     for (let i = 0; i <= MAX_CERTIFICATE_CHECKS; i++) {
-      tooMany.push({ name: `element_certified`, passed: true, input_digest: sha256("x") });
+      tooMany.push({
+        name: `element_certified`,
+        passed: true,
+        input_digest: sha256("x"),
+      });
     }
     expectErr(
       verifyCertificate(doc, { ...issued, checks: tooMany }, makeOptions()),

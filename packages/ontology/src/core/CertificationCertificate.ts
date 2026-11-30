@@ -93,7 +93,11 @@ export type CertificateElementKind = "entity" | "property" | "link" | "action";
 
 export type CertificateElementRef =
   | { readonly kind: "entity"; readonly entity: string }
-  | { readonly kind: "property"; readonly entity: string; readonly property: string }
+  | {
+      readonly kind: "property";
+      readonly entity: string;
+      readonly property: string;
+    }
   | { readonly kind: "link"; readonly link: string }
   | { readonly kind: "action"; readonly action: string };
 
@@ -228,11 +232,13 @@ function validateOptions(
   path: string,
   requireDigest: boolean,
 ): Result<ValidatedOptions> {
+  // NOTE: `Array.isArray` can itself throw on a hostile input (a revoked
+  // Proxy), so it runs inside try/catch and must never precede the error
+  // return — the no-throw contract holds for every hostile input.
   if (
     options === null ||
     options === undefined ||
-    typeof options !== "object" ||
-    Array.isArray(options)
+    typeof options !== "object"
   ) {
     return err(
       new OntologyCodecError(
@@ -243,10 +249,29 @@ function validateOptions(
             ? "null"
             : options === undefined
               ? "undefined"
-              : Array.isArray(options)
-                ? "an array"
-                : typeof options
+              : typeof options
         }`,
+      ),
+    );
+  }
+  let optionsIsArray = false;
+  try {
+    optionsIsArray = Array.isArray(options);
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path} could not be inspected (array check threw on a hostile Proxy)`,
+      ),
+    );
+  }
+  if (optionsIsArray) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path} must be a plain object with a function isProxy detector, got an array`,
       ),
     );
   }
@@ -335,23 +360,43 @@ function validateDoc(
   path: string,
   isProxy: IsProxyDetector,
 ): Result<Validated<OntologyDocument>> {
-  if (
-    doc === null ||
-    typeof doc !== "object" ||
-    Array.isArray(doc)
-  ) {
+  if (doc === null || typeof doc !== "object") {
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         path,
         `expected a validated ontology document at ${path}, got ${
-          doc === null ? "null" : Array.isArray(doc) ? "an array" : typeof doc
+          doc === null ? "null" : typeof doc
         }`,
       ),
     );
   }
+  // The Proxy gate runs BEFORE any reflection — `Array.isArray` itself can
+  // throw on a revoked Proxy, so the injected detector must get the first
+  // chance to refuse the input, and the array check runs inside try/catch.
   const gate = proxyGate(doc, path, isProxy);
   if (gate) return err(gate);
+  let docIsArray = false;
+  try {
+    docIsArray = Array.isArray(doc);
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path} could not be inspected (array check threw on a hostile Proxy)`,
+      ),
+    );
+  }
+  if (docIsArray) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `expected a validated ontology document at ${path}, got an array`,
+      ),
+    );
+  }
   if (!isValidated(doc)) {
     return err(
       new OntologyCodecError(
@@ -430,12 +475,15 @@ function validateDoc(
 // Element reference validation
 // ---------------------------------------------------------------------------
 
-const ELEMENT_KIND_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  entity: ["entity"],
-  property: ["entity", "property"],
-  link: ["link"],
-  action: ["action"],
-};
+// Prototype-free map: a plain object literal would let an unrecognized kind
+// such as "toString" or "constructor" resolve to an inherited function and
+// slip past the `fields === undefined` guard.
+const ELEMENT_KIND_FIELDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["entity", ["entity"]],
+  ["property", ["entity", "property"]],
+  ["link", ["link"]],
+  ["action", ["action"]],
+]);
 
 /** Validate an untrusted element reference through own descriptors only. */
 function validateElementRef(
@@ -470,7 +518,7 @@ function validateElementRef(
     );
   }
   const kind: unknown = kindDesc.value;
-  const fields = ELEMENT_KIND_FIELDS[typeof kind === "string" ? kind : ""];
+  const fields = ELEMENT_KIND_FIELDS.get(typeof kind === "string" ? kind : "");
   if (fields === undefined) {
     return err(
       new OntologyCodecError(
@@ -713,8 +761,8 @@ function computeBuiltInChecks(
   switch (element.kind) {
     case "entity":
       provenancePassed =
-        ((resolved.entity?.structured_provenance?.length ?? 0) > 0) ||
-        ((resolved.entity?.provenance?.length ?? 0) > 0);
+        (resolved.entity?.structured_provenance?.length ?? 0) > 0 ||
+        (resolved.entity?.provenance?.length ?? 0) > 0;
       break;
     case "property":
       provenancePassed =
@@ -820,7 +868,9 @@ function runDigest(
     try {
       const successDesc = Object.getOwnPropertyDescriptor(out, "success");
       success =
-        successDesc === undefined || "get" in successDesc || "set" in successDesc
+        successDesc === undefined ||
+        "get" in successDesc ||
+        "set" in successDesc
           ? undefined
           : successDesc.value;
       const valueDesc = Object.getOwnPropertyDescriptor(out, "value");
@@ -1055,9 +1105,18 @@ function decodeCertificate(
       ),
     );
   }
-  const versionRaw = readOwnDataProperty(raw, "schema_version", `${path}.schema_version`, isProxy);
+  const versionRaw = readOwnDataProperty(
+    raw,
+    "schema_version",
+    `${path}.schema_version`,
+    isProxy,
+  );
   if (!versionRaw.success) return versionRaw;
-  const version = readBoundedString(versionRaw.value, `${path}.schema_version`, isProxy);
+  const version = readBoundedString(
+    versionRaw.value,
+    `${path}.schema_version`,
+    isProxy,
+  );
   if (!version.success) return version;
   if (version.value !== "1.0") {
     return err(
@@ -1069,8 +1128,17 @@ function decodeCertificate(
     );
   }
   const digests: Record<string, string> = {};
-  for (const field of ["ontology_digest", "element_digest", "certificate_digest"] as const) {
-    const rawDigest = readOwnDataProperty(raw, field, `${path}.${field}`, isProxy);
+  for (const field of [
+    "ontology_digest",
+    "element_digest",
+    "certificate_digest",
+  ] as const) {
+    const rawDigest = readOwnDataProperty(
+      raw,
+      field,
+      `${path}.${field}`,
+      isProxy,
+    );
     if (!rawDigest.success) return rawDigest;
     const str = readBoundedString(rawDigest.value, `${path}.${field}`, isProxy);
     if (!str.success) return str;
@@ -1085,11 +1153,25 @@ function decodeCertificate(
     }
     digests[field] = str.value;
   }
-  const elementRaw = readOwnDataProperty(raw, "element", `${path}.element`, isProxy);
+  const elementRaw = readOwnDataProperty(
+    raw,
+    "element",
+    `${path}.element`,
+    isProxy,
+  );
   if (!elementRaw.success) return elementRaw;
-  const element = validateElementRef(elementRaw.value, `${path}.element`, isProxy);
+  const element = validateElementRef(
+    elementRaw.value,
+    `${path}.element`,
+    isProxy,
+  );
   if (!element.success) return element;
-  const checksRaw = readOwnDataProperty(raw, "checks", `${path}.checks`, isProxy);
+  const checksRaw = readOwnDataProperty(
+    raw,
+    "checks",
+    `${path}.checks`,
+    isProxy,
+  );
   if (!checksRaw.success) return checksRaw;
   const checksArr = readDenseArray(
     checksRaw.value,
@@ -1114,9 +1196,16 @@ function decodeCertificate(
   const records: DecodedCheckRecord[] = [];
   for (let i = 0; i < checksArr.value.length; i++) {
     const recordPath = `${path}.checks[${i}]`;
-    const recordPlain = readPlainObject(checksArr.value[i], 4, recordPath, isProxy);
+    const recordPlain = readPlainObject(
+      checksArr.value[i],
+      4,
+      recordPath,
+      isProxy,
+    );
     if (!recordPlain.success) return recordPlain;
-    const recordExpected = ["input_digest", "name", "passed"].sort(compareCodePoint);
+    const recordExpected = ["input_digest", "name", "passed"].sort(
+      compareCodePoint,
+    );
     const recordKeys = [...recordPlain.value.keys].sort(compareCodePoint);
     if (
       recordKeys.length !== recordExpected.length ||
@@ -1130,11 +1219,25 @@ function decodeCertificate(
         ),
       );
     }
-    const nameRaw = readOwnDataProperty(checksArr.value[i], "name", `${recordPath}.name`, isProxy);
+    const nameRaw = readOwnDataProperty(
+      checksArr.value[i],
+      "name",
+      `${recordPath}.name`,
+      isProxy,
+    );
     if (!nameRaw.success) return nameRaw;
-    const name = readBoundedString(nameRaw.value, `${recordPath}.name`, isProxy);
+    const name = readBoundedString(
+      nameRaw.value,
+      `${recordPath}.name`,
+      isProxy,
+    );
     if (!name.success) return name;
-    const passedRaw = readOwnDataProperty(checksArr.value[i], "passed", `${recordPath}.passed`, isProxy);
+    const passedRaw = readOwnDataProperty(
+      checksArr.value[i],
+      "passed",
+      `${recordPath}.passed`,
+      isProxy,
+    );
     if (!passedRaw.success) return passedRaw;
     if (typeof passedRaw.value !== "boolean") {
       return err(
@@ -1145,9 +1248,18 @@ function decodeCertificate(
         ),
       );
     }
-    const digestRaw = readOwnDataProperty(checksArr.value[i], "input_digest", `${recordPath}.input_digest`, isProxy);
+    const digestRaw = readOwnDataProperty(
+      checksArr.value[i],
+      "input_digest",
+      `${recordPath}.input_digest`,
+      isProxy,
+    );
     if (!digestRaw.success) return digestRaw;
-    const recordDigest = readBoundedString(digestRaw.value, `${recordPath}.input_digest`, isProxy);
+    const recordDigest = readBoundedString(
+      digestRaw.value,
+      `${recordPath}.input_digest`,
+      isProxy,
+    );
     if (!recordDigest.success) return recordDigest;
     if (recordDigest.value.length > MAX_DIGEST_LENGTH) {
       return err(
@@ -1200,7 +1312,11 @@ export function verifyCertificate(
     if (!budget.success) return budget;
   }
   const resolved = resolveElement(normalized, decoded.value.element);
-  const builtIn = computeBuiltInChecks(decoded.value.element, resolved, normalized);
+  const builtIn = computeBuiltInChecks(
+    decoded.value.element,
+    resolved,
+    normalized,
+  );
   const builtInByName = new Map<string, BuiltInCheck>();
   for (const check of builtIn) builtInByName.set(check.name, check);
   if (clock !== undefined) {
@@ -1342,19 +1458,13 @@ export function verifyCertificate(
     recomputedOntologyDigest.value === decoded.value.ontology_digest;
   const completeCheckSet =
     decoded.value.checks.length === BUILT_IN_CHECK_NAMES.length &&
-    [...BUILT_IN_CHECK_NAMES].every(
-      (name) => seenNames.get(name) === 1,
-    );
+    [...BUILT_IN_CHECK_NAMES].every((name) => seenNames.get(name) === 1);
   const anyFailedOrUnknown = checkResults.some(
     (result) => result.status === "failed" || result.status === "unknown_check",
   );
   const anyStale = checkResults.some((result) => result.status === "stale");
   let status: CertificateVerificationStatus;
-  if (
-    !certificateDigestMatches ||
-    !completeCheckSet ||
-    anyFailedOrUnknown
-  ) {
+  if (!certificateDigestMatches || !completeCheckSet || anyFailedOrUnknown) {
     status = "invalid";
   } else if (anyStale || !elementMatches) {
     status = "stale";
@@ -1420,9 +1530,18 @@ function decodeReport(
       ),
     );
   }
-  const versionRaw = readOwnDataProperty(raw, "schema_version", `${path}.schema_version`, isProxy);
+  const versionRaw = readOwnDataProperty(
+    raw,
+    "schema_version",
+    `${path}.schema_version`,
+    isProxy,
+  );
   if (!versionRaw.success) return versionRaw;
-  const version = readBoundedString(versionRaw.value, `${path}.schema_version`, isProxy);
+  const version = readBoundedString(
+    versionRaw.value,
+    `${path}.schema_version`,
+    isProxy,
+  );
   if (!version.success) return version;
   if (version.value !== "1.0") {
     return err(
@@ -1433,7 +1552,12 @@ function decodeReport(
       ),
     );
   }
-  const statusRaw = readOwnDataProperty(raw, "status", `${path}.status`, isProxy);
+  const statusRaw = readOwnDataProperty(
+    raw,
+    "status",
+    `${path}.status`,
+    isProxy,
+  );
   if (!statusRaw.success) return statusRaw;
   const status = readBoundedString(statusRaw.value, `${path}.status`, isProxy);
   if (!status.success) return status;
@@ -1451,8 +1575,17 @@ function decodeReport(
     );
   }
   const booleans: Record<string, boolean> = {};
-  for (const field of ["ontology_matches", "element_matches", "certificate_digest_matches"] as const) {
-    const boolRaw = readOwnDataProperty(raw, field, `${path}.${field}`, isProxy);
+  for (const field of [
+    "ontology_matches",
+    "element_matches",
+    "certificate_digest_matches",
+  ] as const) {
+    const boolRaw = readOwnDataProperty(
+      raw,
+      field,
+      `${path}.${field}`,
+      isProxy,
+    );
     if (!boolRaw.success) return boolRaw;
     if (typeof boolRaw.value !== "boolean") {
       return err(
@@ -1465,11 +1598,25 @@ function decodeReport(
     }
     booleans[field] = boolRaw.value;
   }
-  const elementRaw = readOwnDataProperty(raw, "element", `${path}.element`, isProxy);
+  const elementRaw = readOwnDataProperty(
+    raw,
+    "element",
+    `${path}.element`,
+    isProxy,
+  );
   if (!elementRaw.success) return elementRaw;
-  const element = validateElementRef(elementRaw.value, `${path}.element`, isProxy);
+  const element = validateElementRef(
+    elementRaw.value,
+    `${path}.element`,
+    isProxy,
+  );
   if (!element.success) return element;
-  const checksRaw = readOwnDataProperty(raw, "checks", `${path}.checks`, isProxy);
+  const checksRaw = readOwnDataProperty(
+    raw,
+    "checks",
+    `${path}.checks`,
+    isProxy,
+  );
   if (!checksRaw.success) return checksRaw;
   const checksArr = readDenseArray(
     checksRaw.value,
@@ -1481,7 +1628,12 @@ function decodeReport(
   const decodedChecks: Record<string, unknown>[] = [];
   for (let i = 0; i < checksArr.value.length; i++) {
     const recordPath = `${path}.checks[${i}]`;
-    const recordPlain = readPlainObject(checksArr.value[i], 4, recordPath, isProxy);
+    const recordPlain = readPlainObject(
+      checksArr.value[i],
+      4,
+      recordPath,
+      isProxy,
+    );
     if (!recordPlain.success) return recordPlain;
     const recordKeys = [...recordPlain.value.keys].sort(compareCodePoint);
     if (
@@ -1496,13 +1648,31 @@ function decodeReport(
         ),
       );
     }
-    const nameRaw = readOwnDataProperty(checksArr.value[i], "name", `${recordPath}.name`, isProxy);
+    const nameRaw = readOwnDataProperty(
+      checksArr.value[i],
+      "name",
+      `${recordPath}.name`,
+      isProxy,
+    );
     if (!nameRaw.success) return nameRaw;
-    const name = readBoundedString(nameRaw.value, `${recordPath}.name`, isProxy);
+    const name = readBoundedString(
+      nameRaw.value,
+      `${recordPath}.name`,
+      isProxy,
+    );
     if (!name.success) return name;
-    const statusRaw2 = readOwnDataProperty(checksArr.value[i], "status", `${recordPath}.status`, isProxy);
+    const statusRaw2 = readOwnDataProperty(
+      checksArr.value[i],
+      "status",
+      `${recordPath}.status`,
+      isProxy,
+    );
     if (!statusRaw2.success) return statusRaw2;
-    const checkStatus = readBoundedString(statusRaw2.value, `${recordPath}.status`, isProxy);
+    const checkStatus = readBoundedString(
+      statusRaw2.value,
+      `${recordPath}.status`,
+      isProxy,
+    );
     if (!checkStatus.success) return checkStatus;
     if (
       checkStatus.value !== "passed" &&
@@ -1518,17 +1688,35 @@ function decodeReport(
         ),
       );
     }
-    const expectedRaw = readOwnDataProperty(checksArr.value[i], "expected_input_digest", `${recordPath}.expected_input_digest`, isProxy);
+    const expectedRaw = readOwnDataProperty(
+      checksArr.value[i],
+      "expected_input_digest",
+      `${recordPath}.expected_input_digest`,
+      isProxy,
+    );
     if (!expectedRaw.success) return expectedRaw;
-    const expected = readBoundedString(expectedRaw.value, `${recordPath}.expected_input_digest`, isProxy);
+    const expected = readBoundedString(
+      expectedRaw.value,
+      `${recordPath}.expected_input_digest`,
+      isProxy,
+    );
     if (!expected.success) return expected;
-    const actualRaw = readOwnDataProperty(checksArr.value[i], "actual_input_digest", `${recordPath}.actual_input_digest`, isProxy);
+    const actualRaw = readOwnDataProperty(
+      checksArr.value[i],
+      "actual_input_digest",
+      `${recordPath}.actual_input_digest`,
+      isProxy,
+    );
     if (!actualRaw.success) return actualRaw;
     let actual: string | null;
     if (actualRaw.value === null) {
       actual = null;
     } else {
-      const actualStr = readBoundedString(actualRaw.value, `${recordPath}.actual_input_digest`, isProxy);
+      const actualStr = readBoundedString(
+        actualRaw.value,
+        `${recordPath}.actual_input_digest`,
+        isProxy,
+      );
       if (!actualStr.success) return actualStr;
       actual = actualStr.value;
     }
