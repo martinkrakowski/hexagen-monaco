@@ -471,4 +471,13 @@ describe("OntologyInputValidation", () => {
     const second = serializeOntologyAst(redecoded.value);
     assert.equal(second, first);
   });
+
+  it("freezes_the_validated_wrapper_so_the_value_cannot_be_replaced", () => {
+    const wrapped = markValidated({ source: "a" });
+    expect(Object.isFrozen(wrapped)).toBe(true);
+    expect(() => {
+      (wrapped as { value: unknown }).value = { source: "b" };
+    }).toThrow(TypeError);
+    expect(wrapped.value).toEqual({ source: "a" });
+  });
 });

@@ -50,6 +50,7 @@ const validatedObjects = new WeakSet<object>();
 /** Wrap an already-validated AST value in the `Validated` brand. */
 export function markValidated<T>(value: T): Validated<T> {
   const wrapped = { [validatedBrand]: "OntologyAst", value } as Validated<T>;
+  Object.freeze(wrapped);
   validatedObjects.add(wrapped);
   return wrapped;
 }
