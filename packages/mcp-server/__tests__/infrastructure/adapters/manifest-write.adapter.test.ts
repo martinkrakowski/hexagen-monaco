@@ -665,4 +665,116 @@ describe("manifest write adapter", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  // A write that always fails: the atomic write stages content into
+  // `<manifest>.tmp` before renaming — a directory at that path makes the
+  // staging write reject regardless of the process's privileges.
+  async function withUnwritableManifest<T>(
+    initialManifest: Record<string, unknown>,
+    fn: (workspaceRoot: string, manifestBytes: Buffer) => Promise<T>,
+  ): Promise<T> {
+    return withTempWorkspace(initialManifest, async (workspaceRoot) => {
+      const manifestPath = path.join(
+        workspaceRoot,
+        ".architecture",
+        "manifest.yaml",
+      );
+      const manifestBytes = await fs.readFile(manifestPath);
+      await fs.mkdir(`${manifestPath}.tmp`);
+      return fn(workspaceRoot, manifestBytes);
+    });
+  }
+
+  it("should return a failure Result when the write fails for removeAdapter", async () => {
+    const result = await withUnwritableManifest(
+      {
+        bounded_contexts: [
+          {
+            name: "billing",
+            type: "core" as const,
+            description: "",
+            layers: {
+              domain: {},
+              application: { ports: { in: ["PaymentPort"], out: [] } },
+              infrastructure: { adapters: ["StripeAdapter"] },
+            },
+          },
+        ],
+      },
+      async (workspaceRoot, manifestBytes) => {
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const remove = await adapter.removeAdapter({
+          contextName: "billing",
+          adapterName: "StripeAdapter",
+          portName: "PaymentPort",
+        });
+        const after = await fs.readFile(
+          path.join(workspaceRoot, ".architecture", "manifest.yaml"),
+        );
+        return { remove, manifestBytes, after };
+      },
+    );
+    assert.strictEqual(result.remove.success, false);
+    assert.ok(result.remove.error instanceof Error);
+    assert.deepStrictEqual(result.after, result.manifestBytes);
+  });
+
+  it("should return a failure Result when the write fails for removeDependency", async () => {
+    const result = await withUnwritableManifest(
+      {
+        bounded_contexts: [
+          { ...minimalContext("foo"), depends_on: ["bar"] },
+          minimalContext("bar"),
+        ],
+      },
+      async (workspaceRoot, manifestBytes) => {
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const remove = await adapter.removeDependency({
+          sourceModule: "foo",
+          targetModule: "bar",
+        });
+        const after = await fs.readFile(
+          path.join(workspaceRoot, ".architecture", "manifest.yaml"),
+        );
+        return { remove, manifestBytes, after };
+      },
+    );
+    assert.strictEqual(result.remove.success, false);
+    assert.ok(result.remove.error instanceof Error);
+    assert.deepStrictEqual(result.after, result.manifestBytes);
+  });
+
+  it("should return a failure Result when the write fails for removePort", async () => {
+    const result = await withUnwritableManifest(
+      {
+        bounded_contexts: [
+          {
+            name: "billing",
+            type: "core" as const,
+            description: "",
+            layers: {
+              domain: {},
+              application: { ports: { in: [], out: ["PaymentPort"] } },
+              infrastructure: { adapters: [] },
+            },
+          },
+        ],
+      },
+      async (workspaceRoot, manifestBytes) => {
+        const adapter = new ManifestWriteAdapter(workspaceRoot);
+        const remove = await adapter.removePort({
+          contextName: "billing",
+          portName: "PaymentPort",
+          direction: "out",
+        });
+        const after = await fs.readFile(
+          path.join(workspaceRoot, ".architecture", "manifest.yaml"),
+        );
+        return { remove, manifestBytes, after };
+      },
+    );
+    assert.strictEqual(result.remove.success, false);
+    assert.ok(result.remove.error instanceof Error);
+    assert.deepStrictEqual(result.after, result.manifestBytes);
+  });
 });

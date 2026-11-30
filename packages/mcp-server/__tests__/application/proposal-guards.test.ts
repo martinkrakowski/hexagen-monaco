@@ -285,9 +285,17 @@ describe("use-case boundary wiring", () => {
     {
       title: "remove-port",
       make: (tm) => new RemovePortToolUseCase(tm),
-      invalidInput: { context_name: "alpha-context", port_name: "bad port" },
+      invalidInput: {
+        context_name: "alpha-context",
+        port_name: "bad port",
+        direction: "outbound",
+      },
       invalidError: InvalidProposalNameError,
-      validInput: { context_name: "alpha-context", port_name: "PayPort" },
+      validInput: {
+        context_name: "alpha-context",
+        port_name: "PayPort",
+        direction: "outbound",
+      },
     },
     {
       title: "remove-context",

@@ -193,3 +193,21 @@ export type {
   SourceChangeDetectionOptions,
   SerializeSourceChangeReportOptions,
 } from "./core/SourceChangeDetection.js";
+export {
+  proposeEntities,
+  serializeEntityProposalReview,
+  mapColumnTypeToOntologyType,
+  readSnapshotInput,
+  runDiscoveryCommandPort,
+} from "./core/EntityProposals.js";
+export type {
+  EntityProposal,
+  EntityProposalEvidence,
+  EntityProposalEvidenceKind,
+  EntityProposalProvenance,
+  EntityProposalProperty,
+  EntityProposalReviewDocument,
+  EntityProposalStatus,
+  ProposeEntitiesOptions,
+  DiscoveryCommandRunner,
+} from "./core/EntityProposals.js";
