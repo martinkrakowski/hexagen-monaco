@@ -92,18 +92,34 @@ const POLLUTING_KEYS: ReadonlySet<string> = new Set([
 
 const MAX_ECHO_LENGTH = 64;
 
+/** Hard cap on examined code points, control characters included. */
+const MAX_ECHO_SCAN = 4 * MAX_ECHO_LENGTH;
+
+/**
+ * Bigints whose magnitude is at or below `10^64` are stringified and
+ * truncated as usual; anything larger emits a fixed placeholder instead of
+ * materialising an unbounded decimal string.
+ */
+const MAX_ECHO_BIGINT = 10n ** 64n;
+
 /**
  * Bound and sanitise text destined for an error message: the input is
  * iterated once, control characters are skipped, printable code points are
  * appended to the output buffer and iteration stops as soon as the
  * `MAX_ECHO_LENGTH` cap is exceeded — the result is the first 64 printable
- * code points plus `...`. No sanitised copy of the input is ever allocated,
+ * code points plus `...`. The scan itself is additionally bounded by
+ * `MAX_ECHO_SCAN` examined code points, so an input padded with an
+ * arbitrarily long control-character suffix cannot stretch the scan past a
+ * fixed amount of work. No sanitised copy of the input is ever allocated,
  * so the work stays proportional to the emitted output, not the input.
  */
 function truncateText(text: string): string {
   let out = "";
   let count = 0;
+  let examined = 0;
   for (const char of text) {
+    if (examined >= MAX_ECHO_SCAN) return `${out}...`;
+    examined += 1;
     const code = char.codePointAt(0) ?? 0;
     if (
       code < 0x20 ||
@@ -134,6 +150,11 @@ function safeEcho(value: unknown): string {
     typeof value === "boolean" ||
     typeof value === "bigint"
   ) {
+    if (typeof value === "bigint") {
+      if (value > MAX_ECHO_BIGINT || value < -MAX_ECHO_BIGINT) {
+        return "[bigint]";
+      }
+    }
     return truncateText(String(value));
   }
   if (typeof value === "symbol") return "[symbol]";

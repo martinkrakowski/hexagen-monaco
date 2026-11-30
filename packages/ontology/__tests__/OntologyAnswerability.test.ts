@@ -821,4 +821,60 @@ describe("ontology answerability check (HXO10)", () => {
     expect(echo.startsWith("a".repeat(64))).toBe(true);
     expect(elapsedMs).toBeLessThan(1000);
   });
+
+  it("echo_scan_is_bounded_for_control_character_padded_input", async () => {
+    const doc = await decodeFixture();
+    const echoOf = (kind: string): string => {
+      const result = checkAnswerability(doc, [
+        { kind, entity: "Customer" },
+      ] as unknown as AnswerabilityQuery);
+      if (result.success) throw new Error("kind accepted");
+      expect(result.error.code).toBe("UNSUPPORTED_TYPE");
+      const prefix = "unknown reference kind ";
+      const start = result.error.message.indexOf(prefix);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const end = result.error.message.indexOf(" at query[0].kind", start);
+      expect(end).toBeGreaterThanOrEqual(0);
+      return result.error.message.slice(start + prefix.length, end);
+    };
+    // 64 printable characters followed by a very long control-character
+    // suffix: the scan must stop at its fixed cap instead of walking the
+    // whole suffix, and the emitted text is still the first 64 printable
+    // code points (the scan cap appends the ellipsis).
+    const printable64 = "a".repeat(64);
+    const padded = printable64 + "\u0001".repeat(1_000_000);
+    const startedAt = Date.now();
+    const echo = echoOf(padded);
+    const elapsedMs = Date.now() - startedAt;
+    expect(echo).toBe(`${printable64}...`);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it("echo_of_huge_bigint_is_a_placeholder_and_small_bigint_is_stringified", async () => {
+    const doc = await decodeFixture();
+    const echoOfThrown = (thrown: unknown): string => {
+      const query = new Proxy([{ kind: "entity", entity: "C" }], {
+        get: () => {
+          throw thrown;
+        },
+      });
+      const result = checkAnswerability(
+        doc,
+        query as unknown as AnswerabilityQuery,
+      );
+      expect(result.success).toBe(false);
+      if (result.success) throw new Error("unreachable");
+      expect(result.error.code).toBe("HOSTILE_INPUT");
+      const prefix = "query inspection refused: ";
+      const start = result.error.message.indexOf(prefix);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return result.error.message.slice(start + prefix.length);
+    };
+    // A huge bigint is never stringified — the fixed placeholder is emitted.
+    expect(echoOfThrown(10n ** 100000n)).toBe("[bigint]");
+    expect(echoOfThrown(-(10n ** 100000n))).toBe("[bigint]");
+    // A small bigint is stringified and echoed as usual.
+    expect(echoOfThrown(42n)).toBe("42");
+    expect(echoOfThrown(-(10n ** 62n))).toBe(`-1${"0".repeat(62)}`);
+  });
 });
