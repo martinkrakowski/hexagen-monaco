@@ -485,6 +485,48 @@ describe("checkSampleShapes", () => {
     expect(dst?.valid_count).toBe(0);
   });
 
+  it("attributes target-side cardinality violations to the target entity", () => {
+    const doc = cardinalityDoc("many_to_one");
+    const sample = cardinalitySample([UUID_A], [UUID_A, UUID_A]);
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const src = result.value.entity_summaries.find((e) => e.entity === "Src");
+    const dst = result.value.entity_summaries.find((e) => e.entity === "Dst");
+    // The offending records are target records, so the target entity's
+    // summary carries the count while the source summary stays at zero.
+    expect(src?.violation_counts.cardinality_violation).toBe(0);
+    expect(dst?.violation_counts.cardinality_violation).toBe(2);
+    // The aggregated link violation entry retains the total count.
+    expect(result.value.violations).toEqual([
+      { kind: "cardinality_violation", element: "links.JOINED", count: 2 },
+    ]);
+  });
+
+  it("splits one_to_one cardinality violation counts between both entities", () => {
+    const doc = cardinalityDoc("one_to_one");
+    const sample = cardinalitySample([UUID_A, UUID_A], [UUID_A, UUID_A]);
+    const result = checkSampleShapes(
+      markValidated(doc),
+      sample,
+      validOptions(),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const src = result.value.entity_summaries.find((e) => e.entity === "Src");
+    const dst = result.value.entity_summaries.find((e) => e.entity === "Dst");
+    expect(src?.violation_counts.cardinality_violation).toBe(2);
+    expect(dst?.violation_counts.cardinality_violation).toBe(2);
+    // The aggregated entry keeps the combined count on both sides.
+    expect(result.value.violations).toEqual([
+      { kind: "cardinality_violation", element: "links.JOINED", count: 4 },
+    ]);
+  });
+
   it("invokes customFormatCheck and refuses a missing port only when required", () => {
     const sample = validSample();
     const refused = checkSampleShapes(decodeGolden(), sample, {
@@ -964,6 +1006,53 @@ describe("SampleShapeCheck refusals", () => {
       now: () => {
         calls += 1;
         return calls <= 6 ? 1_000 : 1_000 + MAX_PARSE_BUDGET_MS + 1;
+      },
+    });
+    expectErr(result, "BOUNDS_EXCEEDED", "timeout");
+  });
+
+  it("refuses a timeout during link traversal inside checkLink", () => {
+    const entity = (name: string): Record<string, unknown> => ({
+      name,
+      sensitivity_group: "public",
+      identity_keys: ["id"],
+      properties: { id: { type: "uuid" } },
+    });
+    // The link's source entity sorts last, so after its outer link-pass
+    // budget check the only remaining traversal is inside checkLink itself.
+    const doc = {
+      schema_version: "1.0",
+      access: { roles: { admin: ["admin"] } },
+      entities: [entity("Dst"), entity("Src")],
+      links: [
+        {
+          name: "JOINED",
+          from: "Src",
+          to: "Dst",
+          cardinality: "many_to_one",
+          join: { from_field: "id", to_field: "id" },
+        },
+      ],
+      kinetic_actions: [],
+    } as never;
+    const sample = {
+      source: "unit-test",
+      entities: {
+        Dst: [{ id: UUID_A }, { id: UUID_A }],
+        Src: [{ id: UUID_A }],
+      },
+    };
+    let calls = 0;
+    // The clock stays within budget through buildClock (1 read), decoding
+    // (2 entity keys + 3 records = 5 reads), the property pass (2 entities +
+    // 3 records = 5 reads), and the outer link-pass checks (2 reads) — 13
+    // reads total — then exceeds the budget on the first read INSIDE
+    // checkLink's record loops, which must enforce the budget themselves.
+    const result = checkSampleShapes(markValidated(doc), sample, {
+      isProxy,
+      now: () => {
+        calls += 1;
+        return calls <= 13 ? 1_000 : 1_000 + MAX_PARSE_BUDGET_MS + 1;
       },
     });
     expectErr(result, "BOUNDS_EXCEEDED", "timeout");

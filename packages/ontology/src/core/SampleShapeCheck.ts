@@ -767,15 +767,20 @@ function checkLink(
   targetRecords: readonly Record<string, unknown>[],
   sourceRecords: readonly Record<string, unknown>[],
   collector: ViolationCollector,
+  clock: DecodeClock,
 ): Result<LinkImplication> {
   const sourceCounts = new Map<unknown, number>();
   for (const record of sourceRecords) {
+    const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!budget.success) return budget;
     const value = record[link.from_field];
     if (!isJoinable(value)) continue;
     sourceCounts.set(value, (sourceCounts.get(value) ?? 0) + 1);
   }
   const targetCounts = new Map<unknown, number>();
   for (const record of targetRecords) {
+    const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!budget.success) return budget;
     const value = record[link.to_field];
     if (!isJoinable(value)) continue;
     targetCounts.set(value, (targetCounts.get(value) ?? 0) + 1);
@@ -784,6 +789,8 @@ function checkLink(
   const targetImplicated = new Set<number>();
   let unresolved = 0;
   for (let i = 0; i < sourceRecords.length; i++) {
+    const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!budget.success) return budget;
     const record = sourceRecords[i];
     if (record === undefined) continue;
     const value = record[link.from_field];
@@ -805,42 +812,63 @@ function checkLink(
       return err(violationsOverflow());
     }
   }
-  let offending = 0;
+  let sourceOffending = 0;
+  let targetOffending = 0;
   const constrainSource =
     link.cardinality === "one_to_one" || link.cardinality === "one_to_many";
   const constrainTarget =
     link.cardinality === "one_to_one" || link.cardinality === "many_to_one";
   if (constrainSource) {
     for (let i = 0; i < sourceRecords.length; i++) {
+      const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+      if (!budget.success) return budget;
       const record = sourceRecords[i];
       if (record === undefined) continue;
       const value = record[link.from_field];
       if (!isJoinable(value)) continue;
       if ((sourceCounts.get(value) ?? 0) > 1) {
-        offending += 1;
+        sourceOffending += 1;
         sourceImplicated.add(i);
       }
     }
   }
   if (constrainTarget) {
     for (let i = 0; i < targetRecords.length; i++) {
+      const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+      if (!budget.success) return budget;
       const record = targetRecords[i];
       if (record === undefined) continue;
       const value = record[link.to_field];
       if (!isJoinable(value)) continue;
       if ((targetCounts.get(value) ?? 0) > 1) {
-        offending += 1;
+        targetOffending += 1;
         targetImplicated.add(i);
       }
     }
   }
-  if (offending > 0) {
+  // Source-side cardinality violations belong to the link's source entity;
+  // target-side violations are attributed to the TARGET entity (its records
+  // are implicated and excluded from its valid_count). Both adds share the
+  // same (kind, element) key, so the aggregated entry retains the total count.
+  if (sourceOffending > 0) {
     if (
       !collector.add(
         shape.entity,
         "cardinality_violation",
         `links.${link.name}`,
-        offending,
+        sourceOffending,
+      )
+    ) {
+      return err(violationsOverflow());
+    }
+  }
+  if (targetOffending > 0) {
+    if (
+      !collector.add(
+        link.target_entity,
+        "cardinality_violation",
+        `links.${link.name}`,
+        targetOffending,
       )
     ) {
       return err(violationsOverflow());
@@ -931,7 +959,14 @@ export function checkSampleShapes(
     if (!budget.success) return budget;
     for (const link of shape.links) {
       const targetRecords = sample.value.records.get(link.target_entity) ?? [];
-      const linked = checkLink(shape, link, targetRecords, records, collector);
+      const linked = checkLink(
+        shape,
+        link,
+        targetRecords,
+        records,
+        collector,
+        clock,
+      );
       if (!linked.success) return linked;
       if (linked.value.sourceIndices.size > 0) {
         const set = implicated.get(shape.entity) ?? new Set<number>();
