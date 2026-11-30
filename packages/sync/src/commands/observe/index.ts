@@ -22,9 +22,22 @@ import {
   DEFAULT_MAX_IMPORT_BYTES,
   DEFAULT_MAX_IMPORT_FILES,
   DEFAULT_MAX_IMPORT_MS,
-  READ_EXTENSIONS,
-  runImportPass,
+  type EdgeRow,
+  type UnresolvedRow,
 } from "./imports/pass.js";
+import {
+  createScipPythonExtractor,
+} from "./imports/scip-extractor.js";
+import { compareCodePoint } from "./imports/scip-wire.js";
+import {
+  createTsImportExtractor,
+} from "./imports/ts-extractor.js";
+import {
+  extractEdgesWithPort,
+  readOwnProperty,
+  validatePlainOptions,
+  type ImportEdgeExtractorPort,
+} from "./imports/port.js";
 import { samePath } from "./same-path.js";
 import { timeCapReason, walk, type WalkResult } from "./walk.js";
 
@@ -60,6 +73,7 @@ const LANGUAGES: Readonly<Record<string, string>> = {
   mjs: "JavaScript",
   cjs: "JavaScript",
   py: "Python",
+  pyi: "Python",
   go: "Go",
   rs: "Rust",
   java: "Java",
@@ -129,6 +143,10 @@ export interface ObserveOptions {
   maxImportMs?: number;
   /** Per-file read limit for the import pass (default 1 MiB); a test seam. */
   maxImportFileBytes?: number;
+  /** Path to a local SCIP protobuf index for the Python extractor. */
+  scipIndex?: string;
+  /** Explicit extractor list; defaults to the TS pass plus the SCIP adapter. */
+  extractors?: readonly ImportEdgeExtractorPort[];
   /** Clock seam for the time cap. */
   now?: () => number;
 }
@@ -541,6 +559,48 @@ async function collectDontTouch(
 export async function observe(
   options: ObserveOptions,
 ): Promise<ObservedReport> {
+  // Hostile-input validation at the entry: a null root, a non-object options
+  // bag, an array, or a throwing getter is refused, never dereferenced.
+  const checkedOptions = validatePlainOptions(options, "observe-options");
+  if (!checkedOptions.ok) {
+    throw new ObserveError(`observe options rejected: ${checkedOptions.reason}`);
+  }
+  const rootRead = readOwnProperty(checkedOptions.value, "root", "observe-options");
+  if (!rootRead.ok) {
+    throw new ObserveError(`observe options rejected: ${rootRead.reason}`);
+  }
+  if (typeof rootRead.value !== "string" || rootRead.value === "") {
+    throw new ObserveError("options.root must be a non-empty string");
+  }
+  const extractorsRead = readOwnProperty(
+    checkedOptions.value,
+    "extractors",
+    "observe-options",
+  );
+  if (!extractorsRead.ok) {
+    throw new ObserveError(`observe options rejected: ${extractorsRead.reason}`);
+  }
+  if (
+    extractorsRead.value !== undefined &&
+    (!Array.isArray(extractorsRead.value) ||
+      (extractorsRead.value as unknown[]).length === 0)
+  ) {
+    throw new ObserveError("options.extractors must be a non-empty array");
+  }
+  const scipIndexRead = readOwnProperty(
+    checkedOptions.value,
+    "scipIndex",
+    "observe-options",
+  );
+  if (!scipIndexRead.ok) {
+    throw new ObserveError(`observe options rejected: ${scipIndexRead.reason}`);
+  }
+  if (
+    scipIndexRead.value !== undefined &&
+    (typeof scipIndexRead.value !== "string" || scipIndexRead.value === "")
+  ) {
+    throw new ObserveError("options.scipIndex must be a non-empty string");
+  }
   const root = path.resolve(options.root);
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
   const maxMs = options.maxMs ?? DEFAULT_MAX_MS;
@@ -584,14 +644,14 @@ export async function observe(
       }>()
     : await collectGenerated(root, tree, now, start, maxMs, notes);
 
-  const unreadLanguages = [
-    ...new Set(
-      tree.files
-        .filter((f) => languageOf(f) !== undefined)
-        .map(extOf)
-        .filter((e) => !READ_EXTENSIONS.has(e)),
-    ),
-  ].sort();
+  const activeExtractors =
+    options.extractors ??
+    [
+      createTsImportExtractor(),
+      ...(options.scipIndex
+        ? [createScipPythonExtractor({ scipIndexPath: options.scipIndex })]
+        : []),
+    ];
   const walkReason = truncatedReason ?? "walk did not complete";
   let edges: ObservedReport["edges"] = {
     collected: false,
@@ -607,7 +667,7 @@ export async function observe(
     const named = packages.items
       .filter((p) => declaredManifests.has(p.manifestFile))
       .map((p) => ({ name: p.name, root: p.root }));
-    const pass = await runImportPass({
+    const passInput = {
       root,
       files: tree.files,
       packages: named,
@@ -620,14 +680,61 @@ export async function observe(
       ...(options.maxImportFileBytes !== undefined
         ? { maxFileBytes: options.maxImportFileBytes }
         : {}),
-    });
-    if (pass.collected) {
-      edges = { collected: true, unreadLanguages, items: pass.edges };
-      unresolved = { collected: true, items: pass.unresolved };
+    };
+    const succeeded: ImportEdgeExtractorPort[] = [];
+    const mergedEdges = new Map<string, EdgeRow>();
+    const cmp = compareCodePoint;
+    const mergedUnresolved = new Map<string, UnresolvedRow>();
+    let allCollected = true;
+    for (const extractor of activeExtractors) {
+      const result = await extractEdgesWithPort(extractor, passInput);
+      if (!result.collected) {
+        // An unknown state is never treated as success: one refusal fails the
+        // whole edges section.
+        allCollected = false;
+        importPassReason = result.reason;
+        break;
+      }
+      succeeded.push(extractor);
+      for (const edge of result.edges) {
+        mergedEdges.set(`${edge.from}\u0000${edge.to}\u0000${edge.specifier}`, edge);
+      }
+      for (const row of result.unresolved) {
+        mergedUnresolved.set(
+          `${row.from}\u0000${row.specifier}\u0000${row.reason}`,
+          row,
+        );
+      }
+    }
+    if (allCollected) {
+      const readExtensions = new Set<string>();
+      for (const extractor of succeeded) {
+        for (const ext of extractor.readExtensions) readExtensions.add(ext);
+      }
+      const unreadLanguages = [
+        ...new Set(
+          tree.files
+            .filter((f) => languageOf(f) !== undefined)
+            .map(extOf)
+            .filter((e) => !readExtensions.has(e)),
+        ),
+      ].sort(cmp);
+      const edgeItems = [...mergedEdges.values()].sort(
+        (a, b) =>
+          cmp(a.from, b.from) || cmp(a.to, b.to) || cmp(a.specifier, b.specifier),
+      );
+      const unresolvedItems = [...mergedUnresolved.values()].sort(
+        (a, b) =>
+          cmp(a.from, b.from) ||
+          cmp(a.specifier, b.specifier) ||
+          cmp(a.reason, b.reason),
+      );
+      edges = { collected: true, unreadLanguages, items: edgeItems };
+      unresolved = { collected: true, items: unresolvedItems };
     } else {
-      importPassReason = pass.reason;
-      edges = { collected: false, reason: pass.reason };
-      unresolved = { collected: false, reason: pass.reason };
+      const reason = importPassReason ?? "import extraction failed";
+      edges = { collected: false, reason };
+      unresolved = { collected: false, reason };
     }
   }
 
@@ -828,6 +935,10 @@ export const observeCommander = new Command("observe")
     `Import pass: stop after this many milliseconds (default ${DEFAULT_MAX_IMPORT_MS})`,
     parsePositiveInt("--max-import-ms"),
   )
+  .option(
+    "--scip-index <file>",
+    "Local SCIP protobuf index (scip-python) used to extract Python import edges",
+  )
   .action(
     async (opts: {
       root?: string;
@@ -839,6 +950,7 @@ export const observeCommander = new Command("observe")
       maxImportFiles?: number;
       maxImportBytes?: number;
       maxImportMs?: number;
+      scipIndex?: string;
     }) => {
       const result = await runObserve({
         root: opts.root ?? process.cwd(),
@@ -850,6 +962,7 @@ export const observeCommander = new Command("observe")
         maxImportFiles: opts.maxImportFiles,
         maxImportBytes: opts.maxImportBytes,
         maxImportMs: opts.maxImportMs,
+        scipIndex: opts.scipIndex,
       });
       for (const line of result.messages) console.error(line);
       if (result.stdout !== undefined) process.stdout.write(result.stdout);

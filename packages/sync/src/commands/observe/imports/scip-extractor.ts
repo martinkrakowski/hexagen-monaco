@@ -1,0 +1,176 @@
+/**
+ * The Python SCIP adapter for `ImportEdgeExtractorPort`: a local, offline,
+ * bounded reader of a `scip-python` protobuf index. It reads exactly one file
+ * (the `--scip-index` path) under the repository root, never follows a symlink
+ * in any path component, and converts every failure into a typed refusal.
+ */
+
+import path from "node:path";
+import { safeReadBytesNoFollow } from "./safe-read.js";
+import {
+  MAX_SCIP_BYTES,
+  MAX_SCIP_MS,
+  decodeScipIndex,
+  extractScipPythonEdges,
+} from "./scip-wire.js";
+import {
+  readOwnProperty,
+  validatePlainOptions,
+  type ExtractorRefusal,
+  type ImportEdgeExtractorInput,
+  type ImportEdgeExtractorPort,
+  type ImportEdgeExtractorResult,
+} from "./port.js";
+
+export const PYTHON_EXTENSIONS: ReadonlySet<string> = new Set(["py", "pyi"]);
+
+const refusal = (
+  code: ExtractorRefusal["code"],
+  reason: string,
+): ExtractorRefusal => ({
+  collected: false,
+  code,
+  path: "scip-python-extractor",
+  reason,
+});
+
+export function createScipPythonExtractor(options: {
+  scipIndexPath: string;
+  maxScipBytes?: number;
+  maxScipMs?: number;
+}): ImportEdgeExtractorPort {
+  const checked = validatePlainOptions(options, "scip-python-extractor");
+  if (!checked.ok) {
+    return {
+      id: "scip-python",
+      readExtensions: PYTHON_EXTENSIONS,
+      async extract(): Promise<ImportEdgeExtractorResult> {
+        return checked;
+      },
+    };
+  }
+  const record = checked.value;
+  const pathRead = readOwnProperty(
+    record,
+    "scipIndexPath",
+    "scip-python-extractor",
+  );
+  if (!pathRead.ok) {
+    return {
+      id: "scip-python",
+      readExtensions: PYTHON_EXTENSIONS,
+      async extract(): Promise<ImportEdgeExtractorResult> {
+        return pathRead;
+      },
+    };
+  }
+  if (typeof pathRead.value !== "string" || pathRead.value === "") {
+    return {
+      id: "scip-python",
+      readExtensions: PYTHON_EXTENSIONS,
+      async extract(): Promise<ImportEdgeExtractorResult> {
+        return refusal(
+          "HOSTILE_INPUT",
+          "scipIndexPath must be a non-empty string",
+        );
+      },
+    };
+  }
+  if ((pathRead.value as string).includes("\u0000")) {
+    return {
+      id: "scip-python",
+      readExtensions: PYTHON_EXTENSIONS,
+      async extract(): Promise<ImportEdgeExtractorResult> {
+        return refusal("HOSTILE_INPUT", "scipIndexPath contains a NUL byte");
+      },
+    };
+  }
+  const maxScipBytes =
+    typeof record.maxScipBytes === "number" && record.maxScipBytes > 0
+      ? record.maxScipBytes
+      : MAX_SCIP_BYTES;
+  const maxScipMs =
+    typeof record.maxScipMs === "number" && record.maxScipMs > 0
+      ? record.maxScipMs
+      : MAX_SCIP_MS;
+  const scipIndexPath = pathRead.value as string;
+  return {
+    id: "scip-python",
+    readExtensions: PYTHON_EXTENSIONS,
+    async extract(
+      input: ImportEdgeExtractorInput,
+    ): Promise<ImportEdgeExtractorResult> {
+      if (input.now() - input.start > maxScipMs) {
+        return refusal(
+          "BOUNDS_EXCEEDED",
+          "time budget exhausted before reading",
+        );
+      }
+      // The index path is resolved under the repository root and may not
+      // escape it: an absolute path is used as given, a relative one is
+      // anchored at the root.
+      const absolute = path.isAbsolute(scipIndexPath)
+        ? path.normalize(scipIndexPath)
+        : path.resolve(input.root, scipIndexPath);
+      const resolvedRoot = path.resolve(input.root);
+      const relative = path.relative(resolvedRoot, absolute);
+      if (
+        relative === "" ||
+        relative.startsWith("..") ||
+        path.isAbsolute(relative)
+      ) {
+        return refusal(
+          "HOSTILE_INPUT",
+          "scip index path is not inside the repository root",
+        );
+      }
+      const read = await safeReadBytesNoFollow(
+        resolvedRoot,
+        relative,
+        maxScipBytes,
+      );
+      if (!read.ok) {
+        if (read.why === "too-large") {
+          return refusal(
+            "BOUNDS_EXCEEDED",
+            `scip index larger than ${maxScipBytes} bytes`,
+          );
+        }
+        // Unreadable (missing is not a thing here): refused, never treated as
+        // an empty index.
+        return refusal(
+          "HOSTILE_INPUT",
+          `scip index ${scipIndexPath} is not a readable regular file`,
+        );
+      }
+      if (read.bytes.length === 0) {
+        return refusal("MALFORMED_SCIP", "scip index file is empty");
+      }
+      const remainingMs = maxScipMs - (input.now() - input.start);
+      if (remainingMs <= 0) {
+        return refusal(
+          "BOUNDS_EXCEEDED",
+          "time budget exhausted before decoding",
+        );
+      }
+      const decoded = decodeScipIndex(read.bytes, {
+        maxMs: Math.min(remainingMs, maxScipMs),
+        now: input.now,
+        start: input.start,
+      });
+      if (!decoded.ok) return decoded;
+      const extracted = extractScipPythonEdges(decoded.index, {
+        now: input.now,
+        start: input.start,
+        maxMs: Math.min(remainingMs, maxScipMs),
+      });
+      if (!extracted.collected) return extracted;
+      return {
+        collected: true,
+        readExtensions: PYTHON_EXTENSIONS,
+        edges: extracted.edges,
+        unresolved: extracted.unresolved,
+      };
+    },
+  };
+}
