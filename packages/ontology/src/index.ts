@@ -211,3 +211,24 @@ export type {
   ProposeEntitiesOptions,
   DiscoveryCommandRunner,
 } from "./core/EntityProposals.js";
+export {
+  issueCertificate,
+  verifyCertificate,
+  serializeCertificate,
+  serializeCertificateVerification,
+  MAX_CERTIFICATE_CHECKS,
+  MAX_CERTIFICATE_BUDGET_MS,
+  MAX_DIGEST_LENGTH,
+} from "./core/CertificationCertificate.js";
+export type {
+  CertificationCertificate,
+  CertificateCheckName,
+  CertificateCheckRecord,
+  CertificateElementKind,
+  CertificateElementRef,
+  CertificateOptions,
+  CertificateVerificationCheckResult,
+  CertificateVerificationReport,
+  CertificateVerificationStatus,
+  DigestFn,
+} from "./core/CertificationCertificate.js";
