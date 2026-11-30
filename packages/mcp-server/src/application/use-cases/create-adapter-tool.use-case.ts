@@ -18,7 +18,10 @@ export class CreateAdapterToolUseCase implements CreateAdapterToolPort {
 
   async execute(input: CreateAdapterInput): Promise<CreateAdapterOutput> {
     assertSafeProposalIdentifier(input.port_name, "port_name");
-    assertSafeProposalIdentifier(input.infrastructure_name, "infrastructure_name");
+    assertSafeProposalIdentifier(
+      input.infrastructure_name,
+      "infrastructure_name",
+    );
 
     if (!/Port$/.test(input.port_name)) {
       throw new Error("port_name must end with 'Port' (e.g., 'PaymentPort')");
