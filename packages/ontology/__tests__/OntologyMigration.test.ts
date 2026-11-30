@@ -1118,6 +1118,42 @@ describe("OntologyMigration — link and enum emission (fix round 2)", () => {
     expect(error.message).toContain('"customer_project"');
   });
 
+  it("UNCHANGED links refuse a NEW property claiming their FK column on the holder table", () => {
+    // HAS_PROJECT (Customer->Project one_to_many) is unchanged and owns the
+    // FK column project.customer_id; the newly added Project.customer_id
+    // property would emit ADD COLUMN for a column the link already created
+    // in the live schema — refused as a collision, before any property
+    // diff runs.
+    const hasProject = LINK({ name: "HAS_PROJECT" });
+    const from = linksDoc(BASE, [hasProject]);
+    const toProject = minimalEntity("Project", {
+      id: { type: "uuid" },
+      status: { type: "enum", enum_values: ["open", "closed"] },
+      customer_id: { type: "uuid" },
+    });
+    const to = linksDoc([CUSTOMER, toProject, ITEM], [hasProject]);
+    const error = expectErr(diff(from, to), "DUPLICATE_NAME");
+    expect(error.path).toBe("links[HAS_PROJECT]");
+    expect(error.message).toContain('"customer_id"');
+    expect(error.message).toContain('table "project"');
+  });
+
+  it("UNCHANGED links refuse a NEW entity claiming their junction table name", () => {
+    // PAIR (m2m Customer<->Project) is unchanged and owns the junction
+    // customer_project; the added CustomerProject entity maps to the same
+    // table id — its CREATE TABLE would collide with the live junction —
+    // so the ENTITY claim is refused as a collision.
+    const pair = LINK({ name: "PAIR", cardinality: "many_to_many" });
+    const from = linksDoc(BASE, [pair]);
+    const to = linksDoc(
+      [...BASE, minimalEntity("CustomerProject", { name: { type: "string" } })],
+      [pair],
+    );
+    const error = expectErr(diff(from, to), "DUPLICATE_NAME");
+    expect(error.path).toBe("entities[CustomerProject]");
+    expect(error.message).toContain('"customer_project"');
+  });
+
   it("dropping an entity together with its link skips the redundant column drop and emits the junction drop before the entity drop", () => {
     // Column form: Project is dropped AND the FK column holder is Project —
     // the ALTER TABLE ... DROP COLUMN is redundant with DROP TABLE project.
