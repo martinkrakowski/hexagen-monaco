@@ -43,7 +43,13 @@ import type {
   Result,
   Validated,
 } from "./OntologyAst.js";
-import { OntologyCodecError, err, markValidated, ok } from "./OntologyAst.js";
+import {
+  OntologyCodecError,
+  err,
+  isValidated,
+  markValidated,
+  ok,
+} from "./OntologyAst.js";
 
 /** Longest fragment of an untrusted string an error message repeats. */
 export const MAX_ECHO_LENGTH = 64;
@@ -2473,11 +2479,11 @@ function copyLeafArray(
 
 /** Unwrap the branded wrapper through its descriptor — never `doc.value`. */
 function validatedValue(doc: Validated<OntologyDocument>): OntologyDocument {
-  if (typeof doc !== "object" || doc === null) {
+  if (!isValidated(doc)) {
     throw new OntologyCodecError(
       "HOSTILE_INPUT",
       "ontology",
-      "the validated wrapper is not an object",
+      "the validated wrapper is not registered",
     );
   }
   return ownFieldValue(doc, "value", "ontology") as OntologyDocument;
@@ -2925,6 +2931,7 @@ function normalizeInvariant(
         "value",
         `${path}.value`,
       ) as OntologyInvariant["value"],
+      path,
     ),
   };
 }
@@ -2933,15 +2940,58 @@ function normalizeInvariant(
  * Membership lists (`in` values) are order-insensitive sets, so their array
  * form is sorted deterministically to keep the canonical AST byte-stable
  * regardless of declaration order. Scalars are returned unchanged.
+ *
+ * Hardening: `null`, plain objects, and array-likes are refused through
+ * `inspectArrayShape` before any index read; every element is read through
+ * `ownFieldValue` (getters are never invoked) and must be a string or a
+ * finite number — nested arrays, objects, cyclic references, and non-finite
+ * numbers are refused with HOSTILE_INPUT at the exact element path.
  */
 function sortInvariantValue(
   value: OntologyInvariant["value"],
+  path: string,
 ): OntologyInvariant["value"] {
-  if (!Array.isArray(value)) return value;
-  return [...value].sort((a, b) => {
-    if (typeof a === "number" && typeof b === "number") return a - b;
-    return compareCodePoint(String(a), String(b));
-  });
+  if (value === null || typeof value === "object") {
+    const length = inspectArrayShape(value, `${path}.value`);
+    const sorted: (string | number)[] = [];
+    for (let i = 0; i < length; i++) {
+      const leaf = ownFieldValue(
+        value as object,
+        String(i),
+        `${path}.value[${i}]`,
+      );
+      if (
+        typeof leaf === "string" ||
+        (typeof leaf === "number" && Number.isFinite(leaf))
+      ) {
+        sorted.push(leaf);
+      } else {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          `${path}.value[${i}]`,
+          `invariant value element ${i} is not a string or finite number`,
+        );
+      }
+    }
+    return sorted.sort((a, b) => {
+      if (typeof a === "number" && typeof b === "number") return a - b;
+      return compareCodePoint(String(a), String(b));
+    });
+  }
+  if (
+    !(
+      typeof value === "string" ||
+      typeof value === "boolean" ||
+      (typeof value === "number" && Number.isFinite(value))
+    )
+  ) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      `${path}.value`,
+      "invariant value must be a string, boolean, finite number, or an array of them",
+    );
+  }
+  return value;
 }
 
 function invariantSortKey(invariant: OntologyInvariant): string {
@@ -2975,6 +3025,7 @@ function normalizeKineticAction(
     "invariants",
     `${path}.invariants`,
   ) as unknown[];
+  inspectArrayShape(invariantsRaw, `${path}.invariants`);
   const invariants: OntologyInvariant[] = [];
   for (let i = 0; i < invariantsRaw.length; i++) {
     invariants.push(
@@ -3133,6 +3184,7 @@ export function normalizeOntologyAst(
     "entities",
     "ontology.entities",
   ) as unknown[];
+  inspectArrayShape(entitiesRaw, "ontology.entities");
   const entities: OntologyEntity[] = [];
   for (let i = 0; i < entitiesRaw.length; i++) {
     entities.push(
@@ -3149,6 +3201,7 @@ export function normalizeOntologyAst(
   }
   entities.sort((a, b) => compareCodePoint(a.name, b.name));
   const linksRaw = ownFieldValue(ast, "links", "ontology.links") as unknown[];
+  inspectArrayShape(linksRaw, "ontology.links");
   const links: OntologyLink[] = [];
   for (let i = 0; i < linksRaw.length; i++) {
     links.push(
@@ -3164,6 +3217,7 @@ export function normalizeOntologyAst(
     "kinetic_actions",
     "ontology.kinetic_actions",
   ) as unknown[];
+  inspectArrayShape(actionsRaw, "ontology.kinetic_actions");
   const kineticActions: OntologyKineticAction[] = [];
   for (let i = 0; i < actionsRaw.length; i++) {
     kineticActions.push(
