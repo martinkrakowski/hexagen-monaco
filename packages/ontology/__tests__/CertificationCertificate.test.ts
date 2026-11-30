@@ -488,6 +488,33 @@ describe("CertificationCertificate golden snapshots", () => {
 // ---------------------------------------------------------------------------
 
 describe("CertificationCertificate refusals", () => {
+  it("verifies invalid when a recorded check failure is not overwritten by a passing recomputation", () => {
+    // Defect 2: verification never checked `record.passed`, so a certificate
+    // carrying `passed: false` for a built-in check could still report that
+    // check as "passed" (and overall "valid") whenever the recomputed check
+    // happened to pass. A recorded failure is authoritative.
+    const doc = decodeDoc(certifiedOntology());
+    const options = makeOptions();
+    const issued = expectOk<Record<string, unknown>>(
+      issueCertificate(doc, ENTITY_REF, options),
+    );
+    const checks = (issued.checks as Record<string, unknown>[]).map((record) =>
+      record.name === "element_certified"
+        ? { ...record, passed: false }
+        : record,
+    );
+    const forged = { ...issued, checks };
+    const report = expectOk<CertificateVerificationReport>(
+      verifyCertificate(doc, forged, options),
+    );
+    assert.equal(report.status, "invalid");
+    const certifiedCheck = report.checks.find(
+      (c) => c.name === "element_certified",
+    );
+    assert.ok(certifiedCheck);
+    assert.equal(certifiedCheck.status, "failed");
+  });
+
   it("refuses failed or empty digest output", () => {
     const doc = decodeDoc(certifiedOntology());
     for (const bad of [
@@ -516,8 +543,7 @@ describe("CertificationCertificate refusals", () => {
       }),
       "HOSTILE_INPUT",
       "digest",
-    );
-    // Throwing clock.
+    );    // Throwing clock.
     expectErr(
       issueCertificate(doc, ENTITY_REF, {
         isProxy,
@@ -527,6 +553,108 @@ describe("CertificationCertificate refusals", () => {
         },
       }),
       "HOSTILE_INPUT",
+      "timeout",
+    );
+  });
+
+  it("refuses a digest port returning a throwing Result without throwing", () => {
+    // Defect 1: runDigest read `success`, `error.message`, and `value` of the
+    // port's returned object directly. A returned object with a throwing
+    // getter (or a hostile proxy) let the exception escape, violating the
+    // exported functions' no-throw contract.
+    const doc = decodeDoc(certifiedOntology());
+    const hostileResult = new Proxy(
+      {},
+      {
+        get(): never {
+          throw new Error("result boom");
+        },
+      },
+    );
+    // A getter that throws on property access.
+    const throwingGetter = (): unknown => {
+      const out: Record<string, unknown> = {};
+      Object.defineProperty(out, "success", {
+        get() {
+          throw new Error("success getter boom");
+        },
+        enumerable: true,
+      });
+      return out;
+    };
+    for (const bad of [
+      (): unknown => hostileResult,
+      throwingGetter,
+      // A Result whose `error.message` accessor throws.
+      (): unknown => {
+        const errLike: Record<string, unknown> = { success: false };
+        Object.defineProperty(errLike, "error", {
+          get() {
+            throw new Error("error getter boom");
+          },
+          enumerable: true,
+        });
+        return errLike;
+      },
+      // A Result whose `value` accessor throws.
+      (): unknown => {
+        const okLike: Record<string, unknown> = { success: true };
+        Object.defineProperty(okLike, "value", {
+          get() {
+            throw new Error("value getter boom");
+          },
+          enumerable: true,
+        });
+        return okLike;
+      },
+    ]) {
+      const result = issueCertificate(doc, ENTITY_REF, {
+        isProxy,
+        digest: bad,
+      });
+      assert.equal(result.success, false, "expected an err result");
+      const error = (result as { error: OntologyCodecError }).error;
+      assert.ok(error instanceof OntologyCodecError);
+      assert.ok(
+        error.code === "HOSTILE_INPUT" || error.code === "MALFORMED_ONTOLOGY",
+        `expected HOSTILE_INPUT or MALFORMED_ONTOLOGY, got ${error.code}`,
+      );
+      assert.equal(error.path, "digest");
+    }
+  });
+
+  it("refuses an operation whose final digest exceeds the clock budget", () => {
+    // Defect 3: the last clock-budget checks happened before subsequent digest
+    // calls, so a slow digest port could push the operation past
+    // MAX_CERTIFICATE_BUDGET_MS and still return success.
+    const doc = decodeDoc(certifiedOntology());
+    // First call builds the clock; the digest port itself consumes budget, so
+    // report the overrun on the second checkBudget read (after the final
+    // digest).
+    let calls = 0;
+    const now = (): number => {
+      calls += 1;
+      if (calls === 1) return 0;
+      return MAX_CERTIFICATE_BUDGET_MS + 1;
+    };
+    expectErr(
+      issueCertificate(doc, ENTITY_REF, { isProxy, digest: sha256, now }),
+      "BOUNDS_EXCEEDED",
+      "timeout",
+    );
+    // verifyCertificate path.
+    const issued = expectOk<Record<string, unknown>>(
+      issueCertificate(doc, ENTITY_REF, makeOptions()),
+    );
+    let verifyCalls = 0;
+    const verifyNow = (): number => {
+      verifyCalls += 1;
+      if (verifyCalls === 1) return 0;
+      return MAX_CERTIFICATE_BUDGET_MS + 1;
+    };
+    expectErr(
+      verifyCertificate(doc, issued, { isProxy, digest: sha256, now: verifyNow }),
+      "BOUNDS_EXCEEDED",
       "timeout",
     );
   });

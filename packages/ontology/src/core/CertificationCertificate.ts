@@ -809,18 +809,60 @@ function runDigest(
     );
   }
   if (out !== null && typeof out === "object") {
-    const maybeResult = out as Result<string, OntologyCodecError>;
-    if (maybeResult.success === false) {
+    // Inspect the Result-shaped return value with own data descriptors ONLY,
+    // inside a try/catch: a throwing getter or a hostile proxy must never let
+    // an exception escape runDigest (the no-throw contract of every exported
+    // function).
+    let success: unknown;
+    let value: unknown;
+    let error: unknown;
+    let reflectionThrew = false;
+    try {
+      const successDesc = Object.getOwnPropertyDescriptor(out, "success");
+      success =
+        successDesc === undefined || "get" in successDesc || "set" in successDesc
+          ? undefined
+          : successDesc.value;
+      const valueDesc = Object.getOwnPropertyDescriptor(out, "value");
+      value =
+        valueDesc === undefined || "get" in valueDesc || "set" in valueDesc
+          ? undefined
+          : valueDesc.value;
+      const errorDesc = Object.getOwnPropertyDescriptor(out, "error");
+      error =
+        errorDesc === undefined || "get" in errorDesc || "set" in errorDesc
+          ? undefined
+          : errorDesc.value;
+    } catch {
+      reflectionThrew = true;
+    }
+    if (reflectionThrew) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "digest",
+          `reflection threw while inspecting the digest port result at ${path}`,
+        ),
+      );
+    }
+    if (success === false) {
+      let message = "unknown error";
+      try {
+        const m = (error as { message?: unknown } | undefined)?.message;
+        if (typeof m === "string") message = m;
+      } catch {
+        // reading a hostile error message must not throw either
+      }
       return err(
         new OntologyCodecError(
           "MALFORMED_ONTOLOGY",
           "digest",
-          `the injected digest port refused the canonical input at ${path}: ${safeEcho(maybeResult.error.message)}`,
+          `the injected digest port refused the canonical input at ${path}: ${safeEcho(message)}`,
         ),
       );
     }
-    if (maybeResult.success === true) {
-      out = maybeResult.value;
+    if (success === true) {
+      out = value;
     }
   }
   if (typeof out !== "string" || out.length === 0) {
@@ -943,6 +985,12 @@ export function issueCertificate(
     "certificate_digest",
   );
   if (!certificateDigest.success) return certificateDigest;
+  // Budget check AFTER the final digest: a slow digest port must not push the
+  // operation over MAX_CERTIFICATE_BUDGET_MS and still return success.
+  if (clock !== undefined) {
+    const budget = checkBudget(clock);
+    if (!budget.success) return budget;
+  }
   return ok(
     Object.freeze({
       schema_version: "1.0",
@@ -1198,6 +1246,12 @@ export function verifyCertificate(
     "certificate_digest",
   );
   if (!recomputedCertificateDigest.success) return recomputedCertificateDigest;
+  // Budget check AFTER the final digest: a slow digest port must not push the
+  // operation over MAX_CERTIFICATE_BUDGET_MS and still return success.
+  if (clock !== undefined) {
+    const budget = checkBudget(clock);
+    if (!budget.success) return budget;
+  }
   const certificateDigestMatches =
     recomputedCertificateDigest.value === decoded.value.certificate_digest;
 
@@ -1234,7 +1288,11 @@ export function verifyCertificate(
     }
     const recomputed = builtInByName.get(record.name);
     const recomputedDigest = recomputedDigests.get(record.name) ?? "";
-    if (!recomputed?.passed) {
+    // A recorded failure is authoritative: a built-in check recorded with
+    // `passed !== true` makes the certificate invalid even when the recomputed
+    // check would pass now (the failing state must never be silently re-run to
+    // a pass). Recomputation alone never upgrades a recorded failure.
+    if (record.passed !== true || !recomputed?.passed) {
       checkResults.push(
         Object.freeze({
           name: record.name,
