@@ -70,4 +70,18 @@ export interface ManifestWritePort {
   removeContext(
     command: RemoveContextCommand,
   ): Promise<Result<{ removed: boolean }>>;
+  // Optional read-only checks: they run the same validation and manifest
+  // reads as the matching remove* methods but never write. Optional so
+  // existing test doubles keep satisfying the interface.
+  validateRemovePort?(
+    command: RemovePortCommand,
+  ): Promise<
+    Result<{ valid: boolean; wouldRemove: boolean; errors: string[] }>
+  >;
+  validateRemoveAdapter?(
+    command: RemoveAdapterCommand,
+  ): Promise<Result<{ valid: boolean; errors: string[] }>>;
+  validateRemoveDependency?(
+    command: RemoveDependencyCommand,
+  ): Promise<Result<{ valid: boolean; errors: string[] }>>;
 }
