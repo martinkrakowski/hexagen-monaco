@@ -90,7 +90,7 @@ describe("remove tools", () => {
           context_name: "",
           dry_run: false,
         }),
-      /required/,
+      /name is required/,
     );
   });
 });

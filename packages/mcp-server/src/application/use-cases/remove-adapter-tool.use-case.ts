@@ -14,6 +14,11 @@ import {
   requireOptionalBoolean,
   requireString,
 } from "./removal-input-guards.js";
+import {
+  assertContextName,
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 
 export class RemoveAdapterToolUseCase implements RemoveAdapterToolPort {
   constructor(
@@ -38,6 +43,9 @@ export class RemoveAdapterToolUseCase implements RemoveAdapterToolPort {
       "adapter_name",
       "port_name",
     ]);
+    assertContextName(context_name, "context_name");
+    assertSafeProposalIdentifier(adapter_name, "adapter_name");
+    assertSafeProposalIdentifier(port_name, "port_name");
     const dry_run = requireOptionalBoolean(input, "dry_run");
 
     if (dry_run === true) {
@@ -69,12 +77,7 @@ export class RemoveAdapterToolUseCase implements RemoveAdapterToolPort {
       };
     }
 
-    if (
-      !this.transactionManager ||
-      typeof this.transactionManager?.begin !== "function"
-    ) {
-      throw new Error("TransactionManagerPort.begin is required");
-    }
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "remove-adapter",

@@ -15,6 +15,11 @@ import {
   requirePortDirection,
   requireString,
 } from "./removal-input-guards.js";
+import {
+  assertContextName,
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 
 export class RemovePortToolUseCase implements RemovePortToolPort {
   constructor(
@@ -34,6 +39,8 @@ export class RemovePortToolUseCase implements RemovePortToolPort {
     ]);
     const direction = requirePortDirection(input, "direction");
     const dry_run = requireOptionalBoolean(input, "dry_run");
+    assertContextName(context_name, "context_name");
+    assertSafeProposalIdentifier(port_name, "port_name");
 
     if (dry_run === true) {
       // Dry-run runs the same manifest checks the accept path would run,
@@ -73,6 +80,8 @@ export class RemovePortToolUseCase implements RemovePortToolPort {
         message: `Dry-run successful. Port ${port_name} can be removed from ${context_name}.`,
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "remove-port",

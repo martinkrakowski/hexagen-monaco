@@ -3,6 +3,10 @@ import {
   PENDING_MANIFEST_MUTATION_KEY,
   type PendingManifestMutation,
 } from "../pending-manifest-mutation.js";
+import {
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 import type {
   ScaffoldModuleInput,
   ScaffoldModuleOutput,
@@ -18,9 +22,7 @@ export class ScaffoldModuleToolUseCase implements ScaffoldModuleToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
 
   async execute(input: ScaffoldModuleInput): Promise<ScaffoldModuleOutput> {
-    if (!input.name.trim()) {
-      throw new Error("name is required");
-    }
+    assertSafeProposalIdentifier(input.name, "name");
 
     if (input.dry_run ?? false) {
       return {
@@ -30,6 +32,8 @@ export class ScaffoldModuleToolUseCase implements ScaffoldModuleToolPort {
         registeredInManifest: false,
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "scaffold-module",

@@ -9,30 +9,10 @@ import type {
   CreateContextOutput,
   CreateContextToolPort,
 } from "../ports/in/create-context-tool.port.js";
-
-function validateContextName(name: string): {
-  valid: boolean;
-  errors: string[];
-} {
-  const errors: string[] = [];
-
-  if (!name.trim()) {
-    errors.push("name is required");
-  } else if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(name)) {
-    errors.push("name must be lowercase kebab-case (e.g., 'user-management')");
-  } else if (name.length < 3) {
-    errors.push("name must be at least 3 characters");
-  } else if (name.length > 50) {
-    errors.push("name must be less than 50 characters");
-  }
-
-  const reserved = ["shared", "core", "root", "system"];
-  if (reserved.includes(name.toLowerCase())) {
-    errors.push(`cannot use reserved name '${name}'`);
-  }
-
-  return { valid: errors.length === 0, errors };
-}
+import {
+  assertPendingProposalCapacity,
+  validateContextName,
+} from "../proposal-guards.js";
 
 export class CreateContextToolUseCase implements CreateContextToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
@@ -60,6 +40,8 @@ export class CreateContextToolUseCase implements CreateContextToolPort {
         message: `Dry-run successful. Context '${input.name}' can be created as ${input.type}.`,
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "create-context",

@@ -8,14 +8,16 @@ import type {
   RemoveContextOutput,
   RemoveContextToolPort,
 } from "../ports/in/remove-context-tool.port.js";
+import {
+  assertContextName,
+  assertPendingProposalCapacity,
+} from "../proposal-guards.js";
 
 export class RemoveContextToolUseCase implements RemoveContextToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
 
   async execute(input: RemoveContextInput): Promise<RemoveContextOutput> {
-    if (!input.context_name.trim()) {
-      throw new Error("context_name is required");
-    }
+    assertContextName(input.context_name, "context_name");
 
     if (input.dry_run ?? false) {
       return {
@@ -24,6 +26,8 @@ export class RemoveContextToolUseCase implements RemoveContextToolPort {
         message: `Dry-run successful. Context ${input.context_name} can be removed.`,
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "remove-context",

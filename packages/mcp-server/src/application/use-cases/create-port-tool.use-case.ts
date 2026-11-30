@@ -8,14 +8,17 @@ import type {
   CreatePortOutput,
   CreatePortToolPort,
 } from "../ports/in/create-port-tool.port.js";
+import {
+  assertPendingProposalCapacity,
+  assertSafeProposalIdentifier,
+} from "../proposal-guards.js";
 
 export class CreatePortToolUseCase implements CreatePortToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
 
   async execute(input: CreatePortInput): Promise<CreatePortOutput> {
-    if (!input.domain_name.trim() || !input.port_name.trim()) {
-      throw new Error("domain_name and port_name are required");
-    }
+    assertSafeProposalIdentifier(input.domain_name, "domain_name");
+    assertSafeProposalIdentifier(input.port_name, "port_name");
 
     if (input.dry_run ?? false) {
       return {
@@ -23,6 +26,8 @@ export class CreatePortToolUseCase implements CreatePortToolPort {
         message: `Dry-run successful. Port ${input.port_name} can be created in ${input.domain_name}.`,
       };
     }
+
+    assertPendingProposalCapacity(this.transactionManager);
 
     const mutation: PendingManifestMutation = {
       kind: "create-port",
