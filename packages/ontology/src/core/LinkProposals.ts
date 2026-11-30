@@ -762,13 +762,13 @@ export function proposeLinks(
     if (!snapResult.success) return snapResult;
     return proposeLinksInner(docResult.value, snapResult.value, options);
   } catch (cause) {
-    if (cause instanceof OntologyCodecError) return err(cause);
-    // Formatting the caught value must never throw either: a hostile value
-    // can carry a throwing `message` getter or a throwing
-    // `Symbol.toPrimitive`, so the formatting runs inside its own guard and
-    // falls back to a constant message.
+    // Every check on the caught value must be guarded: `instanceof` reads the
+    // prototype chain, so a Proxy whose `getPrototypeOf` trap throws would make
+    // this handler throw. The check runs inside the same guarded region as the
+    // formatting, which falls back to the typed HOSTILE_INPUT error.
     let detail: string;
     try {
+      if (cause instanceof OntologyCodecError) return err(cause);
       detail = cause instanceof Error ? cause.message : String(cause);
     } catch {
       detail = "an unreadable thrown value";

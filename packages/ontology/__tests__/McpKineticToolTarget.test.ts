@@ -839,7 +839,7 @@ describe("McpKineticToolTarget — fail-closed refusals", () => {
     );
   });
 
-  it("validates_in_list_values_element_by_element_with_MALFORMED_ONTOLOGY", () => {
+  it("validates_in_list_values_element_by_element_with_HOSTILE_INPUT", () => {
     // `[true]` — every element must be a string or a finite number.
     const booleanElement = markValidated(
       kineticDoc([

@@ -383,6 +383,34 @@ describe("OntologyInputValidation", () => {
     expectErr(result, "HOSTILE_INPUT", "proposeLinks");
   });
 
+  it("returns_typed_hostile_input_when_the_caught_value_is_a_proxy_with_a_throwing_getPrototypeOf_trap", () => {
+    const decoded = decodeSchemaSnapshot(snapshotRaw(), { isProxy });
+    assert.equal(decoded.success, true);
+    if (!decoded.success) return;
+
+    // A thrown Proxy whose `getPrototypeOf` trap throws: the catch handler of
+    // the proposal entry point runs `instanceof OntologyCodecError`, which
+    // reads the prototype chain, so the check itself must be guarded. The
+    // handler must never throw and must return the typed HOSTILE_INPUT error.
+    const doc = docWith();
+    const hostileProxy: unknown = new Proxy(
+      {},
+      {
+        getPrototypeOf(): never {
+          throw new Error("getPrototypeOf boom");
+        },
+      },
+    );
+    Object.defineProperty(doc, "entities", {
+      get() {
+        throw hostileProxy;
+      },
+      enumerable: true,
+    });
+    const result = proposeLinks(markValidated(doc), decoded.value);
+    expectErr(result, "HOSTILE_INPUT", "proposeLinks");
+  });
+
   it("preserves_byte_identical_canonical_serialization_for_customer_project_fixture", async () => {
     const source = await readFile(FIXTURE_PATH, "utf8");
     const decoded = decodeOntologySource(source, {
