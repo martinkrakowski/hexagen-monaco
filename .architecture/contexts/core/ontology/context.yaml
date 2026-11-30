@@ -83,6 +83,10 @@ layers:
       - serializeEntityProposalReview
       - EntityProposal
       - EntityProposalReviewDocument
+      - MAX_DISCOVERY_FILES
+      - MAX_DISCOVERY_SOURCE_BYTES
+      - ParseSqlDdlOptions
+      - parseSqlDdlToSchemaSnapshot
   infrastructure:
     adapters:
       - decodeOntologyFromNode
@@ -90,5 +94,7 @@ layers:
       - toEditorPreviewFiles
       - checkOntologyDiskDrift
       - OntologyDiskDriftOptions
+      - readSqlDdlSnapshotFromNode
+      - ReadSqlDdlSnapshotOptions
 depends_on: []
 plane: core
