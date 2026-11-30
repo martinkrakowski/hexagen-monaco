@@ -22,6 +22,19 @@ const SIMPLE_DDL = [
 ].join("\n");
 
 describe("parseSqlDdlToSchemaSnapshot", () => {
+  it("refuses qualified column names in column definitions", () => {
+    const result = parseSqlDdlToSchemaSnapshot(
+      "test",
+      "CREATE TABLE t (x.a INTEGER);",
+    );
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error).toBeInstanceOf(OntologyCodecError);
+    expect(result.error.code).toBe("UNSUPPORTED_TYPE");
+    // The qualified prefix must never be silently stripped and echoed.
+    expect(result.error.message).not.toContain("x.a");
+  });
+
   it("parses the supported CREATE TABLE subset deterministically", () => {
     const result = parseSqlDdlToSchemaSnapshot("test", SIMPLE_DDL);
     expect(result.success).toBe(true);

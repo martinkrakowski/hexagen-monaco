@@ -426,6 +426,37 @@ function readQualifiedName(
   return ok(name);
 }
 
+/**
+ * Read a single unqualified identifier. Qualified names (`a.b`) are outside
+ * the supported column grammar, so a dot is refused with a typed error
+ * instead of silently keeping only the final name segment.
+ */
+function readUnqualifiedName(
+  stream: TokenStream,
+  context: string,
+): Result<string> {
+  const first = stream.next();
+  if (first === undefined || first.kind !== "word") {
+    return fail("MALFORMED_ONTOLOGY", "sql", `expected a name in ${context}`);
+  }
+  const dot = stream.peek();
+  if (dot !== undefined && dot.kind === "punct" && dot.text === ".") {
+    return fail(
+      "UNSUPPORTED_TYPE",
+      "sql",
+      `qualified column names are outside the supported DDL subset at ${context}`,
+    );
+  }
+  if (!NAME_RE.test(first.text)) {
+    return fail(
+      "MALFORMED_ONTOLOGY",
+      "sql",
+      `name at ${context} fails ^[A-Za-z][A-Za-z0-9_]{0,62}$`,
+    );
+  }
+  return ok(first.text);
+}
+
 function refuseUnsupportedClause(clause: string): Result<never> {
   return fail(
     "UNSUPPORTED_TYPE",
@@ -712,7 +743,7 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
     }
 
     // Column definition.
-    const colRes = readQualifiedName(stream, "column definition");
+    const colRes = readUnqualifiedName(stream, "column definition");
     if (!colRes.success) return colRes;
     const columnName = colRes.value;
     if (columnNames.has(columnName)) {

@@ -71,27 +71,16 @@ function openError(cause: unknown, field: string): OntologyCodecError {
 }
 
 /**
- * Pin and read one DDL file through a descriptor opened with `O_NOFOLLOW`,
+ * Read one DDL file's contents through an already-pinned descriptor,
  * refusing non-regular files and enforcing the cumulative byte budget both
  * via `fstat` before allocation and via the bounded chunked read itself.
  */
-async function readDdlFilePinned(
+async function readFromPinnedHandle(
+  handle: FileHandle,
   filePath: string,
   budget: { total: number },
 ): Promise<Result<string, OntologyCodecError>> {
-  if (O_NOFOLLOW === undefined) {
-    return hostile(
-      filePath,
-      `${filePath} cannot be opened safely: O_NOFOLLOW is unavailable on this platform (refusing to open without symlink protection)`,
-    );
-  }
-  let handle: FileHandle;
-  try {
-    handle = await open(filePath, constants.O_RDONLY | O_NOFOLLOW);
-  } catch (cause) {
-    return err(openError(cause, filePath));
-  }
-  try {
+  {
     let st: Awaited<ReturnType<FileHandle["stat"]>>;
     try {
       st = await handle.stat();
@@ -143,9 +132,45 @@ async function readDdlFilePinned(
     }
     budget.total = total;
     return ok(Buffer.concat(chunks).toString("utf8"));
-  } finally {
-    await handle.close();
   }
+}
+
+/**
+ * Pin and read one DDL file through a descriptor opened with `O_NOFOLLOW`.
+ * Closing the descriptor is itself a reflective operation on hostile input:
+ * a rejecting `close()` is mapped to a typed `HOSTILE_INPUT` refusal and
+ * never allowed to escape as a thrown rejection.
+ */
+async function readDdlFilePinned(
+  filePath: string,
+  budget: { total: number },
+): Promise<Result<string, OntologyCodecError>> {
+  if (O_NOFOLLOW === undefined) {
+    return hostile(
+      filePath,
+      `${filePath} cannot be opened safely: O_NOFOLLOW is unavailable on this platform (refusing to open without symlink protection)`,
+    );
+  }
+  let handle: FileHandle;
+  try {
+    handle = await open(filePath, constants.O_RDONLY | O_NOFOLLOW);
+  } catch (cause) {
+    return err(openError(cause, filePath));
+  }
+  const readResult = await readFromPinnedHandle(handle, filePath, budget);
+  try {
+    await handle.close();
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        filePath,
+        `${filePath} descriptor could not be closed: ${detail}`,
+      ),
+    );
+  }
+  return readResult;
 }
 
 /**
@@ -209,8 +234,23 @@ export async function readSqlDdlSnapshotFromNode(
     else useCustomClock = desc.value;
   }
 
-  // files: dense, non-empty array of clean path strings.
-  if (!Array.isArray(files)) {
+  // files: dense, non-empty array of clean path strings. Every reflective
+  // and array operation is wrapped: a hostile proxy may throw from any trap,
+  // and every throw must become a typed refusal, never a thrown rejection.
+  let filesIsArray: boolean;
+  try {
+    filesIsArray = Array.isArray(files);
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "files",
+        `Array.isArray(files) threw during reflection: ${detail}`,
+      ),
+    );
+  }
+  if (!filesIsArray) {
     return err(
       new OntologyCodecError(
         "MALFORMED_ONTOLOGY",
@@ -219,7 +259,20 @@ export async function readSqlDdlSnapshotFromNode(
       ),
     );
   }
-  if (files.length === 0) {
+  let fileCount: number;
+  try {
+    fileCount = (files as unknown[]).length;
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "files",
+        `reading files.length threw during reflection: ${detail}`,
+      ),
+    );
+  }
+  if (fileCount === 0) {
     return err(
       new OntologyCodecError(
         "MALFORMED_ONTOLOGY",
@@ -228,7 +281,7 @@ export async function readSqlDdlSnapshotFromNode(
       ),
     );
   }
-  if (files.length > MAX_DISCOVERY_FILES) {
+  if (fileCount > MAX_DISCOVERY_FILES) {
     return err(
       new OntologyCodecError(
         "BOUNDS_EXCEEDED",
@@ -237,7 +290,11 @@ export async function readSqlDdlSnapshotFromNode(
       ),
     );
   }
-  for (let i = 0; i < files.length; i++) {
+  // Snapshot each descriptor's value into a local array during validation so
+  // no later read touches the caller's object again (proxy `get` traps are
+  // never invoked after this point).
+  const filePaths: string[] = [];
+  for (let i = 0; i < fileCount; i++) {
     let entry: unknown;
     try {
       const desc = Object.getOwnPropertyDescriptor(files, i);
@@ -288,6 +345,7 @@ export async function readSqlDdlSnapshotFromNode(
         ),
       );
     }
+    filePaths.push(entry);
   }
 
   // source: optional, bounded, never derived from a filesystem path.
@@ -344,8 +402,8 @@ export async function readSqlDdlSnapshotFromNode(
 
   const contents: string[] = [];
   const budget = { total: 0 };
-  for (let i = 0; i < files.length; i++) {
-    const readResult = await readDdlFilePinned(files[i] as string, budget);
+  for (const filePath of filePaths) {
+    const readResult = await readDdlFilePinned(filePath, budget);
     if (!readResult.success) return readResult;
     contents.push(readResult.value);
   }

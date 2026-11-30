@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { FileHandle } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OntologyCodecError } from "../src/core/OntologyAst.js";
 import { serializeBriefJson } from "../src/core/WorkOrderTarget.js";
@@ -320,5 +321,76 @@ describe("readSqlDdlSnapshotFromNode", () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.source).toBe("custom-source");
+  });
+
+  it("reads files only from the validated descriptor snapshot, never re-reading files[i]", async () => {
+    const file = write("proxy-get.sql", GOOD_DDL);
+    // A proxy whose `get` trap throws for index reads: descriptor validation
+    // (getOwnPropertyDescriptor) passes, so the old code that re-read
+    // `files[i]` afterwards threw out of the adapter. The snapshot taken
+    // during validation must be used instead, and the trap never invoked.
+    const hostile = new Proxy([file] as string[], {
+      get(target, prop) {
+        if (prop === "0") throw new Error("hostile get trap");
+        return Reflect.get(target, prop);
+      },
+    });
+    const result = await readSqlDdlSnapshotFromNode({ files: hostile });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.value.tables.map((t) => t.name)).toEqual(["items"]);
+  });
+
+  it("refuses a files proxy whose length read throws with a typed HOSTILE_INPUT error", async () => {
+    const file = write("proxy-length.sql", GOOD_DDL);
+    const hostile = new Proxy([file] as string[], {
+      get(target, prop) {
+        if (prop === "length") throw new Error("hostile length trap");
+        return Reflect.get(target, prop);
+      },
+    });
+    const result = await readSqlDdlSnapshotFromNode({ files: hostile });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("HOSTILE_INPUT");
+      expect(result.error.path).toBe("files");
+    }
+  });
+
+  it("refuses a descriptor whose close rejects instead of letting the rejection escape", async () => {
+    const file = write("close-boom.sql", GOOD_DDL);
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        open: async (path: string, flags: number) => {
+          const real = await actual.open(path, flags);
+          return {
+            stat: real.stat.bind(real),
+            read: real.read.bind(real),
+            close: async () => {
+              throw new Error("close boom");
+            },
+          } as unknown as FileHandle;
+        },
+      };
+    });
+    try {
+      vi.resetModules();
+      const { readSqlDdlSnapshotFromNode: readWithBadClose } =
+        await import("../src/adapters/node/sqlDdl.js");
+      const result = await readWithBadClose({ files: [file] });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        // instanceof is meaningless here: resetModules re-evaluates the
+        // OntologyAst module, so the error's class is a fresh binding.
+        expect(result.error.code).toBe("HOSTILE_INPUT");
+        expect(result.error.path).toBe(file);
+      }
+    } finally {
+      vi.doUnmock("node:fs/promises");
+      vi.resetModules();
+    }
   });
 });
