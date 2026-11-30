@@ -105,7 +105,9 @@ describe("McpToolTarget — positive composition", () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.map((f) => f.path)).toEqual(["mcp-read-tools.json"]);
-    expect(result.value[0].content).toBe(readFileSync(READ_SNAPSHOT_URL, "utf8"));
+    expect(result.value[0].content).toBe(
+      readFileSync(READ_SNAPSHOT_URL, "utf8"),
+    );
     // No approval-gate artefacts anywhere in the emitted content.
     for (const file of result.value) {
       expect(file.content).not.toContain("approvalGate");
@@ -125,9 +127,9 @@ describe("McpToolTarget — positive composition", () => {
       expect(shuffled.success).toBe(true);
       if (!plain.success || !shuffled.success) return;
       expect(shuffled.value).toEqual(plain.value);
-      expect(
-        shuffled.value.map((f) => f.path),
-      ).toEqual([...plain.value.map((f) => f.path)].sort());
+      expect(shuffled.value.map((f) => f.path)).toEqual(
+        [...plain.value.map((f) => f.path)].sort(),
+      );
     }
   });
 });
@@ -136,7 +138,10 @@ describe("McpToolTarget — options refusals", () => {
   it("refuses_non_object_options_with_HOSTILE_INPUT", () => {
     const doc = decodeFixture();
     for (const bad of [undefined, null, 42, "options", [], [{}]]) {
-      const direct = compileMcpTools(doc, bad as unknown as McpToolTargetOptions);
+      const direct = compileMcpTools(
+        doc,
+        bad as unknown as McpToolTargetOptions,
+      );
       expectErr(direct, "HOSTILE_INPUT");
       if (direct.success) return;
       expect((direct.error as OntologyCodecError).path).toBe("options");
@@ -146,11 +151,15 @@ describe("McpToolTarget — options refusals", () => {
           bad as unknown as McpToolTargetOptions,
         );
       } catch (cause) {
-        throw new Error(`construction threw on ${String(bad)}: ${String(cause)}`);
+        throw new Error(
+          `construction threw on ${String(bad)}: ${String(cause)}`,
+        );
       }
-      const viaEmitter = (constructed as {
-        emit: (d: Validated<OntologyDocument>) => unknown;
-      }).emit(doc) as { success: boolean; error?: unknown };
+      const viaEmitter = (
+        constructed as {
+          emit: (d: Validated<OntologyDocument>) => unknown;
+        }
+      ).emit(doc) as { success: boolean; error?: unknown };
       expectErr(viaEmitter, "HOSTILE_INPUT");
       if (viaEmitter.success) return;
       expect((viaEmitter.error as OntologyCodecError).path).toBe("options");
@@ -209,8 +218,15 @@ describe("McpToolTarget — options refusals", () => {
 
   it("refuses_proxy_or_invalid_detector_options_with_HOSTILE_INPUT", () => {
     const doc = decodeFixture();
+    // Proxy options bag whose detector flags only the Proxy itself, so the
+    // missing-detector and type checks pass and validation reaches and
+    // exercises the Proxy gate over the options bag itself.
+    const proxyOptions = new Proxy({}, {});
+    Object.assign(proxyOptions, {
+      isProxy: (candidate: unknown) => candidate === proxyOptions,
+    });
     const cases: unknown[] = [
-      new Proxy({}, {}), // Proxy options bag
+      proxyOptions,
       {}, // isProxy missing
       { isProxy: "not-a-function" }, // non-function detector
       { isProxy: () => true }, // detector that claims everything is a Proxy
@@ -223,9 +239,9 @@ describe("McpToolTarget — options refusals", () => {
     for (const bad of cases) {
       const direct = compileMcpTools(doc, bad as McpToolTargetOptions);
       expectErr(direct, "HOSTILE_INPUT");
-      const viaEmitter = createMcpToolEmitter(
-        bad as McpToolTargetOptions,
-      ).emit(doc);
+      const viaEmitter = createMcpToolEmitter(bad as McpToolTargetOptions).emit(
+        doc,
+      );
       expectErr(viaEmitter, "HOSTILE_INPUT");
     }
   });
@@ -280,10 +296,9 @@ describe("McpToolTarget — document refusals propagate", () => {
       ],
     ];
     for (const [, doc] of cases) {
-      const direct = compileMcpTools(
-        doc as Validated<OntologyDocument>,
-        { isProxy: types.isProxy },
-      );
+      const direct = compileMcpTools(doc as Validated<OntologyDocument>, {
+        isProxy: types.isProxy,
+      });
       expectErr(direct, "HOSTILE_INPUT");
       const viaEmitter = emitter().emit(doc as Validated<OntologyDocument>);
       expectErr(viaEmitter, "HOSTILE_INPUT");
