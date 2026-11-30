@@ -246,6 +246,38 @@ describe("McpToolTarget — options refusals", () => {
     }
   });
 
+  it("refuses_revoked_proxy_options_with_HOSTILE_INPUT", () => {
+    // A revoked Proxy makes Array.isArray (and any other reflection) throw a
+    // native TypeError before the validator's own try/catch blocks. Both
+    // entry points must fail closed with HOSTILE_INPUT, never throw.
+    const doc = decodeFixture();
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const direct = compileMcpTools(
+      doc,
+      revoked.proxy as unknown as McpToolTargetOptions,
+    );
+    expectErr(direct, "HOSTILE_INPUT");
+    if (direct.success) return;
+    expect((direct.error as OntologyCodecError).path).toBe("options");
+    let constructed: unknown;
+    try {
+      constructed = createMcpToolEmitter(
+        revoked.proxy as unknown as McpToolTargetOptions,
+      );
+    } catch (cause) {
+      throw new Error(`construction threw on revoked proxy: ${String(cause)}`);
+    }
+    const viaEmitter = (
+      constructed as {
+        emit: (d: Validated<OntologyDocument>) => unknown;
+      }
+    ).emit(doc) as { success: boolean; error?: unknown };
+    expectErr(viaEmitter, "HOSTILE_INPUT");
+    if (viaEmitter.success) return;
+    expect((viaEmitter.error as OntologyCodecError).path).toBe("options");
+  });
+
   it("refuses_unknown_profile_with_HOSTILE_INPUT", () => {
     const doc = decodeFixture();
     for (const profile of ["admin", 123, true, null]) {

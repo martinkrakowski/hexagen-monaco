@@ -9,9 +9,7 @@
 // a typed `Result<..., OntologyCodecError>` — fail closed. Zero `node:*`
 // imports; fully pure and environment-agnostic.
 
-import {
-  compareCodePoint,
-} from "./OntologyCodec.js";
+import { compareCodePoint } from "./OntologyCodec.js";
 import {
   type IsProxyDetector,
   type OntologyCodecError,
@@ -22,16 +20,9 @@ import {
   ok,
   type Validated,
 } from "./OntologyAst.js";
-import {
-  createMcpReadToolEmitter,
-} from "./McpReadToolTarget.js";
-import {
-  createMcpKineticToolEmitter,
-} from "./McpKineticToolTarget.js";
-import type {
-  EmittedFile,
-  TargetEmitterPort,
-} from "./TargetEmitterPort.js";
+import { createMcpReadToolEmitter } from "./McpReadToolTarget.js";
+import { createMcpKineticToolEmitter } from "./McpKineticToolTarget.js";
+import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
 
 /** Emission profile: `"default"` emits read + kinetic tools; `"read-only"`
  * emits only read tools and suppresses every kinetic / approval artefact. */
@@ -61,22 +52,38 @@ export function validateMcpToolOptions(
   { readonly isProxy: IsProxyDetector; readonly profile: McpToolProfile },
   OntologyCodecError
 > {
-  if (
-    options === undefined ||
-    options === null ||
-    typeof options !== "object" ||
-    Array.isArray(options)
-  ) {
+  // The whole shape probe — including `typeof` and `Array.isArray` — is
+  // wrapped: a REVOKED Proxy throws a native TypeError on ANY operation,
+  // including `Array.isArray(revokedProxy)`. Such an options bag must be
+  // refused as HOSTILE_INPUT at `path`, never allowed to throw.
+  try {
+    if (
+      options === undefined ||
+      options === null ||
+      typeof options !== "object" ||
+      Array.isArray(options)
+    ) {
+      return err(
+        new OntologyCodecErrorCtor(
+          "HOSTILE_INPUT",
+          path,
+          `${path} must be a plain object, not ${
+            options === null
+              ? "null"
+              : Array.isArray(options)
+                ? "an array"
+                : typeof options
+          }`,
+        ),
+      );
+    }
+  } catch (cause) {
     return err(
       new OntologyCodecErrorCtor(
         "HOSTILE_INPUT",
         path,
-        `${path} must be a plain object, not ${
-          options === null
-            ? "null"
-            : Array.isArray(options)
-              ? "an array"
-              : typeof options
+        `reflection threw while inspecting ${path} (revoked Proxy): ${
+          cause instanceof Error ? cause.message : String(cause)
         }`,
       ),
     );
@@ -214,9 +221,7 @@ export function compileMcpTools(
   if (profile === "read-only") {
     return ok(
       Object.freeze(
-        [...readResult.value].sort((a, b) =>
-          compareCodePoint(a.path, b.path),
-        ),
+        [...readResult.value].sort((a, b) => compareCodePoint(a.path, b.path)),
       ),
     );
   }
