@@ -599,7 +599,7 @@ describe("grant enforcement on removal transactions", () => {
 });
 
 describe("context removal accepts the kebab-case name create-context accepts", () => {
-  it("removes a kebab-case context created by create-context", async () => {
+  it("accepts the same kebab-case context name for removal as create-context", async () => {
     const tm = new CountingTransactionManager();
     const create = new CreateContextToolUseCase(tm);
     const created = await create.execute({
