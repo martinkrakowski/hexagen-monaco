@@ -13,7 +13,11 @@ import {
   type OntologyCodecErrorCode,
   type Result,
 } from "./OntologyAst.js";
-import { compareCodePoint, MAX_STRING_LENGTH, safeEcho } from "./OntologyCodec.js";
+import {
+  compareCodePoint,
+  MAX_STRING_LENGTH,
+  safeEcho,
+} from "./OntologyCodec.js";
 import {
   buildClock,
   checkBudget,
@@ -50,13 +54,21 @@ export function readParseSqlDdlOptions(
   options: unknown,
 ): Result<ParseSqlDdlOptions> {
   if (options === undefined) return ok({});
-  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+  if (
+    options === null ||
+    typeof options !== "object" ||
+    Array.isArray(options)
+  ) {
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         "options",
         `options must be a plain object, not ${
-          options === null ? "null" : Array.isArray(options) ? "an array" : typeof options
+          options === null
+            ? "null"
+            : Array.isArray(options)
+              ? "an array"
+              : typeof options
         }`,
       ),
     );
@@ -127,7 +139,11 @@ export function readParseSqlDdlOptions(
   });
 }
 
-function fail(code: OntologyCodecErrorCode, path: string, message: string): Result<never> {
+function fail(
+  code: OntologyCodecErrorCode,
+  path: string,
+  message: string,
+): Result<never> {
   return err(new OntologyCodecError(code, path, message));
 }
 
@@ -146,8 +162,15 @@ export function utf8ByteLengthBounded(text: string, limit: number): number {
     if (code < 0x80) bytes += 1;
     else if (code < 0x800) bytes += 2;
     else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i++; // skip the low surrogate of the pair
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++; // skip the low surrogate of the pair
+      } else {
+        // Unpaired high surrogate: its UTF-8 encoding is the 3-byte
+        // replacement character (U+FFFD), not a 4-byte pair.
+        bytes += 3;
+      }
     } else bytes += 3;
     if (bytes > limit) return bytes;
   }
@@ -175,7 +198,11 @@ function stripCommentsAndSplit(sql: string): Result<string[]> {
       let j = i + 1;
       for (;;) {
         if (j >= len) {
-          return fail("MALFORMED_ONTOLOGY", "sql", "unterminated string literal in SQL input");
+          return fail(
+            "MALFORMED_ONTOLOGY",
+            "sql",
+            "unterminated string literal in SQL input",
+          );
         }
         if (sql[j] === "'") {
           if (sql[j + 1] === "'") {
@@ -198,7 +225,11 @@ function stripCommentsAndSplit(sql: string): Result<string[]> {
     if (c === "/" && sql[i + 1] === "*") {
       const end = sql.indexOf("*/", i + 2);
       if (end === -1) {
-        return fail("MALFORMED_ONTOLOGY", "sql", "unterminated block comment in SQL input");
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "unterminated block comment in SQL input",
+        );
       }
       i = end + 2;
       current += " ";
@@ -216,11 +247,13 @@ function stripCommentsAndSplit(sql: string): Result<string[]> {
     i++;
   }
   if (current.trim().length > 0) {
-    return fail("MALFORMED_ONTOLOGY", "sql", "trailing garbage after the final SQL statement");
+    return fail(
+      "MALFORMED_ONTOLOGY",
+      "sql",
+      "trailing garbage after the final SQL statement",
+    );
   }
-  const trimmed = statements
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+  const trimmed = statements.map((s) => s.trim()).filter((s) => s.length > 0);
   if (trimmed.length === 0) {
     return fail("MALFORMED_ONTOLOGY", "sql", "empty or comment-only SQL input");
   }
@@ -252,7 +285,11 @@ function tokenize(statement: string): Result<Token[]> {
       let j = i + 1;
       for (;;) {
         if (j >= len) {
-          return fail("MALFORMED_ONTOLOGY", "sql", "unterminated string literal in SQL statement");
+          return fail(
+            "MALFORMED_ONTOLOGY",
+            "sql",
+            "unterminated string literal in SQL statement",
+          );
         }
         if (statement[j] === "'") {
           if (statement[j + 1] === "'") {
@@ -371,7 +408,11 @@ function readQualifiedName(
     stream.next();
     const second = stream.next();
     if (second === undefined || second.kind !== "word") {
-      return fail("MALFORMED_ONTOLOGY", "sql", `expected a name after "." in ${context}`);
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        `expected a name after "." in ${context}`,
+      );
     }
     name = second.text; // schema prefix is stripped
   }
@@ -400,8 +441,16 @@ function skipDefaultExpression(stream: TokenStream): Result<null> {
     const t = stream.peek();
     if (t === undefined) {
       return depth === 0
-        ? fail("MALFORMED_ONTOLOGY", "sql", "unexpected end of statement in DEFAULT expression")
-        : fail("MALFORMED_ONTOLOGY", "sql", "unbalanced parentheses in DEFAULT expression");
+        ? fail(
+            "MALFORMED_ONTOLOGY",
+            "sql",
+            "unexpected end of statement in DEFAULT expression",
+          )
+        : fail(
+            "MALFORMED_ONTOLOGY",
+            "sql",
+            "unbalanced parentheses in DEFAULT expression",
+          );
     }
     if (t.kind === "punct") {
       if (t.text === "(") {
@@ -431,18 +480,29 @@ function skipDefaultExpression(stream: TokenStream): Result<null> {
     stream.next();
   }
   if (depth !== 0) {
-    return fail("MALFORMED_ONTOLOGY", "sql", "unbalanced parentheses in DEFAULT expression");
+    return fail(
+      "MALFORMED_ONTOLOGY",
+      "sql",
+      "unbalanced parentheses in DEFAULT expression",
+    );
   }
   return ok(null);
 }
 
-function parseColumnList(stream: TokenStream, context: string): Result<string[]> {
+function parseColumnList(
+  stream: TokenStream,
+  context: string,
+): Result<string[]> {
   const columns: string[] = [];
   stream.next(); // consume "("
   for (;;) {
     const t = stream.next();
     if (t === undefined || t.kind !== "word") {
-      return fail("MALFORMED_ONTOLOGY", "sql", `expected a column name in ${context}`);
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        `expected a column name in ${context}`,
+      );
     }
     if (!NAME_RE.test(t.text)) {
       return fail(
@@ -454,11 +514,19 @@ function parseColumnList(stream: TokenStream, context: string): Result<string[]>
     columns.push(t.text);
     const sep = stream.next();
     if (sep === undefined || sep.kind !== "punct") {
-      return fail("MALFORMED_ONTOLOGY", "sql", `expected "," or ")" in ${context}`);
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        `expected "," or ")" in ${context}`,
+      );
     }
     if (sep.text === ")") break;
     if (sep.text !== ",") {
-      return fail("MALFORMED_ONTOLOGY", "sql", `expected "," or ")" in ${context}`);
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        `expected "," or ")" in ${context}`,
+      );
     }
   }
   return ok(columns);
@@ -526,7 +594,11 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
   for (;;) {
     const t = stream.peek();
     if (t === undefined) {
-      return fail("MALFORMED_ONTOLOGY", "sql", "unterminated CREATE TABLE body");
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        "unterminated CREATE TABLE body",
+      );
     }
     if (t.kind === "punct" && t.text === ")") {
       stream.next();
@@ -537,18 +609,32 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
       continue;
     }
     if (t.kind !== "word") {
-      return fail("MALFORMED_ONTOLOGY", "sql", "unexpected token in CREATE TABLE body");
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        "unexpected token in CREATE TABLE body",
+      );
     }
 
     // Table-level constraints.
     if (t.upper === "PRIMARY") {
       stream.next();
-      const keyRes = stream.expectWord("KEY", "table-level PRIMARY KEY constraint");
+      const keyRes = stream.expectWord(
+        "KEY",
+        "table-level PRIMARY KEY constraint",
+      );
       if (!keyRes.success) return keyRes;
       if (primaryKey !== undefined) {
-        return fail("MALFORMED_ONTOLOGY", "sql", "multiple PRIMARY KEY clauses in one table");
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "multiple PRIMARY KEY clauses in one table",
+        );
       }
-      const colsRes = parseColumnList(stream, "table-level PRIMARY KEY constraint");
+      const colsRes = parseColumnList(
+        stream,
+        "table-level PRIMARY KEY constraint",
+      );
       if (!colsRes.success) return colsRes;
       primaryKey = colsRes.value;
       const onRes = refuseReferentialAction(stream);
@@ -557,7 +643,10 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
     }
     if (t.upper === "FOREIGN") {
       stream.next();
-      const keyRes = stream.expectWord("KEY", "table-level FOREIGN KEY constraint");
+      const keyRes = stream.expectWord(
+        "KEY",
+        "table-level FOREIGN KEY constraint",
+      );
       if (!keyRes.success) return keyRes;
       const colsRes = parseColumnList(stream, "FOREIGN KEY constraint");
       if (!colsRes.success) return colsRes;
@@ -594,7 +683,24 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
       stream.next();
       const nameTok = stream.next();
       if (nameTok === undefined || nameTok.kind !== "word") {
-        return fail("MALFORMED_ONTOLOGY", "sql", "expected a constraint name after CONSTRAINT");
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "expected a constraint name after CONSTRAINT",
+        );
+      }
+      const body = stream.peek();
+      if (body === undefined || body.kind !== "word") {
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          `constraint "${nameTok.text}" has no supported PRIMARY KEY or FOREIGN KEY body`,
+        );
+      }
+      if (body.upper !== "PRIMARY" && body.upper !== "FOREIGN") {
+        return refuseUnsupportedClause(
+          `CONSTRAINT ${nameTok.text} ${body.upper}`,
+        );
       }
       continue; // named constraint body handled on the next loop iteration
     }
@@ -651,7 +757,11 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
         else if (tok.text === ")") {
           parenDepth--;
           if (parenDepth < 0) {
-            return fail("MALFORMED_ONTOLOGY", "sql", "unbalanced parentheses in column type");
+            return fail(
+              "MALFORMED_ONTOLOGY",
+              "sql",
+              "unbalanced parentheses in column type",
+            );
           }
         }
       } else {
@@ -674,10 +784,18 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
       }
     }
     if (parenDepth !== 0) {
-      return fail("MALFORMED_ONTOLOGY", "sql", "unbalanced parentheses in column type");
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        "unbalanced parentheses in column type",
+      );
     }
     if (typeText.length === 0) {
-      return fail("MALFORMED_ONTOLOGY", "sql", `missing type in column "${columnName}"`);
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        `missing type in column "${columnName}"`,
+      );
     }
     if (typeText.length > MAX_STRING_LENGTH) {
       return fail(
@@ -693,7 +811,11 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
       if (ct === undefined) break;
       if (ct.kind === "punct" && (ct.text === "," || ct.text === ")")) break;
       if (ct.kind !== "word") {
-        return fail("MALFORMED_ONTOLOGY", "sql", "unexpected token in column constraints");
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "unexpected token in column constraints",
+        );
       }
       if (ct.upper === "NOT") {
         stream.next();
@@ -707,10 +829,17 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
         if (!refused.success) return refused;
       } else if (ct.upper === "PRIMARY") {
         stream.next();
-        const keyRes = stream.expectWord("KEY", "inline PRIMARY KEY constraint");
+        const keyRes = stream.expectWord(
+          "KEY",
+          "inline PRIMARY KEY constraint",
+        );
         if (!keyRes.success) return keyRes;
         if (primaryKey !== undefined) {
-          return fail("MALFORMED_ONTOLOGY", "sql", "multiple PRIMARY KEY clauses in one table");
+          return fail(
+            "MALFORMED_ONTOLOGY",
+            "sql",
+            "multiple PRIMARY KEY clauses in one table",
+          );
         }
         primaryKey = [columnName];
       } else if (ct.upper === "UNIQUE") {
@@ -778,7 +907,11 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
 
   const trailing = stream.peek();
   if (trailing !== undefined) {
-    return fail("MALFORMED_ONTOLOGY", "sql", "trailing tokens after the CREATE TABLE body");
+    return fail(
+      "MALFORMED_ONTOLOGY",
+      "sql",
+      "trailing tokens after the CREATE TABLE body",
+    );
   }
 
   // Dangling PRIMARY KEY / FOREIGN KEY columns are malformed, not silently kept.
@@ -803,7 +936,9 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
     }
   }
 
-  const sortedColumns = [...columns].sort((a, b) => compareCodePoint(a.name, b.name));
+  const sortedColumns = [...columns].sort((a, b) =>
+    compareCodePoint(a.name, b.name),
+  );
   const table: SchemaTable = {
     name: tableName,
     columns: sortedColumns,
@@ -844,10 +979,18 @@ export function parseSqlDdlToSchemaSnapshot(
   const { now } = optionsResult.value;
 
   if (typeof source !== "string" || source.length === 0) {
-    return fail("MALFORMED_ONTOLOGY", "source", "source must be a non-empty string");
+    return fail(
+      "MALFORMED_ONTOLOGY",
+      "source",
+      "source must be a non-empty string",
+    );
   }
   if (source.includes("\0")) {
-    return fail("MALFORMED_ONTOLOGY", "source", "source must not contain NUL bytes");
+    return fail(
+      "MALFORMED_ONTOLOGY",
+      "source",
+      "source must not contain NUL bytes",
+    );
   }
   if (source.length > MAX_STRING_LENGTH) {
     return fail(
@@ -884,11 +1027,17 @@ export function parseSqlDdlToSchemaSnapshot(
   const tables: SchemaTable[] = [];
   const tableNames = new Set<string>();
   for (const statement of statements) {
-    const perStatementBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    const perStatementBudget = checkBudget(
+      clock,
+      MAX_PARSE_BUDGET_MS,
+      "timeout",
+    );
     if (!perStatementBudget.success) return perStatementBudget;
     const tokensResult = tokenize(statement);
     if (!tokensResult.success) return tokensResult;
-    const parsed = parseCreateTableStatement(new TokenStream(tokensResult.value));
+    const parsed = parseCreateTableStatement(
+      new TokenStream(tokensResult.value),
+    );
     if (!parsed.success) return parsed;
     const table = parsed.value.table;
     if (tableNames.has(table.name)) {

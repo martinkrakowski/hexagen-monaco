@@ -8,7 +8,12 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { err, ok, OntologyCodecError, type Result } from "../../core/OntologyAst.js";
+import {
+  err,
+  ok,
+  OntologyCodecError,
+  type Result,
+} from "../../core/OntologyAst.js";
 import { MAX_STRING_LENGTH } from "../../core/OntologyCodec.js";
 import {
   MAX_DISCOVERY_TABLES,
@@ -27,7 +32,10 @@ import { compareCodePoint } from "../../core/OntologyCodec.js";
 /** Chunk size for bounded reads from a pinned descriptor. */
 const READ_CHUNK_BYTES = 64 * 1024;
 
-const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+// Fail closed: if the platform does not expose `O_NOFOLLOW`, opening without
+// it would follow symlinks, which the adapter refuses by contract.
+const O_NOFOLLOW: number | undefined =
+  typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : undefined;
 
 /** Options for `readSqlDdlSnapshotFromNode`. */
 export interface ReadSqlDdlSnapshotOptions {
@@ -41,7 +49,10 @@ export interface ReadSqlDdlSnapshotOptions {
   readonly useCustomClock?: boolean;
 }
 
-function hostile(field: string, message: string): Result<never, OntologyCodecError> {
+function hostile(
+  field: string,
+  message: string,
+): Result<never, OntologyCodecError> {
   return err(new OntologyCodecError("HOSTILE_INPUT", field, message));
 }
 
@@ -68,6 +79,12 @@ async function readDdlFilePinned(
   filePath: string,
   budget: { total: number },
 ): Promise<Result<string, OntologyCodecError>> {
+  if (O_NOFOLLOW === undefined) {
+    return hostile(
+      filePath,
+      `${filePath} cannot be opened safely: O_NOFOLLOW is unavailable on this platform (refusing to open without symlink protection)`,
+    );
+  }
   let handle: FileHandle;
   try {
     handle = await open(filePath, constants.O_RDONLY | O_NOFOLLOW);
@@ -221,16 +238,38 @@ export async function readSqlDdlSnapshotFromNode(
     );
   }
   for (let i = 0; i < files.length; i++) {
-    if (!Object.prototype.hasOwnProperty.call(files, i)) {
+    let entry: unknown;
+    try {
+      const desc = Object.getOwnPropertyDescriptor(files, i);
+      if (desc === undefined) {
+        return err(
+          new OntologyCodecError(
+            "MALFORMED_ONTOLOGY",
+            "files",
+            `files is sparse at index ${i}`,
+          ),
+        );
+      }
+      if (desc.get !== undefined || desc.set !== undefined) {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            `files[${i}]`,
+            `files[${i}] must be a plain own value, not an accessor`,
+          ),
+        );
+      }
+      entry = desc.value;
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
       return err(
         new OntologyCodecError(
-          "MALFORMED_ONTOLOGY",
-          "files",
-          `files is sparse at index ${i}`,
+          "HOSTILE_INPUT",
+          `files[${i}]`,
+          `reading files[${i}] threw during reflection: ${detail}`,
         ),
       );
     }
-    const entry: unknown = files[i];
     if (typeof entry !== "string" || entry.length === 0) {
       return err(
         new OntologyCodecError(

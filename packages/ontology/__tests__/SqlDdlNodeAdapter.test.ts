@@ -3,15 +3,19 @@
 // Node adapter tests for readSqlDdlSnapshotFromNode: options/files
 // validation, O_NOFOLLOW, bounded reads, and deterministic merging.
 
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OntologyCodecError } from "../src/core/OntologyAst.js";
 import { serializeBriefJson } from "../src/core/WorkOrderTarget.js";
-import {
-  readSqlDdlSnapshotFromNode,
-} from "../src/adapters/node/sqlDdl.js";
+import { readSqlDdlSnapshotFromNode } from "../src/adapters/node/sqlDdl.js";
 import {
   MAX_DISCOVERY_FILES,
   MAX_DISCOVERY_SOURCE_BYTES,
@@ -51,9 +55,7 @@ describe("readSqlDdlSnapshotFromNode", () => {
         throw new Error("boom");
       },
     };
-    const accessor = await readSqlDdlSnapshotFromNode(
-      throwingGetter as never,
-    );
+    const accessor = await readSqlDdlSnapshotFromNode(throwingGetter as never);
     expect(accessor.success).toBe(false);
     if (!accessor.success) {
       expect(accessor.error.code).toBe("HOSTILE_INPUT");
@@ -120,6 +122,67 @@ describe("readSqlDdlSnapshotFromNode", () => {
     }
   });
 
+  it("refuses accessor and throwing-reflection file entries", async () => {
+    const accessorFiles: string[] = ["", "", ""];
+    Object.defineProperty(accessorFiles, 0, {
+      get() {
+        return "/etc/passwd";
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    const accessor = await readSqlDdlSnapshotFromNode({
+      files: accessorFiles,
+    });
+    expect(accessor.success).toBe(false);
+    if (!accessor.success) {
+      expect(accessor.error).toBeInstanceOf(OntologyCodecError);
+      expect(accessor.error.code).toBe("HOSTILE_INPUT");
+      expect(accessor.error.path).toBe("files[0]");
+    }
+    const throwingFiles: string[] = ["", ""];
+    Object.defineProperty(throwingFiles, 0, {
+      get() {
+        throw new Error("boom");
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    const throwing = await readSqlDdlSnapshotFromNode({ files: throwingFiles });
+    expect(throwing.success).toBe(false);
+    if (!throwing.success) {
+      expect(throwing.error.code).toBe("HOSTILE_INPUT");
+      expect(throwing.error.path).toBe("files[0]");
+    }
+  });
+
+  it("fails closed when O_NOFOLLOW is unavailable on the platform", async () => {
+    const file = write("nofollow.sql", GOOD_DDL);
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      return {
+        ...actual,
+        constants: { ...actual.constants, O_NOFOLLOW: undefined },
+      };
+    });
+    try {
+      vi.resetModules();
+      const { readSqlDdlSnapshotFromNode: readWithoutNofollow } =
+        await import("../src/adapters/node/sqlDdl.js");
+      const result = await readWithoutNofollow({ files: [file] });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        // instanceof is meaningless here: resetModules re-evaluates the
+        // OntologyAst module, so the error's class is a fresh binding.
+        expect(result.error.code).toBe("HOSTILE_INPUT");
+        expect(result.error.path).toBe(file);
+      }
+    } finally {
+      vi.doUnmock("node:fs");
+      vi.resetModules();
+    }
+  });
+
   it("refuses unreadable or symlinked DDL file instead of treating as missing", async () => {
     const missing = join(dir, "does-not-exist.sql");
     const enoent = await readSqlDdlSnapshotFromNode({ files: [missing] });
@@ -143,7 +206,9 @@ describe("readSqlDdlSnapshotFromNode", () => {
     const locked = write("locked.sql", GOOD_DDL);
     chmodSync(locked, 0o000);
     try {
-      const lockedResult = await readSqlDdlSnapshotFromNode({ files: [locked] });
+      const lockedResult = await readSqlDdlSnapshotFromNode({
+        files: [locked],
+      });
       if (!lockedResult.success) {
         // On non-root hosts the open fails with EACCES; refuse as hostile.
         expect(lockedResult.error.code).toBe("HOSTILE_INPUT");
@@ -179,7 +244,9 @@ describe("readSqlDdlSnapshotFromNode", () => {
     }
 
     // Cumulative budget: each file is fine alone, the pair is refused.
-    const half = "-- pad\n".repeat(Math.ceil(MAX_DISCOVERY_SOURCE_BYTES * 0.6 / 7));
+    const half = "-- pad\n".repeat(
+      Math.ceil((MAX_DISCOVERY_SOURCE_BYTES * 0.6) / 7),
+    );
     const f1 = write("half1.sql", half);
     const f2 = write("half2.sql", half);
     const cumulative = await readSqlDdlSnapshotFromNode({ files: [f1, f2] });

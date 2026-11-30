@@ -13,6 +13,7 @@ import {
 import {
   MAX_DISCOVERY_SOURCE_BYTES,
   parseSqlDdlToSchemaSnapshot,
+  utf8ByteLengthBounded,
 } from "../src/core/SqlDdlReader.js";
 
 const SIMPLE_DDL = [
@@ -158,7 +159,11 @@ describe("parseSqlDdlToSchemaSnapshot", () => {
 
   it("refuses null, non-object, array, and throwing getter options in parseSqlDdlToSchemaSnapshot", () => {
     for (const bad of [null, 42, "nope", true, []]) {
-      const result = parseSqlDdlToSchemaSnapshot("test", SIMPLE_DDL, bad as never);
+      const result = parseSqlDdlToSchemaSnapshot(
+        "test",
+        SIMPLE_DDL,
+        bad as never,
+      );
       expect(result.success).toBe(false);
       if (result.success) continue;
       expect(result.error).toBeInstanceOf(OntologyCodecError);
@@ -181,7 +186,12 @@ describe("parseSqlDdlToSchemaSnapshot", () => {
   });
 
   it("refuses empty or comment-only SQL DDL input", () => {
-    for (const sql of ["", "   \n\t ", "-- only a comment", "/* only a block */"]) {
+    for (const sql of [
+      "",
+      "   \n\t ",
+      "-- only a comment",
+      "/* only a block */",
+    ]) {
       const result = parseSqlDdlToSchemaSnapshot("test", sql);
       expect(result.success).toBe(false);
       if (result.success) continue;
@@ -248,9 +258,15 @@ describe("parseSqlDdlToSchemaSnapshot", () => {
       ["CREATE TABLE /* unterminated", "MALFORMED_ONTOLOGY"],
       ["CREATE TABLE t (a TEXT DEFAULT 'unterminated", "MALFORMED_ONTOLOGY"],
       ["CREATE TABLE t (a INTEGER, a TEXT);", "DUPLICATE_NAME"],
-      ["CREATE TABLE t (a INTEGER); CREATE TABLE t (b TEXT);", "DUPLICATE_NAME"],
+      [
+        "CREATE TABLE t (a INTEGER); CREATE TABLE t (b TEXT);",
+        "DUPLICATE_NAME",
+      ],
       ["CREATE TABLE t (a INTEGER, PRIMARY KEY (missing));", "UNKNOWN_FIELD"],
-      ["CREATE TABLE t (a INTEGER, FOREIGN KEY (missing) REFERENCES u (id));", "UNKNOWN_FIELD"],
+      [
+        "CREATE TABLE t (a INTEGER, FOREIGN KEY (missing) REFERENCES u (id));",
+        "UNKNOWN_FIELD",
+      ],
       ["CREATE TABLE t (a INTEGER) extra", "MALFORMED_ONTOLOGY"],
       ["CREATE TABLE 9bad (a INTEGER);", "MALFORMED_ONTOLOGY"],
       ["CREATE TABLE t (a INTEGER); junk", "MALFORMED_ONTOLOGY"],
@@ -301,6 +317,50 @@ describe("parseSqlDdlToSchemaSnapshot", () => {
       expect(result.error.code).toBe("BOUNDS_EXCEEDED");
       expect(result.error.path).toBe("MAX_DISCOVERY_SOURCE_BYTES");
     }
+  });
+
+  it("counts unpaired surrogates at replacement encoding in the UTF-8 byte scan", () => {
+    // 524,288 unpaired high surrogates: UTF-8 replacement encoding is 3 bytes
+    // each (about 1.5 MiB), not 4 bytes per pretended pair (exactly 1 MiB).
+    const surrogates = "\ud800".repeat(524_288);
+    expect(
+      utf8ByteLengthBounded(surrogates, MAX_DISCOVERY_SOURCE_BYTES),
+    ).toBeGreaterThan(MAX_DISCOVERY_SOURCE_BYTES);
+    const paired = "\ud800\udc00".repeat(262_144);
+    expect(utf8ByteLengthBounded(paired, Number.MAX_SAFE_INTEGER)).toBe(
+      1_048_576,
+    );
+    const result = parseSqlDdlToSchemaSnapshot("test", surrogates);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.code).toBe("BOUNDS_EXCEEDED");
+      expect(result.error.path).toBe("MAX_DISCOVERY_SOURCE_BYTES");
+    }
+  });
+
+  it("refuses CONSTRAINT without a supported PRIMARY KEY or FOREIGN KEY body", () => {
+    const dangling = parseSqlDdlToSchemaSnapshot(
+      "test",
+      "CREATE TABLE t (a INTEGER, CONSTRAINT c);",
+    );
+    expect(dangling.success).toBe(false);
+    if (!dangling.success) {
+      expect(dangling.error.code).toBe("MALFORMED_ONTOLOGY");
+    }
+    const check = parseSqlDdlToSchemaSnapshot(
+      "test",
+      "CREATE TABLE t (a INTEGER, CONSTRAINT c CHECK (a > 0));",
+    );
+    expect(check.success).toBe(false);
+    if (!check.success) {
+      expect(check.error.code).toBe("UNSUPPORTED_TYPE");
+    }
+    // A named supported constraint still parses.
+    const named = parseSqlDdlToSchemaSnapshot(
+      "test",
+      "CREATE TABLE t (a INTEGER, CONSTRAINT pk PRIMARY KEY (a));",
+    );
+    expect(named.success).toBe(true);
   });
 
   it("refuses DDL parse on timeout or hostile clock", () => {
