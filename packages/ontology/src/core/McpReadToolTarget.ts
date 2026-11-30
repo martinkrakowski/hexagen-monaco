@@ -98,8 +98,6 @@ export interface McpReadToolDescriptor {
   readonly sensitivityGroup: string;
   /** Roles whose sensitivity-group list grants this entity, code-point sorted. */
   readonly allowedRoles: readonly string[];
-  /** Provenance citations, code-point sorted. */
-  readonly provenance: readonly string[];
   /** Provenance citation fields (D3 / reserved system columns). */
   readonly provenanceFields: readonly [
     "source_system",
@@ -551,9 +549,6 @@ function buildMcpReadTools(
         entity: entity.name,
         inputSchema: buildInputSchema(entity, path),
         name: toolName,
-        provenance: Object.freeze(
-          [...(entity.provenance ?? [])].sort(compareCodePoint),
-        ),
         provenanceFields: Object.freeze([
           "source_system",
           "source_record_id",

@@ -58,6 +58,9 @@ const transactionLifecycleDeps: TransactionLifecycleToolDependencies = {
           transactions: [TX],
           count: 1,
           filtered_by_status: input?.status,
+          total: 1,
+          limit: 50,
+          offset: 0,
         },
       };
     },
