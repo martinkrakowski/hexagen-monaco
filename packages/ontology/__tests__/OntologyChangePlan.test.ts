@@ -832,3 +832,69 @@ describe("serializeOntologyChangePlan refusals", () => {
     expect(invoked).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Regression: own-property lookups for hostile Object.prototype keys
+// ---------------------------------------------------------------------------
+
+describe("OntologyChangePlan own-property lookups", () => {
+  it("emits a destructive allowance when a field named toString is removed", () => {
+    const before = beforeDoc();
+    const afterEntity = (before.entities as Record<string, unknown>[]).find(
+      (e) => e.name === "Customer",
+    ) as Record<string, unknown>;
+    const props = {
+      ...(afterEntity.properties as Record<string, unknown>),
+    } as Record<string, unknown>;
+    delete props.legacy;
+    props["toString"] = { type: "string", certification_status: "certified" };
+    afterEntity.properties = props;
+    const after = JSON.parse(JSON.stringify(before)) as Record<string, unknown>;
+    const afterEntities = after.entities as Record<string, unknown>[];
+    const afterCustomer = afterEntities.find(
+      (e) => e.name === "Customer",
+    ) as Record<string, unknown>;
+    const afterProps = {
+      ...(afterCustomer.properties as Record<string, unknown>),
+    } as Record<string, unknown>;
+    Reflect.deleteProperty(afterProps, "toString");
+    afterCustomer.properties = afterProps;
+
+    const report = plan(decode(before), decode(after));
+    // The removed certified field must be reported (own-property lookup),
+    // not silently treated as still present via Object.prototype.toString.
+    expect(
+      report.certified_elements.some(
+        (e) =>
+          e.element_kind === "property" &&
+          e.name === "Customer.toString" &&
+          e.reason === "removed",
+      ),
+    ).toBe(true);
+    // And the destructive migration must be reported, not refused.
+    expect(
+      report.consequences.some((c) => c.kind === "new_destructive_migration"),
+    ).toBe(true);
+  });
+
+  it("does not throw when a role named toString is newly added", () => {
+    const before = beforeDoc();
+    const after = JSON.parse(JSON.stringify(before)) as Record<string, unknown>;
+    (
+      (after.access as { roles: Record<string, unknown> }).roles as Record<
+        string,
+        unknown
+      >
+    )["toString"] = ["general"];
+
+    const report = plan(decode(before), decode(after));
+    expect(
+      report.consequences.some(
+        (c) =>
+          c.kind === "widened_access_group" &&
+          c.subject === "toString" &&
+          c.detail.includes("new role"),
+      ),
+    ).toBe(true);
+  });
+});

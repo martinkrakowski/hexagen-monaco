@@ -428,7 +428,7 @@ function destructiveAllowances(
       continue;
     }
     for (const field of Object.keys(entity.properties)) {
-      if (!(field in afterEntity.properties)) {
+      if (!Object.hasOwn(afterEntity.properties, field)) {
         allowances.push({ entity: entity.name, field });
       }
     }
@@ -609,7 +609,9 @@ function diffCertifiedElements(
       ) {
         continue;
       }
-      const afterProp = afterProps[propKey];
+      const afterProp = Object.hasOwn(afterProps, propKey)
+        ? afterProps[propKey]
+        : undefined;
       if (afterProp === undefined) {
         entries.push({
           element_kind: "property",
@@ -712,7 +714,9 @@ function widenedAccessGroupConsequences(
   const beforeRoles = beforeDoc.access.roles;
   const afterRoles = afterDoc.access.roles;
   for (const role of Object.keys(afterRoles).sort(compareCodePoint)) {
-    const beforeGroups = beforeRoles[role] as readonly string[] | undefined;
+    const beforeGroups = Object.hasOwn(beforeRoles, role)
+      ? (beforeRoles[role] as readonly string[])
+      : undefined;
     const afterGroups = afterRoles[role] as readonly string[];
     if (beforeGroups === undefined) {
       if (afterGroups.length > 0) {
