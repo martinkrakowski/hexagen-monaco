@@ -289,7 +289,7 @@ describe("ontology answerability check (HXO10)", () => {
     );
     let proxyResult: unknown;
     expect(() => {
-      proxyResult = checkAnswerability(proxyThrowableDoc, FULL_QUERY);
+      proxyResult = checkAnswerability(proxyThrowableDoc, FULL_QUERY, "owner");
     }).not.toThrow();
     const proxyChecked = proxyResult as ReturnType<typeof checkAnswerability>;
     if (proxyChecked.success) throw new Error("proxy throwable doc accepted");
@@ -678,7 +678,11 @@ describe("ontology answerability check (HXO10)", () => {
     revoke();
     let result: unknown;
     expect(() => {
-      result = checkAnswerability(doc, proxy as unknown as AnswerabilityQuery);
+      result = checkAnswerability(
+        doc,
+        proxy as unknown as AnswerabilityQuery,
+        "owner",
+      );
     }).not.toThrow();
     const checked = result as ReturnType<typeof checkAnswerability>;
     if (checked.success) throw new Error("revoked proxy accepted");
@@ -699,7 +703,7 @@ describe("ontology answerability check (HXO10)", () => {
     for (const trap of ["get", "ownKeys", "getOwnPropertyDescriptor"]) {
       let result: unknown;
       expect(() => {
-        result = checkAnswerability(doc, withTrap(trap));
+        result = checkAnswerability(doc, withTrap(trap), "owner");
       }).not.toThrow();
       const checked = result as ReturnType<typeof checkAnswerability>;
       if (checked.success) throw new Error(`trap ${String(trap)} accepted`);
@@ -720,9 +724,11 @@ describe("ontology answerability check (HXO10)", () => {
       } as ProxyHandler<Record<string, unknown>>);
       let result: unknown;
       expect(() => {
-        result = checkAnswerability(doc, [
-          itemProxy,
-        ] as unknown as AnswerabilityQuery);
+        result = checkAnswerability(
+          doc,
+          [itemProxy] as unknown as AnswerabilityQuery,
+          "owner",
+        );
       }).not.toThrow();
       const checked = result as ReturnType<typeof checkAnswerability>;
       if (checked.success) throw new Error(`item trap ${trap} accepted`);
@@ -744,9 +750,11 @@ describe("ontology answerability check (HXO10)", () => {
       },
       enumerable: true,
     });
-    const getterResult = checkAnswerability(doc, [
-      item,
-    ] as unknown as AnswerabilityQuery);
+    const getterResult = checkAnswerability(
+      doc,
+      [item] as unknown as AnswerabilityQuery,
+      "owner",
+    );
     if (getterResult.success) throw new Error("getter item accepted");
     expect(getterResult.error.code).toBe("HOSTILE_INPUT");
     expect(getterInvoked).toBe(false);
@@ -762,6 +770,7 @@ describe("ontology answerability check (HXO10)", () => {
       proxyResult = checkAnswerability(
         doc,
         proxyThrowable as unknown as AnswerabilityQuery,
+        "owner",
       );
     }).not.toThrow();
     const proxyChecked = proxyResult as ReturnType<typeof checkAnswerability>;
@@ -787,6 +796,7 @@ describe("ontology answerability check (HXO10)", () => {
       messageResult = checkAnswerability(
         doc,
         messageThrowable as unknown as AnswerabilityQuery,
+        "owner",
       );
     }).not.toThrow();
     const messageChecked = messageResult as ReturnType<
@@ -817,6 +827,7 @@ describe("ontology answerability check (HXO10)", () => {
       longResult = checkAnswerability(
         doc,
         longMessageQuery as unknown as AnswerabilityQuery,
+        "owner",
       );
     }).not.toThrow();
     assertBounded(longResult, "long message");
@@ -839,6 +850,7 @@ describe("ontology answerability check (HXO10)", () => {
       cyclicResult = checkAnswerability(
         doc,
         cyclicQuery as unknown as AnswerabilityQuery,
+        "owner",
       );
     }).not.toThrow();
     assertBounded(cyclicResult, "cyclic value");
@@ -853,6 +865,7 @@ describe("ontology answerability check (HXO10)", () => {
       digitResult = checkAnswerability(
         doc,
         longDigitKey as unknown as AnswerabilityQuery,
+        "owner",
       );
     }).not.toThrow();
     assertBounded(digitResult, "long all-digit key");
@@ -864,9 +877,11 @@ describe("ontology answerability check (HXO10)", () => {
     };
     let extraResult: unknown;
     expect(() => {
-      extraResult = checkAnswerability(doc, [
-        longExtraItem,
-      ] as unknown as AnswerabilityQuery);
+      extraResult = checkAnswerability(
+        doc,
+        [longExtraItem] as unknown as AnswerabilityQuery,
+        "owner",
+      );
     }).not.toThrow();
     assertBounded(extraResult, "long extra key");
   });
@@ -876,9 +891,11 @@ describe("ontology answerability check (HXO10)", () => {
     // A long `kind` string is echoed verbatim inside the UNSUPPORTED_TYPE
     // refusal message, so it exercises the echo truncation directly.
     const echoOf = (kind: string): string | null => {
-      const result = checkAnswerability(doc, [
-        { kind, entity: "Customer" },
-      ] as unknown as AnswerabilityQuery);
+      const result = checkAnswerability(
+        doc,
+        [{ kind, entity: "Customer" }] as unknown as AnswerabilityQuery,
+        "owner",
+      );
       if (result.success) throw new Error("long kind accepted");
       if (result.error.code !== "UNSUPPORTED_TYPE") {
         return null;
@@ -908,9 +925,13 @@ describe("ontology answerability check (HXO10)", () => {
     // without scanning into a second, proportional copy.
     const oversized = `${"a".repeat(2_500_000)}🙂${"a".repeat(2_500_000)}`;
     const startedAt = Date.now();
-    const result = checkAnswerability(doc, [
-      { kind: oversized, entity: "Customer" },
-    ] as unknown as AnswerabilityQuery);
+    const result = checkAnswerability(
+      doc,
+      [
+        { kind: oversized, entity: "Customer" },
+      ] as unknown as AnswerabilityQuery,
+      "owner",
+    );
     const elapsedMs = Date.now() - startedAt;
     if (result.success) throw new Error("oversized kind accepted");
     expect(result.error.code).toBe("UNSUPPORTED_TYPE");
@@ -930,9 +951,11 @@ describe("ontology answerability check (HXO10)", () => {
   it("echo_scan_is_bounded_for_control_character_padded_input", async () => {
     const doc = await decodeFixture();
     const echoOf = (kind: string): string => {
-      const result = checkAnswerability(doc, [
-        { kind, entity: "Customer" },
-      ] as unknown as AnswerabilityQuery);
+      const result = checkAnswerability(
+        doc,
+        [{ kind, entity: "Customer" }] as unknown as AnswerabilityQuery,
+        "owner",
+      );
       if (result.success) throw new Error("kind accepted");
       expect(result.error.code).toBe("UNSUPPORTED_TYPE");
       const prefix = "unknown reference kind ";
@@ -966,6 +989,7 @@ describe("ontology answerability check (HXO10)", () => {
       const result = checkAnswerability(
         doc,
         query as unknown as AnswerabilityQuery,
+        "owner",
       );
       expect(result.success).toBe(false);
       if (result.success) throw new Error("unreachable");
