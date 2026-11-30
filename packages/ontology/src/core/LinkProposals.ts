@@ -17,6 +17,7 @@
 
 import {
   err,
+  isValidated,
   markValidated,
   ok,
   OntologyCodecError,
@@ -754,6 +755,86 @@ export function proposeLinks(
   snapshot: Validated<SchemaSnapshot>,
   options?: ProposeLinksOptions,
 ): Result<readonly LinkProposal[]> {
+  try {
+    const docResult = unwrapValidated(ontology, "proposeLinks.ontology");
+    if (!docResult.success) return docResult;
+    const snapResult = unwrapValidated(snapshot, "proposeLinks.snapshot");
+    if (!snapResult.success) return snapResult;
+    return proposeLinksInner(docResult.value, snapResult.value, options);
+  } catch (cause) {
+    // Every check on the caught value must be guarded: `instanceof` reads the
+    // prototype chain, so a Proxy whose `getPrototypeOf` trap throws would make
+    // this handler throw. The check runs inside the same guarded region as the
+    // formatting, which falls back to the typed HOSTILE_INPUT error.
+    try {
+      if (cause instanceof OntologyCodecError) return err(cause);
+      const message = cause instanceof Error ? cause.message : undefined;
+      const detail =
+        typeof message === "string" ? message : "an unreadable thrown value";
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "proposeLinks",
+          `link proposal refused: ${detail}`,
+        ),
+      );
+    } catch {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "proposeLinks",
+          "link proposal refused: an unreadable thrown value",
+        ),
+      );
+    }
+  }
+}
+
+/**
+ * Registry-checked unwrap of a `Validated` wrapper: `isValidated` refuses
+ * forged look-alikes BEFORE the `value` descriptor is touched, so a hostile
+ * `value` getter is never invoked. A missing own descriptor, an accessor, or
+ * a throwing reflection target is refused with HOSTILE_INPUT.
+ */
+function unwrapValidated<T>(wrapper: Validated<T>, path: string): Result<T> {
+  if (!isValidated(wrapper)) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `the validated wrapper at ${path} is not registered`,
+      ),
+    );
+  }
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(wrapper, "value");
+  } catch (cause) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while unwrapping ${path}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      ),
+    );
+  }
+  if (!desc || "get" in desc || "set" in desc) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `the "value" field of ${path} is missing or an accessor (getters are never invoked)`,
+      ),
+    );
+  }
+  return ok(desc.value as T);
+}
+
+function proposeLinksInner(
+  doc: OntologyDocument,
+  snap: SchemaSnapshot,
+  options?: ProposeLinksOptions,
+): Result<readonly LinkProposal[]> {
   const validatedOptions = validateOptions(
     options,
     "proposeLinks.options",
@@ -764,8 +845,6 @@ export function proposeLinks(
   const clockResult = buildClock(nowFn);
   if (!clockResult.success) return clockResult;
   const clock = clockResult.value;
-  const doc: OntologyDocument = ontology.value;
-  const snap: SchemaSnapshot = snapshot.value;
 
   const entitiesByName = new Map<string, OntologyEntity>();
   for (const entity of doc.entities) entitiesByName.set(entity.name, entity);
