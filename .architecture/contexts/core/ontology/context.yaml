@@ -79,6 +79,10 @@ layers:
       - SourceChangeReport
       - SourceChangeDetectionOptions
       - SerializeSourceChangeReportOptions
+      - proposeEntities
+      - serializeEntityProposalReview
+      - EntityProposal
+      - EntityProposalReviewDocument
   infrastructure:
     adapters:
       - decodeOntologyFromNode
