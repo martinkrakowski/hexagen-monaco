@@ -8,8 +8,7 @@ import type { TransactionManagerPort } from "@hexagen/transaction-system";
  */
 
 /** A proposal identifier: letter first, then letters/digits/underscores, max 63 chars. */
-export const SAFE_PROPOSAL_IDENTIFIER_PATTERN =
-  /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
+export const SAFE_PROPOSAL_IDENTIFIER_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
 
 /** Maximum number of pending proposals before new ones are refused. */
 export const MAX_PENDING_PROPOSALS = 64;
@@ -39,26 +38,89 @@ export class ProposalTransactionPortError extends Error {
 }
 
 /**
+ * Bounded escaped preview of a refused value: at most 32 source characters
+ * (JSON-escaped for strings) so refusals never echo long untrusted input.
+ */
+function boundedPreview(value: unknown): string {
+  return typeof value === "string"
+    ? JSON.stringify(value.slice(0, 32))
+    : typeof value;
+}
+
+/** Matches any line terminator the `$` anchor would tolerate before. */
+const LINE_TERMINATOR_PATTERN = /[\r\n\u2028\u2029]/;
+
+/**
  * Refuse any value that is not a safe proposal identifier: null,
  * undefined, non-strings, empty/whitespace strings, and strings outside
  * SAFE_PROPOSAL_IDENTIFIER_PATTERN all throw InvalidProposalNameError.
- * The refusal echoes at most a 32-character escaped preview of the value.
+ * Line terminators are refused explicitly, so a trailing newline can never
+ * slip past the pattern's end anchor. The refusal echoes at most a
+ * 32-character escaped preview of the value.
  */
 export function assertSafeProposalIdentifier(
   value: unknown,
   fieldName: string,
 ): string {
-  const preview =
-    typeof value === "string"
-      ? JSON.stringify(value.slice(0, 32))
-      : typeof value;
   if (
     typeof value !== "string" ||
+    LINE_TERMINATOR_PATTERN.test(value) ||
     !SAFE_PROPOSAL_IDENTIFIER_PATTERN.test(value)
   ) {
     throw new InvalidProposalNameError(
       `${fieldName} must be a safe proposal identifier ` +
-        `(letter first, then letters/digits/underscores, max 63 characters): ${preview}`,
+        `(letter first, then letters/digits/underscores, max 63 characters): ${boundedPreview(value)}`,
+    );
+  }
+  return value;
+}
+
+/**
+ * The single context-name rule shared by create-context and the removal
+ * tools, so a name accepted for creation is accepted for removal.
+ * Messages mirror the create-context wording.
+ */
+export function validateContextName(name: string): {
+  valid: boolean;
+  errors: string[];
+} {
+  const errors: string[] = [];
+
+  if (!name.trim()) {
+    errors.push("name is required");
+  } else if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(name)) {
+    errors.push("name must be lowercase kebab-case (e.g., 'user-management')");
+  } else if (name.length < 3) {
+    errors.push("name must be at least 3 characters");
+  } else if (name.length > 50) {
+    errors.push("name must be less than 50 characters");
+  }
+
+  const reserved = ["shared", "core", "root", "system"];
+  if (reserved.includes(name.toLowerCase())) {
+    errors.push(`cannot use reserved name '${name}'`);
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Refuse any value that is not a context name exactly as create-context
+ * accepts them (lowercase kebab-case): null, undefined, non-strings, and
+ * strings failing validateContextName all throw InvalidProposalNameError.
+ * Line terminators are refused explicitly. The refusal echoes at most a
+ * 32-character escaped preview of the value.
+ */
+export function assertContextName(value: unknown, fieldName: string): string {
+  if (typeof value !== "string" || LINE_TERMINATOR_PATTERN.test(value)) {
+    throw new InvalidProposalNameError(
+      `${fieldName} must be a valid context name: ${boundedPreview(value)}`,
+    );
+  }
+  const { valid, errors } = validateContextName(value);
+  if (!valid) {
+    throw new InvalidProposalNameError(
+      `${fieldName}: ${errors.join("; ")} (${boundedPreview(value)})`,
     );
   }
   return value;

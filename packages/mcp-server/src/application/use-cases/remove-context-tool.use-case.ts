@@ -9,15 +9,15 @@ import type {
   RemoveContextToolPort,
 } from "../ports/in/remove-context-tool.port.js";
 import {
+  assertContextName,
   assertPendingProposalCapacity,
-  assertSafeProposalIdentifier,
 } from "../proposal-guards.js";
 
 export class RemoveContextToolUseCase implements RemoveContextToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
 
   async execute(input: RemoveContextInput): Promise<RemoveContextOutput> {
-    assertSafeProposalIdentifier(input.context_name, "context_name");
+    assertContextName(input.context_name, "context_name");
 
     if (input.dry_run ?? false) {
       return {

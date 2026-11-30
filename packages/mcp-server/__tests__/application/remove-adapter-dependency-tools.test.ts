@@ -26,6 +26,8 @@ import {
 import { RemoveAdapterToolUseCase } from "../../src/application/use-cases/remove-adapter-tool.use-case.js";
 import { RemoveDependencyToolUseCase } from "../../src/application/use-cases/remove-dependency-tool.use-case.js";
 import { AcceptTransactionToolUseCase } from "../../src/application/use-cases/accept-transaction-tool.use-case.js";
+import { CreateContextToolUseCase } from "../../src/application/use-cases/create-context-tool.use-case.js";
+import { RemoveContextToolUseCase } from "../../src/application/use-cases/remove-context-tool.use-case.js";
 import { PENDING_MANIFEST_MUTATION_KEY } from "../../src/application/pending-manifest-mutation.js";
 import {
   MANIFEST_WRITE_PATH,
@@ -225,13 +227,12 @@ class CountingTransactionManager implements TransactionManagerPort {
   }
 }
 
-
 function baseGrant(overrides: Partial<Grant> = {}): Grant {
   return {
     id: "grant-001",
     principal: "martin",
     agent: "agent-1",
-    contexts: ["alpha_context", "alpha_source"],
+    contexts: ["alpha-context", "alpha_source"],
     paths: [MANIFEST_WRITE_PATH],
     tools: [REMOVE_ADAPTER, REMOVE_DEPENDENCY],
     mode: "write",
@@ -285,7 +286,7 @@ describe("hexagen_remove_adapter dry-run", () => {
     // Distinct field values so a handler that swaps fields fails.
     const result = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha_context",
+        context_name: "alpha-context",
         adapter_name: "beta_adapter",
         port_name: "gamma_port",
         dry_run: true,
@@ -332,7 +333,7 @@ describe("hexagen_remove_adapter live proposal", () => {
     });
     const result = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha_context",
+        context_name: "alpha-context",
         adapter_name: "beta_adapter",
         port_name: "gamma_port",
         dry_run: false,
@@ -403,7 +404,7 @@ describe("hexagen_remove_adapter accepted end-to-end", () => {
     });
     const proposal = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha_context",
+        context_name: "alpha-context",
         adapter_name: "beta_adapter",
         port_name: "gamma_port",
         dry_run: false,
@@ -427,7 +428,7 @@ describe("hexagen_remove_adapter accepted end-to-end", () => {
     assert.equal(result.success, true);
     assert.equal(write.removeAdapterCalls.length, 1);
     assert.deepEqual(write.removeAdapterCalls[0], {
-      contextName: "alpha_context",
+      contextName: "alpha-context",
       adapterName: "beta_adapter",
       portName: "gamma_port",
     });
@@ -493,7 +494,7 @@ describe("missing-target refusal at accept", () => {
     });
     const proposal = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha_context",
+        context_name: "alpha-context",
         adapter_name: "beta_adapter",
         port_name: "gamma_port",
         dry_run: false,
@@ -534,7 +535,7 @@ describe("grant enforcement on removal transactions", () => {
     });
     const proposal = await toolRegistry.get(REMOVE_ADAPTER)!.handler(
       {
-        context_name: "alpha_context",
+        context_name: "alpha-context",
         adapter_name: "beta_adapter",
         port_name: "gamma_port",
         dry_run: false,
@@ -597,14 +598,44 @@ describe("grant enforcement on removal transactions", () => {
   });
 });
 
+describe("context removal accepts the kebab-case name create-context accepts", () => {
+  it("removes a kebab-case context created by create-context", async () => {
+    const tm = new CountingTransactionManager();
+    const create = new CreateContextToolUseCase(tm);
+    const created = await create.execute({
+      name: "local-llm",
+      type: "core",
+      dry_run: false,
+    });
+    assert.equal(created.pendingApproval, true);
+    // The same name create-context accepted is accepted for removal.
+    const remove = new RemoveContextToolUseCase(tm);
+    const removed = await remove.execute({
+      context_name: "local-llm",
+      dry_run: false,
+    });
+    assert.equal(removed.pendingApproval, true);
+    assert.ok(typeof removed.transactionId === "string");
+    assert.equal(tm.beginCalls, 2);
+  });
+
+  it("refuses a kebab-case context name that create-context would refuse", async () => {
+    const tm = new CountingTransactionManager();
+    const remove = new RemoveContextToolUseCase(tm);
+    await assert.rejects(
+      async () => remove.execute({ context_name: "Local_LLM", dry_run: false }),
+      /kebab-case/,
+    );
+    assert.equal(tm.beginCalls, 0);
+  });
+});
+
 /**
  * Direct use-case boundary harness: instantiate the removal use cases with a
  * transaction manager spy and call `execute` directly, so the use-case guards
  * are the refusing layer under test.
  */
-function refusalUseCase(
-  tool: "adapter" | "dependency",
-): {
+function refusalUseCase(tool: "adapter" | "dependency"): {
   tm: CountingTransactionManager;
   execute: (input: unknown) => Promise<unknown>;
 } {
@@ -783,7 +814,10 @@ describe("hostile-input refusal", () => {
     await assert.rejects(
       () => execute(hostile),
       (error: Error) => {
-        assert.equal(error.message, "input must not contain accessor properties");
+        assert.equal(
+          error.message,
+          "input must not contain accessor properties",
+        );
         return true;
       },
     );
@@ -847,7 +881,7 @@ describe("hostile-input refusal", () => {
   // a conscious decision, not an accident.
   it("accepts a consistent-trap Proxy as the documented residual", async () => {
     const target = {
-      context_name: "alpha_context",
+      context_name: "alpha-context",
       adapter_name: "beta_adapter",
       port_name: "gamma_port",
       dry_run: true,

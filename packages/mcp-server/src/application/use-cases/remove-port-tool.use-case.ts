@@ -9,6 +9,7 @@ import type {
   RemovePortToolPort,
 } from "../ports/in/remove-port-tool.port.js";
 import {
+  assertContextName,
   assertPendingProposalCapacity,
   assertSafeProposalIdentifier,
 } from "../proposal-guards.js";
@@ -17,7 +18,7 @@ export class RemovePortToolUseCase implements RemovePortToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
 
   async execute(input: RemovePortInput): Promise<RemovePortOutput> {
-    assertSafeProposalIdentifier(input.context_name, "context_name");
+    assertContextName(input.context_name, "context_name");
     assertSafeProposalIdentifier(input.port_name, "port_name");
 
     if (input.dry_run ?? false) {

@@ -9,6 +9,7 @@ import type {
   RemoveAdapterToolPort,
 } from "../ports/in/remove-adapter-tool.port.js";
 import {
+  assertContextName,
   assertPendingProposalCapacity,
   assertSafeProposalIdentifier,
 } from "../proposal-guards.js";
@@ -96,7 +97,7 @@ export class RemoveAdapterToolUseCase implements RemoveAdapterToolPort {
       "adapter_name",
       "port_name",
     ]);
-    assertSafeProposalIdentifier(context_name, "context_name");
+    assertContextName(context_name, "context_name");
     assertSafeProposalIdentifier(adapter_name, "adapter_name");
     assertSafeProposalIdentifier(port_name, "port_name");
     const dry_run = requireOptionalBoolean(input, "dry_run");
