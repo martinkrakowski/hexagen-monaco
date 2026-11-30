@@ -1338,6 +1338,7 @@ function emitDropTable(
 
 function diffEntityFields(
   statements: string[],
+  enumStatements: string[],
   changes: OntologyMigrationChange[],
   registry: SqlNameRegistry,
   allowDestructive: readonly DestructiveAllowance[],
@@ -1408,7 +1409,10 @@ function diffEntityFields(
           `enum type name "${safeEcho(enumId)}"`,
         );
         for (const value of added) {
-          statements.push(
+          // ALTER TYPE ... ADD VALUE is an enum operation, not a column
+          // addition: it keeps its own emission bucket so it retains its
+          // pre-link-drop position in the final statement list.
+          enumStatements.push(
             `ALTER TYPE "${enumId}" ADD VALUE ${sqlStringLiteral(value)};`,
           );
         }
@@ -1698,12 +1702,19 @@ function buildPlan(
   const linkDropStatements: string[] = [];
   const entityDropStatements: string[] = [];
   const linkAddStatements: string[] = [];
+  // Entity creates and column additions are held apart too: a dropped
+  // link's FK column (or junction table) must be gone before an ADD COLUMN
+  // (or CREATE TABLE) reusing the same name runs — ADD COLUMN before
+  // DROP COLUMN would fail on the live schema.
+  const entityCreateStatements: string[] = [];
+  const entityAlterStatements: string[] = [];
+  const enumStatements: string[] = [];
   const changes: OntologyMigrationChange[] = [];
   for (const tableId of tableIds) {
     const fromEntity = fromByTableId.get(tableId);
     const toEntity = toByTableId.get(tableId);
     if (fromEntity === undefined && toEntity !== undefined) {
-      emitCreateTable(statements, changes, registry, toEntity);
+      emitCreateTable(entityCreateStatements, changes, registry, toEntity);
     } else if (fromEntity !== undefined && toEntity === undefined) {
       emitDropTable(
         entityDropStatements,
@@ -1713,7 +1724,8 @@ function buildPlan(
       );
     } else if (fromEntity !== undefined && toEntity !== undefined) {
       diffEntityFields(
-        statements,
+        entityAlterStatements,
+        enumStatements,
         changes,
         registry,
         allowDestructive,
@@ -1738,11 +1750,16 @@ function buildPlan(
     fromByTableId,
     toByTableId,
   );
-  // Final statement order: entity creates/alters, then link drops (junction
-  // tables first, redundant FK-column drops on dropped holder tables
-  // already skipped), then the entity-table drops, then link adds.
+  // Final statement order: existing-enum operations (their pre-link-drop
+  // position is unchanged), then link drops (junction tables and FK-column
+  // drops — redundant FK-column drops on dropped holder tables already
+  // skipped), then column additions on existing tables, then entity
+  // creates, then the entity-table drops, then link adds.
   statements.push(
+    ...enumStatements,
     ...linkDropStatements,
+    ...entityAlterStatements,
+    ...entityCreateStatements,
     ...entityDropStatements,
     ...linkAddStatements,
   );

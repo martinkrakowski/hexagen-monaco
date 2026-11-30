@@ -1241,6 +1241,89 @@ describe("OntologyMigration — link and enum emission (fix round 2)", () => {
     expect(columnAddAt).toBeGreaterThan(columnDropAt);
   });
 
+  it("fix round 3: a dropped link's FK column drop precedes an added property's ADD COLUMN with the same name", () => {
+    // HAS_PROJECT (Customer->Project one_to_many) is dropped AND the
+    // Project entity gains a `customer_id` property — both act on the
+    // column project."customer_id". The DROP COLUMN must run before the
+    // ADD COLUMN, or the ADD would fail on the live schema.
+    const from = linksDoc(BASE, [LINK({ name: "HAS_PROJECT" })]);
+    const toProjectWithColumn = minimalEntity("Project", {
+      id: { type: "uuid" },
+      status: { type: "enum", enum_values: ["open", "closed"] },
+      customer_id: { type: "uuid" },
+    });
+    const to = linksDoc([CUSTOMER, toProjectWithColumn, ITEM], []);
+    const result = diff(from, to, {
+      allowDestructive: [{ link: "HAS_PROJECT" }],
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const content = result.value.files[0]!.content;
+    const dropAt = content.indexOf(
+      'ALTER TABLE "project" DROP COLUMN "customer_id";',
+    );
+    const addAt = content.indexOf(
+      'ALTER TABLE "project" ADD COLUMN "customer_id"',
+    );
+    expect(dropAt).toBeGreaterThanOrEqual(0);
+    expect(addAt).toBeGreaterThan(dropAt);
+    expect(result.value.changes).toEqual(
+      expect.arrayContaining([
+        {
+          kind: "drop_link",
+          entity: "HAS_PROJECT",
+          tableId: "project",
+          destructive: true,
+        },
+        {
+          kind: "add_field",
+          entity: "Project",
+          tableId: "project",
+          field: "customer_id",
+          destructive: false,
+        },
+      ]),
+    );
+  });
+
+  it("fix round 3: a dropped m2m link's junction DROP TABLE precedes a new entity's CREATE TABLE with the junction's name", () => {
+    // PAIR (m2m Customer<->Project) is dropped AND a new entity
+    // CustomerProject maps to the same table id customer_project — the
+    // junction's name. The DROP TABLE must precede the CREATE TABLE.
+    const pair = LINK({ name: "PAIR", cardinality: "many_to_many" });
+    const from = linksDoc(BASE, [pair]);
+    const to = linksDoc(
+      [...BASE, minimalEntity("CustomerProject", { name: { type: "string" } })],
+      [],
+    );
+    const result = diff(from, to, {
+      allowDestructive: [{ link: "PAIR" }],
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const content = result.value.files[0]!.content;
+    const dropAt = content.indexOf('DROP TABLE "customer_project";');
+    const createAt = content.indexOf('CREATE TABLE "customer_project" (');
+    expect(dropAt).toBeGreaterThanOrEqual(0);
+    expect(createAt).toBeGreaterThan(dropAt);
+    expect(result.value.changes).toEqual(
+      expect.arrayContaining([
+        {
+          kind: "drop_link",
+          entity: "PAIR",
+          tableId: "customer_project",
+          destructive: true,
+        },
+        {
+          kind: "add_entity",
+          entity: "CustomerProject",
+          tableId: "customer_project",
+          destructive: false,
+        },
+      ]),
+    );
+  });
+
   it("refuses a malformed { link } allowance (extra key, empty, unsafe, non-string)", () => {
     const from = linksDoc(BASE, [LINK({ name: "HAS_PROJECT" })]);
     const to = linksDoc(BASE, []);
