@@ -107,13 +107,22 @@ export interface OntologyDeployPlan {
 /** Journal status of one deploy step. */
 export type DeployJournalStatus = "started" | "completed" | "failed";
 
-/** One journal entry: which plan, which step, what happened. */
+/** Journal phase: forward apply progress or reverse rollback progress. */
+export type DeployJournalPhase = "forward" | "reverse";
+
+/**
+ * One journal entry: which plan, which step, what happened. `phase` is
+ * `"forward"` for apply entries and `"reverse"` for rollback entries; it is
+ * optional on READ (absent means `"forward"`, for journals recorded before
+ * the phase field existed) but always written by the core.
+ */
 export interface DeployJournalEntry {
   readonly deployment_id: string;
   readonly plan_digest: string;
   readonly step_index: number;
   readonly step_id: string;
   readonly status: DeployJournalStatus;
+  readonly phase?: DeployJournalPhase;
 }
 
 /**
@@ -368,8 +377,9 @@ function validateDeployOptions(
     );
   }
   const bag = options as object;
-  const polluting = refusePollutingOwnKeys(bag, path);
-  if (!polluting.success) return polluting;
+  // Proxy gate FIRST: read the `isProxy` detector through its own descriptor,
+  // gate the bag with it, and only then inspect polluting keys or other
+  // fields — a hostile Proxy must never reach a descriptor probe first.
   const isProxyRaw = readFunctionField(bag, "isProxy", path);
   if (!isProxyRaw.success) return isProxyRaw;
   if (typeof isProxyRaw.value !== "function") {
@@ -384,6 +394,8 @@ function validateDeployOptions(
   const isProxy = isProxyRaw.value as IsProxyDetector;
   const optionsGate = proxyGate(bag, path, isProxy);
   if (optionsGate) return err(optionsGate);
+  const polluting = refusePollutingOwnKeys(bag, path, isProxy);
+  if (!polluting.success) return polluting;
   const digestRaw = readFunctionField(bag, "digest", path);
   if (!digestRaw.success) return digestRaw;
   const journalRaw = readFunctionField(bag, "journal", path);
@@ -681,6 +693,13 @@ const JOURNAL_ENTRY_FIELDS = [
   "step_index",
 ].sort(compareCodePoint);
 
+/** With the phase field present, exactly these six keys are accepted. */
+const JOURNAL_ENTRY_FIELDS_WITH_PHASE = [...JOURNAL_ENTRY_FIELDS, "phase"].sort(
+  compareCodePoint,
+);
+
+const JOURNAL_PHASES: ReadonlySet<string> = new Set(["forward", "reverse"]);
+
 const JOURNAL_STATUSES: ReadonlySet<string> = new Set([
   "started",
   "completed",
@@ -724,15 +743,19 @@ function decodeJournalEntry(
   const plain = readPlainObject(raw, 8, path, isProxy);
   if (!plain.success) return plain;
   const keys = [...plain.value.keys].sort(compareCodePoint);
+  const hasPhase = keys.includes("phase");
+  const expectedFields = hasPhase
+    ? JOURNAL_ENTRY_FIELDS_WITH_PHASE
+    : JOURNAL_ENTRY_FIELDS;
   if (
-    keys.length !== JOURNAL_ENTRY_FIELDS.length ||
-    keys.some((key, i) => key !== JOURNAL_ENTRY_FIELDS[i])
+    keys.length !== expectedFields.length ||
+    keys.some((key, i) => key !== expectedFields[i])
   ) {
     return err(
       new OntologyCodecError(
         "MALFORMED_ONTOLOGY",
         path,
-        `journal entry at ${path} must carry exactly the keys ${JOURNAL_ENTRY_FIELDS.join(", ")}`,
+        `journal entry at ${path} must carry exactly the keys ${expectedFields.join(", ")}`,
       ),
     );
   }
@@ -819,13 +842,41 @@ function decodeJournalEntry(
       ),
     );
   }
-  return ok({
+  let phase: DeployJournalPhase = "forward";
+  if (hasPhase) {
+    const phaseRaw = readOwnDataProperty(
+      raw,
+      "phase",
+      `${path}.phase`,
+      isProxy,
+    );
+    if (!phaseRaw.success) return phaseRaw;
+    const phaseValue = readBoundedString(
+      phaseRaw.value,
+      `${path}.phase`,
+      isProxy,
+    );
+    if (!phaseValue.success) return phaseValue;
+    if (!JOURNAL_PHASES.has(phaseValue.value)) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          `${path}.phase`,
+          `journal entry at ${path} carries an unknown phase ${safeEcho(phaseValue.value)}`,
+        ),
+      );
+    }
+    phase = phaseValue.value as DeployJournalPhase;
+  }
+  const decoded: DeployJournalEntry = {
     deployment_id: deploymentId.value,
     plan_digest: planDigest.value,
     step_index: stepIndex,
     step_id: stepId.value,
     status: status.value as DeployJournalStatus,
-  });
+    phase,
+  };
+  return ok(decoded);
 }
 
 /**
@@ -889,39 +940,45 @@ function refuseSparseJournal(
 // ---------------------------------------------------------------------------
 
 interface JournalAnalysis {
-  /** Latest status per step index (absent = never journaled). */
-  readonly latest: Map<number, DeployJournalStatus>;
-  /** Per-step entry count (for duplicate detection diagnostics). */
-  readonly counts: Map<number, number>;
+  /** Latest FORWARD-phase status per step index (absent = never journaled). */
+  readonly forwardLatest: Map<number, DeployJournalStatus>;
+  /** Latest REVERSE-phase status per step index (absent = never rolled back). */
+  readonly reverseLatest: Map<number, DeployJournalStatus>;
 }
 
 /**
  * Validate an ordered journal entry list against the plan: every entry must
  * carry the plan's `deployment_id` and `plan_digest`, reference a step index
- * within the plan, and follow the per-step `started` -> terminal sequence
- * (retries after a terminal are allowed; started-after-started,
- * terminal-without-started, double terminals, and out-of-sequence step
- * indices are refused).
+ * within the plan, and follow the per-phase sequencing rules. FORWARD
+ * entries come first, in non-decreasing step-index order starting at 0, with
+ * a per-step `started` -> terminal sequence. REVERSE (rollback) entries come
+ * after, in non-increasing step-index order (equal indexes allowed for a
+ * retried failed step), each rolling back a step whose FORWARD status is
+ * `completed`, with the same per-step `started` -> terminal sequence. A
+ * forward entry after any reverse entry is refused.
  */
 function analyzeJournal(
   entries: readonly DeployJournalEntry[],
   plan: OntologyDeployPlan,
 ): Result<JournalAnalysis> {
-  const latest = new Map<number, DeployJournalStatus>();
-  const counts = new Map<number, number>();
-  let previousIndex = -1;
+  const forwardLatest = new Map<number, DeployJournalStatus>();
+  const reverseLatest = new Map<number, DeployJournalStatus>();
+  let previousForwardIndex = -1;
+  let previousReverseIndex = Number.MAX_SAFE_INTEGER;
+  let sawReverse = false;
   for (let i = 0; i < entries.length; i++) {
-    if (i === 0 && entries[i].step_index !== 0) {
+    const entry = entries[i];
+    const path = `journal[${i}]`;
+    const phase = entry.phase ?? "forward";
+    if (i === 0 && phase !== "forward") {
       return err(
         new OntologyCodecError(
           "MALFORMED_ONTOLOGY",
-          `journal[0].step_index`,
-          `refuses out-of-sequence journal entries (first entry references step index ${entries[i].step_index}, expected 0)`,
+          `${path}.phase`,
+          `refuses out-of-sequence journal entries (first entry is a ${phase} entry, expected a forward entry at step index 0)`,
         ),
       );
     }
-    const entry = entries[i];
-    const path = `journal[${i}]`;
     if (entry.deployment_id !== plan.deployment_id) {
       return err(
         new OntologyCodecError(
@@ -958,49 +1015,123 @@ function analyzeJournal(
         ),
       );
     }
-    if (entry.step_index < previousIndex) {
-      return err(
-        new OntologyCodecError(
-          "MALFORMED_ONTOLOGY",
-          `${path}.step_index`,
-          `refuses out-of-sequence journal entries (step index ${entry.step_index} after ${previousIndex})`,
-        ),
-      );
-    }
-    const prior = latest.get(entry.step_index);
-    if (entry.status === "started") {
-      if (prior === "started") {
+    if (phase === "forward") {
+      if (sawReverse) {
         return err(
           new OntologyCodecError(
             "MALFORMED_ONTOLOGY",
-            `${path}.status`,
-            `refuses duplicate journal entries (repeated started for step index ${entry.step_index})`,
+            `${path}.phase`,
+            `refuses out-of-sequence journal entries (forward entry after rollback entries at ${path})`,
           ),
         );
       }
+      if (previousForwardIndex < 0 && entry.step_index !== 0 && i === 0) {
+        return err(
+          new OntologyCodecError(
+            "MALFORMED_ONTOLOGY",
+            `${path}.step_index`,
+            `refuses out-of-sequence journal entries (first entry references step index ${entry.step_index}, expected 0)`,
+          ),
+        );
+      }
+      if (entry.step_index < previousForwardIndex) {
+        return err(
+          new OntologyCodecError(
+            "MALFORMED_ONTOLOGY",
+            `${path}.step_index`,
+            `refuses out-of-sequence journal entries (step index ${entry.step_index} after ${previousForwardIndex})`,
+          ),
+        );
+      }
+      const prior = forwardLatest.get(entry.step_index);
+      if (entry.status === "started") {
+        if (prior === "started") {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.status`,
+              `refuses duplicate journal entries (repeated started for step index ${entry.step_index})`,
+            ),
+          );
+        }
+      } else {
+        // completed / failed must follow an open started.
+        if (prior !== "started") {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.status`,
+              `refuses out-of-order journal entries (${entry.status} without started for step index ${entry.step_index})`,
+            ),
+          );
+        }
+      }
+      previousForwardIndex = entry.step_index;
+      forwardLatest.set(entry.step_index, entry.status);
     } else {
-      // completed / failed must follow an open started.
-      if (prior !== "started") {
+      sawReverse = true;
+      if (entry.step_index > previousReverseIndex) {
         return err(
           new OntologyCodecError(
             "MALFORMED_ONTOLOGY",
-            `${path}.status`,
-            `refuses out-of-order journal entries (${entry.status} without started for step index ${entry.step_index})`,
+            `${path}.step_index`,
+            `refuses out-of-sequence journal entries (rollback step index ${entry.step_index} after ${previousReverseIndex === Number.MAX_SAFE_INTEGER ? "no prior rollback entry" : previousReverseIndex}; rollback entries must be non-increasing)`,
           ),
         );
       }
+      // A step may only be rolled back after its forward execution completed.
+      if (forwardLatest.get(entry.step_index) !== "completed") {
+        return err(
+          new OntologyCodecError(
+            "MALFORMED_ONTOLOGY",
+            `${path}.step_index`,
+            `refuses out-of-order journal entries (rollback entry for step index ${entry.step_index} without a completed forward entry)`,
+          ),
+        );
+      }
+      const prior = reverseLatest.get(entry.step_index);
+      if (entry.status === "started") {
+        if (prior === "started") {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.status`,
+              `refuses duplicate journal entries (repeated started for rollback step index ${entry.step_index})`,
+            ),
+          );
+        }
+        if (prior === "completed") {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.status`,
+              `refuses duplicate journal entries (rollback started for already rolled back step index ${entry.step_index})`,
+            ),
+          );
+        }
+      } else {
+        // completed / failed must follow an open rollback started.
+        if (prior !== "started") {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.status`,
+              `refuses out-of-order journal entries (rollback ${entry.status} without started for step index ${entry.step_index})`,
+            ),
+          );
+        }
+      }
+      previousReverseIndex = entry.step_index;
+      reverseLatest.set(entry.step_index, entry.status);
     }
-    previousIndex = entry.step_index;
-    latest.set(entry.step_index, entry.status);
-    counts.set(entry.step_index, (counts.get(entry.step_index) ?? 0) + 1);
   }
-  return ok({ latest, counts });
+  return ok({ forwardLatest, reverseLatest });
 }
 
-/** First step index whose latest journal status is not `completed`. */
+/** First step index whose latest FORWARD journal status is not `completed`. */
 function firstIncompleteStep(analysis: JournalAnalysis, total: number): number {
   for (let i = 0; i < total; i++) {
-    if (analysis.latest.get(i) !== "completed") return i;
+    if (analysis.forwardLatest.get(i) !== "completed") return i;
   }
   return total;
 }
@@ -1008,28 +1139,6 @@ function firstIncompleteStep(analysis: JournalAnalysis, total: number): number {
 // ---------------------------------------------------------------------------
 // Port invocation (mirrors HandoverPack.runRestoreCheck)
 // ---------------------------------------------------------------------------
-
-/** Read the error message of an untrusted error value without side effects. */
-function readErrorMessage(
-  error: unknown,
-  isProxy: IsProxyDetector,
-  path: string,
-): string {
-  if (error === null || typeof error !== "object") return "unknown error";
-  const gate = proxyGate(error, path, isProxy);
-  if (gate) return "unknown error";
-  let desc: PropertyDescriptor | undefined;
-  let reflectionThrew = false;
-  try {
-    desc = Object.getOwnPropertyDescriptor(error, "message");
-  } catch {
-    reflectionThrew = true;
-  }
-  if (reflectionThrew || desc === undefined) return "unknown error";
-  if ("get" in desc || "set" in desc) return "unknown error";
-  const value: unknown = desc.value;
-  return typeof value === "string" ? value : "unknown error";
-}
 
 /**
  * Invoke an injected port function safely, unwrap a Result-shaped return
@@ -1059,7 +1168,6 @@ function runPort(
     if (gate) return err(gate);
     let success: unknown;
     let value: unknown;
-    let error: unknown;
     let reflectionThrew = false;
     try {
       const successDesc = Object.getOwnPropertyDescriptor(out, "success");
@@ -1074,11 +1182,6 @@ function runPort(
         valueDesc === undefined || "get" in valueDesc || "set" in valueDesc
           ? undefined
           : valueDesc.value;
-      const errorDesc = Object.getOwnPropertyDescriptor(out, "error");
-      error =
-        errorDesc === undefined || "get" in errorDesc || "set" in errorDesc
-          ? undefined
-          : errorDesc.value;
     } catch {
       reflectionThrew = true;
     }
@@ -1092,12 +1195,14 @@ function runPort(
       );
     }
     if (success === false) {
-      const message = readErrorMessage(error, isProxy, path);
+      // Fixed refusal wording: the port-provided message is NEVER echoed —
+      // `safeEcho` strips controls and truncates but does not redact content,
+      // so a port message carrying a sample or sensitive value could leak it.
       return err(
         new OntologyCodecError(
           "HOSTILE_INPUT",
           path,
-          `the injected ${portName} port refused: ${safeEcho(message)}`,
+          `the injected ${portName} port refused the operation`,
         ),
       );
     }
@@ -1548,6 +1653,151 @@ function deriveDestructiveAllowances(
   return allowances;
 }
 
+/** Local snake_case (mirrors OntologyMigration.snakeCase / table identifiers). */
+function deploySnakeCase(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase();
+}
+
+/** The inverse migration kind and its destructiveness, per forward kind. */
+const INVERSE_MIGRATION_KIND: Record<
+  string,
+  { kind: string; destructive: boolean }
+> = {
+  add_entity: { kind: "drop_entity", destructive: true },
+  drop_entity: { kind: "add_entity", destructive: false },
+  add_field: { kind: "drop_field", destructive: true },
+  drop_field: { kind: "add_field", destructive: false },
+  add_link: { kind: "drop_link", destructive: true },
+  drop_link: { kind: "add_link", destructive: false },
+  add_enum_value: { kind: "add_enum_value", destructive: false },
+};
+
+/**
+ * Build the REVERSE payload for one schema-migration change: a kind-specific
+ * inverse carrying the PRIOR values needed to restore removed or modified
+ * state (a dropped field's prior definition, a dropped entity's prior
+ * definition, a dropped link's prior definition, a widened enum's prior
+ * values). Never a copy of the forward payload.
+ */
+function migrationReversePayload(
+  change: {
+    kind: string;
+    entity: string;
+    tableId: string;
+    field?: string;
+    destructive: boolean;
+  },
+  beforeDoc: OntologyDocument,
+): Record<string, unknown> {
+  const inverse = INVERSE_MIGRATION_KIND[change.kind] ?? {
+    kind: change.kind,
+    destructive: change.destructive,
+  };
+  const reverse: Record<string, unknown> = {
+    change_kind: inverse.kind,
+    destructive: inverse.destructive,
+    entity: change.entity,
+    table_id: change.tableId,
+  };
+  if (change.field !== undefined) {
+    reverse.field = change.field;
+  }
+  if (change.kind === "drop_entity") {
+    const prior = beforeDoc.entities.find((e) => e.name === change.entity);
+    if (prior !== undefined) reverse.prior_entity = structuredClone(prior);
+  }
+  if (
+    (change.kind === "drop_field" || change.kind === "add_enum_value") &&
+    change.field !== undefined
+  ) {
+    const prior = beforeDoc.entities.find((e) => e.name === change.entity);
+    const priorField = prior?.properties[change.field];
+    if (priorField !== undefined) {
+      if (change.kind === "drop_field") {
+        reverse.prior_field = structuredClone(priorField);
+      } else {
+        reverse.prior_enum_values = structuredClone(
+          priorField.enum_values as unknown,
+        );
+      }
+    }
+  }
+  if (change.kind === "drop_link") {
+    const prior = beforeDoc.links.find(
+      (l: OntologyLink) => l.name === change.entity,
+    );
+    if (prior !== undefined) reverse.prior_link = structuredClone(prior);
+  }
+  return reverse;
+}
+
+/**
+ * Build the REVERSE payload for one RLS policy change: added <-> removed
+ * inversion; removed/modified entries carry the prior entity definition the
+ * policy was generated from, so the prior policy can be re-derived.
+ */
+function rlsReversePayload(
+  policy: { kind: string; policy_name: string; table: string },
+  beforeByTable: Map<string, OntologyDocument["entities"][number]>,
+): Record<string, unknown> {
+  const reverse: Record<string, unknown> = {
+    change_kind:
+      policy.kind === "added"
+        ? "removed"
+        : policy.kind === "removed"
+          ? "added"
+          : "modified",
+    policy_name: policy.policy_name,
+    table: policy.table,
+  };
+  if (policy.kind !== "added") {
+    const prior = beforeByTable.get(policy.table);
+    if (prior !== undefined) reverse.prior_entity = structuredClone(prior);
+  }
+  return reverse;
+}
+
+/**
+ * Build the REVERSE payload for one MCP tool change: added <-> removed
+ * inversion; removed/modified entries carry the prior entity or kinetic
+ * action definition the tool was compiled from.
+ */
+function mcpReversePayload(
+  tool: { kind: string; name: string; tool_kind: string },
+  beforeDoc: OntologyDocument,
+): Record<string, unknown> {
+  const reverse: Record<string, unknown> = {
+    change_kind:
+      tool.kind === "added"
+        ? "removed"
+        : tool.kind === "removed"
+          ? "added"
+          : "modified",
+    name: tool.name,
+    tool_kind: tool.tool_kind,
+  };
+  if (tool.kind !== "added") {
+    if (tool.tool_kind === "read") {
+      const prefix = "read_";
+      const prior = beforeDoc.entities.find(
+        (e) => `${prefix}${deploySnakeCase(e.name)}` === tool.name,
+      );
+      if (prior !== undefined)
+        reverse.prior_definition = structuredClone(prior);
+    } else {
+      const prior = beforeDoc.kinetic_actions.find(
+        (a) => deploySnakeCase(a.name) === tool.name,
+      );
+      if (prior !== undefined)
+        reverse.prior_definition = structuredClone(prior);
+    }
+  }
+  return reverse;
+}
+
 /**
  * Diff two validated ontology documents into ONE deterministic deploy plan:
  * the schema migration (forward and reverse payloads per change), the RLS
@@ -1622,6 +1872,18 @@ export function planOntologyDeploy(
     forward: Record<string, unknown>,
     reverse: Record<string, unknown>,
   ): Result<null> => {
+    // Bound the plan BEFORE appending: a plan exceeding MAX_DEPLOY_STEPS
+    // could never be serialised or applied (decodePlan refuses it), so
+    // planning must refuse it here instead of returning an unusable plan.
+    if (steps.length >= MAX_DEPLOY_STEPS) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "steps",
+          `plan would carry ${steps.length + 1} steps, exceeding MAX_DEPLOY_STEPS (${MAX_DEPLOY_STEPS})`,
+        ),
+      );
+    }
     let unique = stepId;
     let occurrence = 0;
     while (seenStepIds.has(unique)) {
@@ -1656,9 +1918,13 @@ export function planOntologyDeploy(
       "migration",
       `migration:${change.kind}:${change.entity}:${change.tableId}${change.field !== undefined ? `:${change.field}` : ""}`,
       payload,
-      { ...payload },
+      migrationReversePayload(change, beforeDoc.value.value),
     );
     if (!pushed.success) return pushed;
+  }
+  const beforeByTable = new Map<string, OntologyDocument["entities"][number]>();
+  for (const entity of beforeDoc.value.value.entities) {
+    beforeByTable.set(deploySnakeCase(entity.name), entity);
   }
   for (const policy of changePlan.value.rls_policies) {
     const payload = {
@@ -1670,7 +1936,7 @@ export function planOntologyDeploy(
       "rls_policy",
       `rls_policy:${policy.policy_name}:${policy.table}:${policy.kind}`,
       payload,
-      { ...payload },
+      rlsReversePayload(policy, beforeByTable),
     );
     if (!pushed.success) return pushed;
   }
@@ -1684,7 +1950,7 @@ export function planOntologyDeploy(
       "mcp_tool",
       `mcp_tool:${tool.name}:${tool.tool_kind}:${tool.kind}`,
       payload,
-      { ...payload },
+      mcpReversePayload(tool, beforeDoc.value.value),
     );
     if (!pushed.success) return pushed;
   }
@@ -1826,7 +2092,7 @@ export function applyOntologyDeploy(
     const step = decodedPlan.steps[i];
     // The in-flight `started` from the interrupted apply already covers this
     // step; appending another would be a duplicate journal entry.
-    if (analysis.value.latest.get(i) !== "started") {
+    if (analysis.value.forwardLatest.get(i) !== "started") {
       const started = appendJournalEntry(
         journal,
         {
@@ -1835,6 +2101,7 @@ export function applyOntologyDeploy(
           step_index: i,
           step_id: step.step_id,
           status: "started",
+          phase: "forward",
         },
         isProxy,
       );
@@ -1855,6 +2122,7 @@ export function applyOntologyDeploy(
           step_index: i,
           step_id: step.step_id,
           status: "failed",
+          phase: "forward",
         },
         isProxy,
       );
@@ -1869,6 +2137,7 @@ export function applyOntologyDeploy(
         step_index: i,
         step_id: step.step_id,
         status: "completed",
+        phase: "forward",
       },
       isProxy,
     );
@@ -1962,9 +2231,17 @@ export function rollbackOntologyDeploy(
     );
     if (!budget.success) return budget;
   }
+  // Steps to roll back: forward-completed AND not yet reverse-completed.
+  // A step whose ROLLBACK previously failed (reverse status `failed`) or was
+  // interrupted (reverse status `started`) is retried, never skipped.
   const completedIndexes: number[] = [];
   for (let i = 0; i < decodedPlan.steps.length; i++) {
-    if (analysis.value.latest.get(i) === "completed") completedIndexes.push(i);
+    if (
+      analysis.value.forwardLatest.get(i) === "completed" &&
+      analysis.value.reverseLatest.get(i) !== "completed"
+    ) {
+      completedIndexes.push(i);
+    }
   }
   const rolledBack: string[] = [];
   for (let position = completedIndexes.length - 1; position >= 0; position--) {
@@ -1978,18 +2255,23 @@ export function rollbackOntologyDeploy(
     }
     const index = completedIndexes[position];
     const step = decodedPlan.steps[index];
-    const started = appendJournalEntry(
-      journal,
-      {
-        deployment_id: decodedPlan.deployment_id,
-        plan_digest: decodedPlan.plan_digest,
-        step_index: index,
-        step_id: step.step_id,
-        status: "started",
-      },
-      isProxy,
-    );
-    if (!started.success) return started;
+    // The in-flight `started` from the interrupted rollback already covers
+    // this step; appending another would be a duplicate journal entry.
+    if (analysis.value.reverseLatest.get(index) !== "started") {
+      const started = appendJournalEntry(
+        journal,
+        {
+          deployment_id: decodedPlan.deployment_id,
+          plan_digest: decodedPlan.plan_digest,
+          step_index: index,
+          step_id: step.step_id,
+          status: "started",
+          phase: "reverse",
+        },
+        isProxy,
+      );
+      if (!started.success) return started;
+    }
     const executed = runPort(
       () => executor.execute(step, "reverse"),
       "executor",
@@ -2005,6 +2287,7 @@ export function rollbackOntologyDeploy(
           step_index: index,
           step_id: step.step_id,
           status: "failed",
+          phase: "reverse",
         },
         isProxy,
       );
@@ -2019,6 +2302,7 @@ export function rollbackOntologyDeploy(
         step_index: index,
         step_id: step.step_id,
         status: "completed",
+        phase: "reverse",
       },
       isProxy,
     );

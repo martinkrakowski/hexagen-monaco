@@ -164,6 +164,83 @@ function enumOntology(values: string[]): Record<string, unknown> {
   };
 }
 
+function twoEntityOntology(): Record<string, unknown> {
+  return {
+    schema_version: "1.0",
+    access: { roles: { operator: ["general"] } },
+    entities: [
+      {
+        name: "Alpha",
+        bounded_context: "intake",
+        sensitivity_group: "general",
+        identity_keys: ["id"],
+        provenance: ["alpha-connector"],
+        properties: {
+          id: { type: "uuid" },
+          nickname: { type: "string" },
+        },
+      },
+      {
+        name: "Beta",
+        bounded_context: "intake",
+        sensitivity_group: "general",
+        identity_keys: ["id"],
+        provenance: ["beta-connector"],
+        properties: {
+          id: { type: "uuid" },
+          note: { type: "string" },
+        },
+      },
+    ],
+    links: [],
+    kinetic_actions: [],
+  };
+}
+
+/** Alpha keeps only its identity field; Beta is removed entirely. */
+function prunedOntology(): Record<string, unknown> {
+  return {
+    schema_version: "1.0",
+    access: { roles: { operator: ["general"] } },
+    entities: [
+      {
+        name: "Alpha",
+        bounded_context: "intake",
+        sensitivity_group: "general",
+        identity_keys: ["id"],
+        provenance: ["alpha-connector"],
+        properties: {
+          id: { type: "uuid" },
+        },
+      },
+    ],
+    links: [],
+    kinetic_actions: [],
+  };
+}
+
+/** A document with `count` distinct entities (for step-bound tests). */
+function manyEntityOntology(count: number): Record<string, unknown> {
+  const entities: Record<string, unknown>[] = [];
+  for (let i = 0; i < count; i++) {
+    entities.push({
+      name: `Bulk${String(i).padStart(3, "0")}`,
+      bounded_context: "bulk",
+      sensitivity_group: "general",
+      identity_keys: ["id"],
+      provenance: ["bulk-connector"],
+      properties: { id: { type: "uuid" } },
+    });
+  }
+  return {
+    schema_version: "1.0",
+    access: { roles: { operator: ["general"] } },
+    entities,
+    links: [],
+    kinetic_actions: [],
+  };
+}
+
 function decodeDoc(raw: Record<string, unknown>): Validated<OntologyDocument> {
   return markValidated(raw) as unknown as Validated<OntologyDocument>;
 }
@@ -299,8 +376,171 @@ describe("planOntologyDeploy", () => {
     for (const step of plan.steps) {
       assert.ok(step.step_id.length > 0);
       assert.ok(Object.keys(step.forward).length > 0);
-      assert.deepEqual(step.forward, step.reverse);
+      assert.ok(Object.keys(step.reverse).length > 0);
     }
+  });
+
+  it("builds kind-specific reverse payloads that restore the prior state", () => {
+    const before = twoEntityOntology();
+    const after = prunedOntology();
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(decodeDoc(before), decodeDoc(after), planOptions()),
+    );
+    // The dropped field's reverse payload carries its prior definition and
+    // the inverse kind.
+    const dropField = plan.steps.find(
+      (step) =>
+        step.kind === "migration" && step.forward.change_kind === "drop_field",
+    );
+    assert.ok(dropField !== undefined, "expected a drop_field step");
+    assert.equal(dropField.reverse.change_kind, "add_field");
+    assert.equal(dropField.reverse.field, "nickname");
+    assert.deepEqual(dropField.reverse.prior_field, { type: "string" });
+    // The dropped entity's reverse payload carries its prior definition.
+    const dropEntity = plan.steps.find(
+      (step) =>
+        step.kind === "migration" && step.forward.change_kind === "drop_entity",
+    );
+    assert.ok(dropEntity !== undefined, "expected a drop_entity step");
+    assert.equal(dropEntity.reverse.change_kind, "add_entity");
+    assert.deepEqual(
+      dropEntity.reverse.prior_entity,
+      (before.entities as Record<string, unknown>[])[1],
+    );
+    // RLS and MCP removals invert their kind and carry the prior definition.
+    const rlsRemoved = plan.steps.find(
+      (step) =>
+        step.kind === "rls_policy" && step.forward.change_kind === "removed",
+    );
+    assert.ok(rlsRemoved !== undefined, "expected a removed RLS policy step");
+    assert.equal(rlsRemoved.reverse.change_kind, "added");
+    assert.ok(rlsRemoved.reverse.prior_entity !== undefined);
+    const mcpRemoved = plan.steps.find(
+      (step) =>
+        step.kind === "mcp_tool" && step.forward.change_kind === "removed",
+    );
+    assert.ok(mcpRemoved !== undefined, "expected a removed MCP tool step");
+    assert.equal(mcpRemoved.reverse.change_kind, "added");
+    assert.ok(mcpRemoved.reverse.prior_definition !== undefined);
+  });
+
+  it("replays reverse payloads to reconstruct the original ontology state", () => {
+    const before = twoEntityOntology();
+    const after = prunedOntology();
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(decodeDoc(before), decodeDoc(after), planOptions()),
+    );
+    // Minimal executor-side interpreter for migration steps: forward applies
+    // the change, reverse restores the prior state from the payload.
+    const state = new Map<string, Set<string>>();
+    for (const entity of before.entities as Record<string, unknown>[]) {
+      state.set(
+        entity.name as string,
+        new Set(Object.keys(entity.properties as Record<string, unknown>)),
+      );
+    }
+    const applyFieldChange = (
+      target: Map<string, Set<string>>,
+      payload: Record<string, unknown>,
+      fallbackKind: unknown,
+    ): void => {
+      const kind = payload.change_kind ?? fallbackKind;
+      const entityName = payload.entity as string;
+      const fieldName = payload.field as string;
+      if (kind === "add_entity") {
+        const prior = payload.prior_entity as
+          | { properties: Record<string, unknown> }
+          | undefined;
+        target.set(
+          entityName,
+          new Set(prior ? Object.keys(prior.properties) : []),
+        );
+      } else if (kind === "drop_entity") {
+        target.delete(entityName);
+      } else if (kind === "add_field") {
+        target.get(entityName)?.add(fieldName);
+      } else if (kind === "drop_field") {
+        target.get(entityName)?.delete(fieldName);
+      }
+    };
+    for (const step of plan.steps) {
+      if (step.kind === "migration")
+        applyFieldChange(state, step.forward, undefined);
+    }
+    const afterState = new Map(state);
+    assert.ok(
+      !afterState.has("Beta"),
+      "Beta must be dropped by the forward apply",
+    );
+    assert.ok(
+      afterState.get("Alpha")?.has("nickname") === false,
+      "nickname must be dropped by the forward apply",
+    );
+    for (const step of [...plan.steps].reverse()) {
+      if (step.kind === "migration")
+        applyFieldChange(state, step.reverse, undefined);
+    }
+    const expected = new Map<string, Set<string>>();
+    for (const entity of before.entities as Record<string, unknown>[]) {
+      expected.set(
+        entity.name as string,
+        new Set(Object.keys(entity.properties as Record<string, unknown>)),
+      );
+    }
+    assert.deepEqual(
+      [...state.entries()].sort(),
+      [...expected.entries()].sort(),
+      "reverse payloads must restore the original state",
+    );
+  });
+
+  it("refuses planning more steps than MAX_DEPLOY_STEPS with BOUNDS_EXCEEDED", () => {
+    const after = manyEntityOntology(50);
+    const result = planCall(
+      decodeDoc(baseOntology()),
+      decodeDoc(after),
+      planOptions(),
+    );
+    const error = expectErr(result, "BOUNDS_EXCEEDED", "steps");
+    assert.ok(error.message.includes("MAX_DEPLOY_STEPS"));
+  });
+
+  it("gates a hostile options Proxy before any polluting-key descriptor probe", () => {
+    const doc = decodeDoc(baseOntology());
+    let nonIsProxyDescriptorProbes = 0;
+    let ownKeysRan = false;
+    const hostile = new Proxy(
+      {},
+      {
+        ownKeys(target) {
+          ownKeysRan = true;
+          return Reflect.ownKeys(target);
+        },
+        getOwnPropertyDescriptor(_target, key) {
+          if (key === "isProxy") {
+            return {
+              value: isProxy,
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            };
+          }
+          nonIsProxyDescriptorProbes += 1;
+          throw new Error("descriptor trap");
+        },
+      },
+    );
+    expectErr(planCall(doc, doc, hostile), "HOSTILE_INPUT");
+    assert.equal(
+      ownKeysRan,
+      false,
+      "the polluting-key scan must never reach a hostile Proxy",
+    );
+    assert.equal(
+      nonIsProxyDescriptorProbes,
+      0,
+      "no descriptor probe other than isProxy may run before the Proxy gate",
+    );
   });
 
   it("reports unchanged with zero steps for identical documents", () => {
@@ -919,6 +1159,61 @@ describe("applyOntologyDeploy", () => {
       "a throwing executor must still record a failed entry",
     );
   });
+
+  it("never echoes a port-provided error message in port refusals", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const secret = "SECRET-SAMPLE-VALUE-9f8e7d";
+    const leakingExecutor = {
+      execute: () => ({
+        success: false,
+        error: new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "executor",
+          `refused step for value ${secret}`,
+        ),
+      }),
+    };
+    const journal = makeJournal();
+    const result = applyCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: journal.port,
+      executor: leakingExecutor,
+    } as unknown as Record<string, unknown>);
+    const error = expectErr(result, "HOSTILE_INPUT");
+    assert.ok(
+      !error.message.includes(secret),
+      "the port-provided message must not leak into the refusal",
+    );
+    assert.match(error.message, /executor port refused/);
+    const leakingJournal = makeJournal();
+    const leakingRead = {
+      read: () => ({
+        success: false,
+        error: new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "journal",
+          `journal failure for value ${secret}`,
+        ),
+      }),
+      append: () => undefined,
+    };
+    const readResult = applyCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: leakingRead,
+      executor: makeExecutor().port,
+    } as unknown as Record<string, unknown>);
+    const readError = expectErr(readResult, "HOSTILE_INPUT");
+    assert.ok(!readError.message.includes(secret));
+    assert.ok(leakingJournal !== undefined);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1025,5 +1320,187 @@ describe("rollbackOntologyDeploy", () => {
     } as unknown as Record<string, unknown>);
     expectErr(result, "HOSTILE_INPUT");
     assert.equal(rollbackExecutor.calls.length, 1);
+    // The failed ROLLBACK step is journaled with the reverse phase, so a
+    // later invocation can retry exactly that step.
+    const failedEntry = journal.entries.find(
+      (entry) =>
+        entry.status === "failed" &&
+        entry.step_id === lastStepId &&
+        entry.phase === "reverse",
+    );
+    assert.ok(
+      failedEntry !== undefined,
+      "a failed reverse step must be recorded as a reverse-phase failed entry",
+    );
+  });
+
+  it("retries a failed rollback step on the next invocation without skipping it", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const journal = makeJournal();
+    expectOk<Record<string, unknown>>(
+      applyCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: makeExecutor().port,
+      } as unknown as Record<string, unknown>),
+    );
+    const lastStepId = plan.steps[plan.steps.length - 1].step_id;
+    const failing = makeExecutor({
+      failOnStepId: lastStepId,
+      failOnDirection: "reverse",
+    });
+    const first = rollbackCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: journal.port,
+      executor: failing.port,
+    } as unknown as Record<string, unknown>);
+    expectErr(first, "HOSTILE_INPUT");
+    // Retry with a healthy executor and the SAME journal: the previously
+    // failed step is retried (not skipped) and every step is rolled back.
+    const retryExecutor = makeExecutor();
+    const retry = expectOk<Record<string, unknown>>(
+      rollbackCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: retryExecutor.port,
+      } as unknown as Record<string, unknown>),
+    );
+    assert.deepEqual(
+      retry.rolled_back,
+      [...plan.steps.map((step) => step.step_id)].reverse(),
+      "the failed rollback step must be retried, not skipped",
+    );
+    assert.ok(
+      retryExecutor.calls.some(
+        (call) => call.step_id === lastStepId && call.direction === "reverse",
+      ),
+      "the failed step must actually be re-executed",
+    );
+    // The journal stays analysable: a further rollback is a clean no-op.
+    const again = expectOk<Record<string, unknown>>(
+      rollbackCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: makeExecutor().port,
+      } as unknown as Record<string, unknown>),
+    );
+    assert.deepEqual(again.rolled_back, []);
+  });
+
+  it("resumes an interrupted rollback without duplicating started entries", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const lastIndex = plan.steps.length - 1;
+    // Journal: the full forward apply, plus an interrupted rollback that
+    // recorded `started` for the LAST step but no terminal status.
+    const interrupted: DeployJournalEntry[] = [
+      ...plan.steps.flatMap((step, index) => [
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: index,
+          step_id: step.step_id,
+          status: "started" as const,
+          phase: "forward" as const,
+        },
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: index,
+          step_id: step.step_id,
+          status: "completed" as const,
+          phase: "forward" as const,
+        },
+      ]),
+      {
+        deployment_id: plan.deployment_id,
+        plan_digest: plan.plan_digest,
+        step_index: lastIndex,
+        step_id: plan.steps[lastIndex].step_id,
+        status: "started" as const,
+        phase: "reverse" as const,
+      },
+    ];
+    const journal = makeJournal(interrupted);
+    const executor = makeExecutor();
+    const report = expectOk<Record<string, unknown>>(
+      rollbackCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: executor.port,
+      } as unknown as Record<string, unknown>),
+    );
+    assert.deepEqual(
+      report.rolled_back,
+      [...plan.steps.map((step) => step.step_id)].reverse(),
+    );
+    // Exactly ONE reverse-phase started entry for the interrupted step.
+    assert.equal(
+      journal.entries.filter(
+        (entry) =>
+          entry.step_index === lastIndex &&
+          entry.phase === "reverse" &&
+          entry.status === "started",
+      ).length,
+      1,
+      "the in-flight reverse started entry must not be duplicated",
+    );
+    // The journal remains analysable: a second rollback is a clean no-op
+    // (successful rollbacks are distinguishable from forward completions).
+    const second = expectOk<Record<string, unknown>>(
+      rollbackCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: makeExecutor().port,
+      } as unknown as Record<string, unknown>),
+    );
+    assert.deepEqual(second.rolled_back, []);
+  });
+
+  it("refuses rollback journal entries in the wrong phase sequence", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const executor = makeExecutor();
+    // A reverse entry for a step with no completed forward entry.
+    const journal = makeJournal([
+      {
+        deployment_id: plan.deployment_id,
+        plan_digest: plan.plan_digest,
+        step_index: 0,
+        step_id: plan.steps[0].step_id,
+        status: "started",
+        phase: "reverse",
+      },
+    ]);
+    const result = rollbackCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: journal.port,
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    expectErr(result, "MALFORMED_ONTOLOGY");
+    assert.equal(executor.calls.length, 0);
   });
 });
