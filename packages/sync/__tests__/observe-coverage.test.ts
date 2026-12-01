@@ -352,6 +352,35 @@ describe("port coverage validation (D15)", () => {
     }
   });
 
+  it("refuses a coverage key exceeding the length bound without echoing the key", async () => {
+    // Regression: a hostile extractor could supply an arbitrarily long
+    // coverage key, which would reach error text unbounded.
+    const hostileKey = "e".repeat(129);
+    const result = await extractEdgesWithPort(
+      makePort(goodResult({ [hostileKey]: "covered" })),
+      extractorInput("."),
+    );
+    expect(result.collected).toBe(false);
+    if (!result.collected) {
+      expect(result.code).toBe("HOSTILE_INPUT");
+      expect(result.reason).not.toContain("eeee");
+    }
+  });
+
+  it("never echoes an untrusted coverage key into the invalid-status reason", async () => {
+    const hostileKey = "evil<key>";
+    const result = await extractEdgesWithPort(
+      makePort(goodResult({ [hostileKey]: "read" })),
+      extractorInput("."),
+    );
+    expect(result.collected).toBe(false);
+    if (!result.collected) {
+      expect(result.code).toBe("UNSUPPORTED_TYPE");
+      expect(result.reason).not.toContain("evil");
+      expect(result.reason).not.toContain("<key>");
+    }
+  });
+
   it("accepts a well-formed coverage map and returns it unchanged", async () => {
     const result = await extractEdgesWithPort(
       makePort(goodResult({ py: "covered", go: "none" })),

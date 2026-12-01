@@ -38,6 +38,13 @@ export type ExtractorLanguageCoverage = Readonly<
 /** Hard cap on the number of entries in a `coverage` map. */
 export const MAX_COVERAGE_ENTRIES = 64;
 
+/**
+ * Hard cap on the length of a single `coverage` key: a hostile extractor can
+ * supply an arbitrarily long key, which must never reach an error message or
+ * downstream report unbounded.
+ */
+export const MAX_COVERAGE_KEY_LENGTH = 128;
+
 export interface ExtractorSuccess {
   readonly collected: true;
   readonly readExtensions: ReadonlySet<string>;
@@ -405,12 +412,22 @@ function validatePortResult(
   }
   const coverage: Record<string, ExtractorCoverageStatus> = {};
   for (const name of coverageNames) {
+    // Bound the key before anything else: a hostile key must never reach
+    // error text or downstream output unbounded.
+    if (name.length > MAX_COVERAGE_KEY_LENGTH) {
+      return {
+        collected: false,
+        code: "HOSTILE_INPUT",
+        path: portId,
+        reason: `coverage key exceeds MAX_COVERAGE_KEY_LENGTH (${MAX_COVERAGE_KEY_LENGTH})`,
+      };
+    }
     if (FORBIDDEN_KEYS.has(name)) {
       return {
         collected: false,
         code: "HOSTILE_INPUT",
         path: portId,
-        reason: `forbidden coverage key: ${name}`,
+        reason: "coverage has a forbidden key",
       };
     }
     if (name === "") {
@@ -431,9 +448,9 @@ function validatePortResult(
       statusRead.value !== "partial" &&
       statusRead.value !== "none"
     ) {
-      return unusable(
-        `coverage status for "${name}" is not "covered", "partial" or "none"`,
-      );
+      // The refusal names the field and the allowed statuses only — the
+      // untrusted key is never echoed into the reason.
+      return unusable('coverage status is not "covered", "partial" or "none"');
     }
     coverage[name] = statusRead.value;
   }

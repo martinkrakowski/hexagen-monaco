@@ -671,6 +671,15 @@ export function evaluateBlastRadiusPolicy(
   if (!coverageField.success) return coverageField;
   if (coverageField.value !== undefined) {
     const rawCoverage = coverageField.value;
+    // Fail-closed Proxy gate BEFORE any shape inspection: a revoked or
+    // trap-throwing Proxy must surface as a typed HOSTILE_INPUT refusal, not
+    // as an exception from Array.isArray / typeof reflection.
+    const gate = proxyGate(
+      rawCoverage,
+      "evaluateBlastRadiusPolicy.options.coverage",
+      isProxy,
+    );
+    if (gate) return err(gate);
     if (
       rawCoverage === null ||
       typeof rawCoverage !== "object" ||
@@ -688,12 +697,6 @@ export function evaluateBlastRadiusPolicy(
         }`,
       );
     }
-    const gate = proxyGate(
-      rawCoverage,
-      "evaluateBlastRadiusPolicy.options.coverage",
-      isProxy,
-    );
-    if (gate) return err(gate);
     const plain = readPlainObject(
       rawCoverage,
       MAX_COVERAGE_ENTRIES,
@@ -725,7 +728,7 @@ export function evaluateBlastRadiusPolicy(
       if (typeof rawStatus !== "string" || !COVERAGE_STATUSES.has(rawStatus)) {
         return refuse(
           "MALFORMED_ONTOLOGY",
-          `evaluateBlastRadiusPolicy.options.coverage.${language}`,
+          "evaluateBlastRadiusPolicy.options.coverage",
           "coverage status must be one of covered, partial, none",
         );
       }

@@ -875,6 +875,19 @@ describe("evaluateBlastRadiusPolicy coverage (D15)", () => {
     expect(refused(bigResult)).toBe("BOUNDS_EXCEEDED");
   });
 
+  it("refuses a revoked Proxy as coverage instead of throwing", () => {
+    // Regression: Array.isArray ran before proxyGate, so a revoked Proxy
+    // supplied as options.coverage escaped as a TypeError instead of
+    // surfacing as a typed HOSTILE_INPUT refusal.
+    const { proxy, revoke } = Proxy.revocable({ py: "covered" }, {});
+    revoke();
+    const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: proxy,
+    } as never);
+    expect(refused(result)).toBe("HOSTILE_INPUT");
+  });
+
   it("refuses prototype-pollution keys in coverage", () => {
     for (const key of ["__proto__", "constructor", "prototype"]) {
       const hostile: Record<string, unknown> = { py: "covered" };
@@ -922,6 +935,23 @@ describe("evaluateBlastRadiusPolicy coverage (D15)", () => {
     expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
     expect(result.error.message).not.toContain("alert");
     expect(result.error.message).not.toContain("<script>");
+    expect(result.error.message).toContain("covered, partial, none");
+  });
+
+  it("never echoes an untrusted coverage language key into the refusal path or reason", () => {
+    // Regression: the invalid-status refusal embedded the untrusted language
+    // key in the error path. The path must be fixed and the key must never
+    // reach the message.
+    const hostileKey = "<script>evil</script>";
+    const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: { [hostileKey]: "read" },
+    } as never);
+    expect(result.success).toBe(false);
+    if (result.success) throw new Error("expected a refusal");
+    expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
+    expect(result.error.path).not.toContain("evil");
+    expect(result.error.message).not.toContain("evil");
     expect(result.error.message).toContain("covered, partial, none");
   });
 });
