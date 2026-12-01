@@ -308,6 +308,37 @@ describe("extractStoredProcedureProposals", () => {
     }
   });
 
+  it("refuses unrecognized routine header tokens instead of skipping them", () => {
+    // Tokens between the closing paren and the dollar-quoted body must be
+    // parsed strictly: an unrecognized word (e.g. "NOT A KEYWORD") is a
+    // malformed header, not an ignorable token.
+    const sql = "CREATE FUNCTION f() NOT A KEYWORD AS $b$ SELECT 1 $b$;";
+    const result = extractStoredProcedureProposals("test", sql);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("MALFORMED_ONTOLOGY");
+      expect(result.error.path).toBe("sql");
+      expect(result.error.message).not.toContain("SELECT 1");
+    }
+  });
+
+  it("does not record SET from DO UPDATE as a table", () => {
+    const sql = [
+      "CREATE FUNCTION upsert_rows() RETURNS VOID",
+      "LANGUAGE plpgsql AS $b$",
+      "BEGIN",
+      "  INSERT INTO rows (id) VALUES (1) ON CONFLICT DO UPDATE SET v = 1;",
+      "END",
+      "$b$;",
+    ].join("\n");
+    const result = extractStoredProcedureProposals("test", sql);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.value).toHaveLength(1);
+    expect(result.value[0].tables_touched).toEqual(["rows"]);
+  });
+
   it("refuses non-routine statements and invalid routine or table identifiers", () => {
     const nonRoutine = extractStoredProcedureProposals(
       "test",

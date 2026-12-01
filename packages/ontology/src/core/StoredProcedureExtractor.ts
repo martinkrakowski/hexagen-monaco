@@ -878,26 +878,174 @@ function parseRoutineHeader(
   // trailing tokens (including a second dollar-quoted block) are refused
   // rather than ignored. Body contents are carried for table scanning only
   // and are never echoed.
-  let body: string | undefined;
-  for (; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (t.kind !== "dollar") continue;
-    if (body !== undefined) {
-      return fail(
-        "MALFORMED_ONTOLOGY",
-        "sql",
-        "routine must contain exactly one dollar-quoted body",
-      );
+  const malformed = (message: string) =>
+    fail("MALFORMED_ONTOLOGY", "sql", message);
+  const wordIs = (index: number, word: string): boolean =>
+    index < tokens.length &&
+    isWord(tokens[index]) &&
+    tokens[index].upper === word;
+  const skipBalanced = (): boolean => {
+    if (i >= tokens.length || !isPunct(tokens[i], "(")) return false;
+    let depth = 0;
+    for (; i < tokens.length; i++) {
+      if (isPunct(tokens[i], "(")) depth++;
+      else if (isPunct(tokens[i], ")")) {
+        depth--;
+        if (depth === 0) {
+          i++;
+          return true;
+        }
+      }
     }
-    body = t.body;
-    if (i !== tokens.length - 1) {
-      return fail(
-        "MALFORMED_ONTOLOGY",
-        "sql",
-        "unexpected tokens after the routine body",
-      );
+    return false;
+  };
+  while (i < tokens.length && !wordIs(i, "AS")) {
+    const u = isWord(tokens[i]) ? tokens[i].upper : "";
+    if (
+      u === "WINDOW" ||
+      u === "IMMUTABLE" ||
+      u === "STABLE" ||
+      u === "VOLATILE" ||
+      u === "STRICT" ||
+      u === "LEAKPROOF"
+    ) {
+      i++;
+      continue;
     }
+    if (u === "NOT" && wordIs(i + 1, "LEAKPROOF")) {
+      i += 2;
+      continue;
+    }
+    if (u === "LANGUAGE" || u === "SUPPORT" || u === "COST" || u === "ROWS") {
+      if (
+        i + 1 >= tokens.length ||
+        tokens[i + 1].kind === "dollar" ||
+        wordIs(i + 1, "AS")
+      ) {
+        return malformed("unrecognized token in routine header");
+      }
+      i += 2;
+      if (u === "SUPPORT") {
+        while (isPunct(tokens[i], ".") && isWord(tokens[i + 1])) i += 2;
+      }
+      continue;
+    }
+    if (
+      u === "CALLED" &&
+      wordIs(i + 1, "ON") &&
+      wordIs(i + 2, "NULL") &&
+      wordIs(i + 3, "INPUT")
+    ) {
+      i += 4;
+      continue;
+    }
+    if (
+      u === "RETURNS" &&
+      wordIs(i + 1, "NULL") &&
+      wordIs(i + 2, "ON") &&
+      wordIs(i + 3, "NULL") &&
+      wordIs(i + 4, "INPUT")
+    ) {
+      i += 5;
+      continue;
+    }
+    if (u === "EXTERNAL") {
+      if (!wordIs(i + 1, "SECURITY")) {
+        return malformed("unrecognized token in routine header");
+      }
+      i++;
+    }
+    if (
+      wordIs(i, "SECURITY") &&
+      (wordIs(i + 1, "INVOKER") || wordIs(i + 1, "DEFINER"))
+    ) {
+      i += 2;
+      continue;
+    }
+    if (
+      u === "PARALLEL" &&
+      (wordIs(i + 1, "UNSAFE") ||
+        wordIs(i + 1, "RESTRICTED") ||
+        wordIs(i + 1, "SAFE"))
+    ) {
+      i += 2;
+      continue;
+    }
+    if (u === "TRANSFORM") {
+      const forType = (): boolean =>
+        wordIs(i, "FOR") && wordIs(i + 1, "TYPE") && isWord(tokens[i + 2]);
+      i++;
+      if (!forType()) return malformed("unrecognized token in routine header");
+      i += 3;
+      while (isPunct(tokens[i], ",")) {
+        i++;
+        if (!forType())
+          return malformed("unrecognized token in routine header");
+        i += 3;
+      }
+      continue;
+    }
+    if (u === "SET") {
+      i++;
+      if (!isWord(tokens[i]))
+        return malformed("unrecognized token in routine header");
+      i++;
+      if (wordIs(i, "FROM") && wordIs(i + 1, "CURRENT")) {
+        i += 2;
+        continue;
+      }
+      if (wordIs(i, "TO") || isPunct(tokens[i], "=")) {
+        i++;
+        if (
+          i >= tokens.length ||
+          tokens[i].kind === "dollar" ||
+          wordIs(i, "AS")
+        ) {
+          return malformed("unrecognized token in routine header");
+        }
+        i++;
+        continue;
+      }
+      return malformed("unrecognized token in routine header");
+    }
+    if (u === "RETURNS" && wordIs(i + 1, "TABLE")) {
+      i += 2;
+      if (!skipBalanced())
+        return malformed("unrecognized token in routine header");
+      continue;
+    }
+    if (u === "RETURNS") {
+      i++;
+      if (wordIs(i, "SETOF")) i++;
+      if (!isWord(tokens[i]))
+        return malformed("unrecognized token in routine header");
+      i++;
+      while (isPunct(tokens[i], ".") && isWord(tokens[i + 1])) i += 2;
+      if (isPunct(tokens[i], "(") && !skipBalanced()) {
+        return malformed("unrecognized token in routine header");
+      }
+      while (isPunct(tokens[i], "[")) {
+        i++;
+        if (!isPunct(tokens[i], "]")) {
+          return malformed("unrecognized token in routine header");
+        }
+        i++;
+      }
+      continue;
+    }
+    return malformed("unrecognized token in routine header");
   }
+  if (!wordIs(i, "AS")) {
+    return malformed("routine body must be introduced by AS");
+  }
+  i++;
+  if (i >= tokens.length || tokens[i].kind !== "dollar") {
+    return malformed("routine must contain exactly one dollar-quoted body");
+  }
+  if (i !== tokens.length - 1) {
+    return malformed("unexpected tokens after the routine body");
+  }
+  const body: string | undefined = tokens[i].body;
   return ok({ name, kind, parameters, body });
 }
 
@@ -1074,11 +1222,17 @@ function collectTouchedTables(
       continue;
     }
     if (
-      upper === "UPDATE" ||
-      upper === "INSERT" ||
-      upper === "DELETE" ||
-      upper === "MERGE" ||
-      upper === "TRUNCATE"
+      (upper === "UPDATE" ||
+        upper === "INSERT" ||
+        upper === "DELETE" ||
+        upper === "MERGE" ||
+        upper === "TRUNCATE") &&
+      !(
+        upper === "UPDATE" &&
+        i > 0 &&
+        isWord(tokens[i - 1]) &&
+        tokens[i - 1].upper === "DO"
+      )
     ) {
       let j = i + 1;
       if (upper !== "UPDATE" && isWord(tokens[j]) && tokens[j].upper === "INTO")
@@ -1102,6 +1256,23 @@ function collectTouchedTables(
       // DELETE's table follows the FROM keyword; the other verbs name the
       // table directly after INTO (when present).
       i = upper === "DELETE" ? j + 1 : j;
+      if (
+        isWord(tokens[i]) &&
+        (tokens[i].upper === "SET" ||
+          tokens[i].upper === "WHERE" ||
+          tokens[i].upper === "VALUES" ||
+          tokens[i].upper === "USING" ||
+          tokens[i].upper === "SELECT" ||
+          tokens[i].upper === "ON")
+      ) {
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          upper === "DELETE"
+            ? "DELETE must be followed by FROM <table>"
+            : `${upper} must name a target table`,
+        );
+      }
       const table = readIdentifier();
       if (!table.success) return table;
       const pushed = pushTable(table.value);
