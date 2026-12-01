@@ -223,6 +223,22 @@ export {
   readSqlDdlSnapshotFromNode,
   type ReadSqlDdlSnapshotOptions,
 } from "./adapters/node/index.js";
+export {
+  extractStoredProcedureProposals,
+  serializeStoredProcedureProposalReview,
+  MAX_NESTING_DEPTH,
+  MAX_ROUTINE_PARAMS,
+  MAX_TOUCHED_TABLES,
+  readExtractStoredProcedureOptions,
+  type ExtractStoredProcedureOptions,
+  type StoredProcedureParameter,
+  type StoredProcedureProposal,
+  type StoredProcedureReviewDocument,
+} from "./core/StoredProcedureExtractor.js";
+export {
+  readStoredProcedureProposalsFromNode,
+  type ReadStoredProcedureProposalsOptions,
+} from "./adapters/node/index.js";
 export type {
   ArtefactBlastEntry,
   CertifiedElementBlastEntry,
