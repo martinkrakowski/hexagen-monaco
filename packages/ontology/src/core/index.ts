@@ -41,6 +41,7 @@ export * from "./SourceChangeDetection.js";
 export * from "./WorkOrderTarget.js";
 export * from "./SampleShapeCheck.js";
 export * from "./EntityProposals.js";
+export * from "./McpToolTarget.js";
 export * from "./CertificationCertificate.js";
 export * from "./SqlDdlReader.js";
 export * from "./OntologyChangePlan.js";
