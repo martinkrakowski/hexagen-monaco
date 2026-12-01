@@ -526,11 +526,13 @@ describe("EntityProposals refusals", () => {
     withGetter.tables = [];
     expectErr(decode(withGetter), "HOSTILE_INPUT", "snapshot.source");
 
+    // The fail-closed detector refuses before any reflection — the gate now
+    // runs at the root own-key probe, before the first field read.
     const proxied = new Proxy({ source: "s", tables: [] }, {});
     const proxyResult = decodeSchemaSnapshot(proxied, {
       isProxy: (value) => value === proxied,
     });
-    expectErr(proxyResult, "HOSTILE_INPUT", "snapshot.source");
+    expectErr(proxyResult, "HOSTILE_INPUT", "snapshot");
 
     // Missing detector fails closed too — refused at options validation,
     // before the snapshot itself is examined (main's stricter signature).
