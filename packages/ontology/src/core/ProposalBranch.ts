@@ -474,19 +474,43 @@ function isCrossToOne(cardinality: OntologyCardinality): boolean {
   return cardinality === "many_to_one" || cardinality === "one_to_one";
 }
 
-/** Schema-qualified single-pass replay of the compiled RLS statements. */
+/**
+ * Schema-qualified single-pass replay of the compiled RLS statements.
+ *
+ * ONLY the relation identifier is qualified: the `<tableId>` operand of each
+ * `ALTER TABLE` statement and the `ON <tableId>` target of each
+ * `CREATE POLICY` statement. Quoted tokens elsewhere — most importantly the
+ * policy NAME, which is `<tableId><suffix>` and can therefore collide with
+ * ANOTHER entity's table identifier — are never rewritten.
+ */
 function qualifyRlsSql(
   rlsSql: string,
   branchSchema: string,
   tableIds: ReadonlySet<string>,
 ): string {
-  const body = rlsSql
+  return rlsSql
     .split("\n")
     .filter((line) => line !== "" && !line.startsWith("--"))
+    .map((line) => {
+      const alter = line.match(/^ALTER TABLE "([A-Za-z_][A-Za-z0-9_]*)"/);
+      if (alter !== null && tableIds.has(alter[1])) {
+        return line.replace(
+          `ALTER TABLE "${alter[1]}"`,
+          `ALTER TABLE "${branchSchema}"."${alter[1]}"`,
+        );
+      }
+      const policy = line.match(
+        /^CREATE POLICY "[^"]*" ON "([A-Za-z_][A-Za-z0-9_]*)"/,
+      );
+      if (policy !== null && tableIds.has(policy[1])) {
+        return line.replace(
+          ` ON "${policy[1]}"`,
+          ` ON "${branchSchema}"."${policy[1]}"`,
+        );
+      }
+      return line;
+    })
     .join("\n");
-  return body.replace(/"([A-Za-z_][A-Za-z0-9_]*)"/g, (token, name: string) =>
-    tableIds.has(name) ? `"${branchSchema}"."${name}"` : token,
-  );
 }
 
 /** Deterministic `CREATE SCHEMA` + per-entity `CREATE TABLE ... LIKE`. */
@@ -1236,20 +1260,481 @@ export function diffProposalRows(
 // ---------------------------------------------------------------------------
 
 /**
+ * Hard cap on the length of one generated SQL template. The SQL statements
+ * are generated and deterministic, but a caller-supplied descriptor is still
+ * untrusted, so every echoed string is bounded before serialization.
+ */
+const MAX_BRANCH_SQL_LENGTH = 16_384;
+
+/** Hard cap on the number of planned tables accepted in a descriptor. */
+const MAX_BRANCH_TABLES = 1_024;
+
+/** Read a bounded, non-empty SQL template string (untrusted caller input). */
+function readBoundedSql(raw: unknown, path: string): Result<string> {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `expected a non-empty SQL template string at ${path}, got ${
+          raw === null ? "null" : typeof raw
+        }`,
+      ),
+    );
+  }
+  if (raw.length > MAX_BRANCH_SQL_LENGTH) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        path,
+        `SQL template at ${path} has ${raw.length} characters, exceeding the bound ${MAX_BRANCH_SQL_LENGTH}`,
+      ),
+    );
+  }
+  return ok(raw);
+}
+
+/** Read one planned branch table entry (untrusted caller input). */
+function readTablePlan(
+  raw: unknown,
+  path: string,
+  isProxy: IsProxyDetector,
+): Result<ProposalBranchTablePlan> {
+  const plain = readPlainObject(raw, 4, path, isProxy);
+  if (!plain.success) return plain;
+  const entity = readIdentifier(
+    plain.value.record.entity,
+    `${path}.entity`,
+    isProxy,
+  );
+  if (!entity.success) return entity;
+  const table = readIdentifier(
+    plain.value.record.table,
+    `${path}.table`,
+    isProxy,
+  );
+  if (!table.success) return table;
+  const pk = readDenseArray(
+    plain.value.record.primary_key_columns,
+    MAX_IDENTITY_KEYS,
+    `${path}.primary_key_columns`,
+    isProxy,
+  );
+  if (!pk.success) return pk;
+  if (pk.value.length === 0) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.primary_key_columns`,
+        `table plan at ${path} declares no primary-key columns`,
+      ),
+    );
+  }
+  const columns: string[] = [];
+  for (let i = 0; i < pk.value.length; i++) {
+    const column = readIdentifier(
+      pk.value[i],
+      `${path}.primary_key_columns[${i}]`,
+      isProxy,
+    );
+    if (!column.success) return column;
+    columns.push(column.value);
+  }
+  const merged = plain.value.record.merged;
+  if (typeof merged !== "boolean") {
+    return err(
+      new OntologyCodecError(
+        "INVALID_VALUE_TYPE",
+        `${path}.merged`,
+        `expected a boolean "merged" flag at ${path}.merged, got ${safeEcho(
+          typeof merged,
+        )}`,
+      ),
+    );
+  }
+  return ok({
+    entity: entity.value,
+    table: table.value,
+    primary_key_columns: columns,
+    merged,
+  });
+}
+
+/**
+ * Validate an untrusted descriptor into a canonical, freshly-built copy.
+ * Every read goes through own-property descriptors: accessors are refused
+ * without being invoked, Proxies are refused, prototype-polluting keys are
+ * rejected, and every string and array is bounded.
+ */
+function readBranchDescriptor(
+  descriptor: unknown,
+  isProxy: IsProxyDetector,
+): Result<ProposalBranchDescriptor> {
+  const gate = proxyGate(descriptor, "descriptor", isProxy);
+  if (gate) return err(gate);
+  const plain = readPlainObject(descriptor, 11, "descriptor", isProxy);
+  if (!plain.success) return plain;
+  const record = plain.value.record;
+
+  if (record.schema_version !== "1.0") {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "descriptor.schema_version",
+        `expected schema_version "1.0", got ${safeEcho(record.schema_version)}`,
+      ),
+    );
+  }
+  const proposalId = readProposalId(record.proposal_id);
+  if (!proposalId.success) return proposalId;
+  const expectedSchema = `${BRANCH_SCHEMA_PREFIX}${proposalId.value}`;
+  const branchSchema = readIdentifier(
+    record.branch_schema,
+    "descriptor.branch_schema",
+    isProxy,
+  );
+  if (!branchSchema.success) return branchSchema;
+  if (branchSchema.value !== expectedSchema) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "descriptor.branch_schema",
+        `branch_schema "${safeEcho(branchSchema.value)}" does not match the derived branch schema "${expectedSchema}"`,
+      ),
+    );
+  }
+  const kineticAction = readIdentifier(
+    record.kinetic_action,
+    "descriptor.kinetic_action",
+    isProxy,
+  );
+  if (!kineticAction.success) return kineticAction;
+  const targetEntity = readIdentifier(
+    record.target_entity,
+    "descriptor.target_entity",
+    isProxy,
+  );
+  if (!targetEntity.success) return targetEntity;
+  const targetTable = readIdentifier(
+    record.target_table,
+    "descriptor.target_table",
+    isProxy,
+  );
+  if (!targetTable.success) return targetTable;
+  const tables = readDenseArray(
+    record.tables,
+    MAX_BRANCH_TABLES,
+    "descriptor.tables",
+    isProxy,
+  );
+  if (!tables.success) return tables;
+  const tablePlans: ProposalBranchTablePlan[] = [];
+  for (let i = 0; i < tables.value.length; i++) {
+    const plan = readTablePlan(
+      tables.value[i],
+      `descriptor.tables[${i}]`,
+      isProxy,
+    );
+    if (!plan.success) return plan;
+    tablePlans.push(plan.value);
+  }
+  const createSql = readBoundedSql(
+    record.create_branch_schema_sql,
+    "descriptor.create_branch_schema_sql",
+  );
+  if (!createSql.success) return createSql;
+  const rlsSql = readBoundedSql(record.rls_sql, "descriptor.rls_sql");
+  if (!rlsSql.success) return rlsSql;
+  const mergeSql = readBoundedSql(
+    record.merge_branch_sql,
+    "descriptor.merge_branch_sql",
+  );
+  if (!mergeSql.success) return mergeSql;
+  const discardSql = readBoundedSql(
+    record.discard_branch_sql,
+    "descriptor.discard_branch_sql",
+  );
+  if (!discardSql.success) return discardSql;
+
+  return ok({
+    schema_version: "1.0",
+    proposal_id: proposalId.value,
+    branch_schema: branchSchema.value,
+    kinetic_action: kineticAction.value,
+    target_entity: targetEntity.value,
+    target_table: targetTable.value,
+    tables: tablePlans.sort((a, b) => compareCodePoint(a.table, b.table)),
+    create_branch_schema_sql: createSql.value,
+    rls_sql: rlsSql.value,
+    merge_branch_sql: mergeSql.value,
+    discard_branch_sql: discardSql.value,
+  });
+}
+
+/**
  * Serialize a branch descriptor as byte-stable, key-sorted JSON: every array
  * is re-sorted with `compareCodePoint` before `serializeBriefJson`, so the
  * output never depends on the caller's construction order.
+ *
+ * The descriptor is UNTRUSTED caller input: it is validated through
+ * own-property descriptor reads (accessors and Proxies refused without
+ * invocation, prototype-polluting keys rejected, sizes bounded) and any
+ * refusal is returned as `err(OntologyCodecError)` — never thrown.
  */
 export function serializeProposalBranchDescriptor(
-  descriptor: ProposalBranchDescriptor,
-): string {
-  const copy: ProposalBranchDescriptor = {
-    ...descriptor,
-    tables: [...descriptor.tables].sort((a, b) =>
-      compareCodePoint(a.table, b.table),
+  descriptor: unknown,
+  isProxy: IsProxyDetector,
+): Result<string> {
+  const read = readBranchDescriptor(descriptor, isProxy);
+  if (!read.success) return read;
+  return ok(serializeBriefJson(read.value));
+}
+
+/** Read one primary-key cell of a diff entry (scalar cells only). */
+function readPkCell(raw: unknown, path: string): Result<ProposalCell> {
+  if (
+    typeof raw === "string" ||
+    (typeof raw === "number" && Number.isFinite(raw)) ||
+    typeof raw === "boolean"
+  ) {
+    if (typeof raw === "string" && raw.length > MAX_STRING_LENGTH) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          path,
+          `primary-key cell at ${path} has ${raw.length} characters, exceeding MAX_STRING_LENGTH (${MAX_STRING_LENGTH})`,
+        ),
+      );
+    }
+    return ok(raw as ProposalCell);
+  }
+  return err(
+    new OntologyCodecError(
+      "MALFORMED_ONTOLOGY",
+      path,
+      `primary-key cell at ${path} is not a string, finite number, or boolean`,
     ),
+  );
+}
+
+/** Read one diff entry (inserted/deleted row). */
+function readDiffEntry(
+  raw: unknown,
+  path: string,
+  isProxy: IsProxyDetector,
+  counter: NodeCounter,
+  kind: "inserted" | "deleted",
+): Result<ProposalRowDiffEntry> {
+  const plain = readPlainObject(raw, 2, path, isProxy);
+  if (!plain.success) return plain;
+  const key = readDenseArray(
+    plain.value.record.key,
+    MAX_IDENTITY_KEYS,
+    `${path}.key`,
+    isProxy,
+  );
+  if (!key.success) return key;
+  if (key.value.length === 0) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.key`,
+        `diff entry at ${path} carries an empty primary-key tuple`,
+      ),
+    );
+  }
+  const tuple: ProposalCell[] = [];
+  for (let i = 0; i < key.value.length; i++) {
+    const cell = readPkCell(key.value[i], `${path}.key[${i}]`);
+    if (!cell.success) return cell;
+    tuple.push(cell.value);
+  }
+  const imageKey = kind === "inserted" ? "after" : "before";
+  const row = canonicalizeRow(
+    plain.value.record[imageKey],
+    `${path}.${imageKey}`,
+    isProxy,
+    counter,
+  );
+  if (!row.success) return row;
+  return ok(
+    kind === "inserted"
+      ? { key: tuple, after: row.value }
+      : { key: tuple, before: row.value },
+  );
+}
+
+/** Read one updated-row entry with column-level changes. */
+function readRowChange(
+  raw: unknown,
+  path: string,
+  isProxy: IsProxyDetector,
+  counter: NodeCounter,
+): Result<ProposalRowChange> {
+  const plain = readPlainObject(raw, 2, path, isProxy);
+  if (!plain.success) return plain;
+  const key = readDenseArray(
+    plain.value.record.key,
+    MAX_IDENTITY_KEYS,
+    `${path}.key`,
+    isProxy,
+  );
+  if (!key.success) return key;
+  if (key.value.length === 0) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${path}.key`,
+        `diff entry at ${path} carries an empty primary-key tuple`,
+      ),
+    );
+  }
+  const tuple: ProposalCell[] = [];
+  for (let i = 0; i < key.value.length; i++) {
+    const cell = readPkCell(key.value[i], `${path}.key[${i}]`);
+    if (!cell.success) return cell;
+    tuple.push(cell.value);
+  }
+  const changesRaw = readDenseArray(
+    plain.value.record.changes,
+    MAX_BRANCH_COLUMNS,
+    `${path}.changes`,
+    isProxy,
+  );
+  if (!changesRaw.success) return changesRaw;
+  const changes: ProposalColumnChange[] = [];
+  for (let i = 0; i < changesRaw.value.length; i++) {
+    const changePath = `${path}.changes[${i}]`;
+    const changePlain = readPlainObject(
+      changesRaw.value[i],
+      3,
+      changePath,
+      isProxy,
+    );
+    if (!changePlain.success) return changePlain;
+    const column = readIdentifier(
+      changePlain.value.record.column,
+      `${changePath}.column`,
+      isProxy,
+    );
+    if (!column.success) return column;
+    const change: {
+      column: string;
+      before?: ProposalCell;
+      after?: ProposalCell;
+    } = {
+      column: column.value,
+    };
+    if (changePlain.value.record.before !== undefined) {
+      const before = canonicalizeCell(
+        changePlain.value.record.before,
+        `${changePath}.before`,
+        isProxy,
+        counter,
+        0,
+      );
+      if (!before.success) return before;
+      change.before = before.value;
+    }
+    if (changePlain.value.record.after !== undefined) {
+      const after = canonicalizeCell(
+        changePlain.value.record.after,
+        `${changePath}.after`,
+        isProxy,
+        counter,
+        0,
+      );
+      if (!after.success) return after;
+      change.after = after.value;
+    }
+    changes.push({
+      column: change.column,
+      ...(change.before !== undefined ? { before: change.before } : {}),
+      ...(change.after !== undefined ? { after: change.after } : {}),
+    });
+  }
+  return ok({
+    key: tuple,
+    changes: [...changes].sort((a, b) => compareCodePoint(a.column, b.column)),
+  });
+}
+
+/**
+ * Validate an untrusted row diff into a canonical, freshly-built copy with
+ * every list re-sorted by primary-key tuple and column changes re-sorted by
+ * column name. All reads go through own-property descriptors; accessors,
+ * Proxies, prototype-polluting keys, non-finite numbers and unbounded values
+ * are refused.
+ */
+function readRowDiff(
+  diff: unknown,
+  isProxy: IsProxyDetector,
+): Result<ProposalRowDiff> {
+  const gate = proxyGate(diff, "diff", isProxy);
+  if (gate) return err(gate);
+  const plain = readPlainObject(diff, 4, "diff", isProxy);
+  if (!plain.success) return plain;
+  const record = plain.value.record;
+  const counter: NodeCounter = { count: 0 };
+
+  const unchanged = record.unchanged_count;
+  if (
+    typeof unchanged !== "number" ||
+    !Number.isInteger(unchanged) ||
+    unchanged < 0 ||
+    unchanged > MAX_BRANCH_ROWS
+  ) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        "diff.unchanged_count",
+        `unchanged_count at diff.unchanged_count is not a non-negative integer within MAX_BRANCH_ROWS (${MAX_BRANCH_ROWS})`,
+      ),
+    );
+  }
+
+  const readList = <T>(
+    key: "inserted" | "updated" | "deleted",
+    readEntry: (raw: unknown, path: string) => Result<T>,
+  ): Result<T[]> => {
+    const list = readDenseArray(
+      record[key],
+      MAX_BRANCH_ROWS,
+      `diff.${key}`,
+      isProxy,
+    );
+    if (!list.success) return list;
+    const out: T[] = [];
+    for (let i = 0; i < list.value.length; i++) {
+      const entry = readEntry(list.value[i], `diff.${key}[${i}]`);
+      if (!entry.success) return entry;
+      out.push(entry.value);
+    }
+    return ok(out);
   };
-  return serializeBriefJson(copy);
+
+  const inserted = readList("inserted", (raw, path) =>
+    readDiffEntry(raw, path, isProxy, counter, "inserted"),
+  );
+  if (!inserted.success) return inserted;
+  const updated = readList("updated", (raw, path) =>
+    readRowChange(raw, path, isProxy, counter),
+  );
+  if (!updated.success) return updated;
+  const deleted = readList("deleted", (raw, path) =>
+    readDiffEntry(raw, path, isProxy, counter, "deleted"),
+  );
+  if (!deleted.success) return deleted;
+
+  inserted.value.sort((a, b) => comparePkTuples(a.key, b.key));
+  updated.value.sort((a, b) => comparePkTuples(a.key, b.key));
+  deleted.value.sort((a, b) => comparePkTuples(a.key, b.key));
+  return ok({
+    inserted: inserted.value,
+    updated: updated.value,
+    deleted: deleted.value,
+    unchanged_count: unchanged,
+  });
 }
 
 /**
@@ -1257,13 +1742,17 @@ export function serializeProposalBranchDescriptor(
  * re-sorted by primary-key tuple (deterministic regardless of input order)
  * and column changes are re-sorted by column name before
  * `serializeBriefJson`.
+ *
+ * The diff is UNTRUSTED caller input: it is validated through own-property
+ * descriptor reads (accessors and Proxies refused without invocation,
+ * prototype-polluting keys rejected, sizes and depth bounded) and any
+ * refusal is returned as `err(OntologyCodecError)` — never thrown.
  */
-export function serializeProposalRowDiff(diff: ProposalRowDiff): string {
-  const copy: ProposalRowDiff = {
-    inserted: [...diff.inserted].sort((a, b) => comparePkTuples(a.key, b.key)),
-    updated: [...diff.updated].sort((a, b) => comparePkTuples(a.key, b.key)),
-    deleted: [...diff.deleted].sort((a, b) => comparePkTuples(a.key, b.key)),
-    unchanged_count: diff.unchanged_count,
-  };
-  return serializeBriefJson(copy);
+export function serializeProposalRowDiff(
+  diff: unknown,
+  isProxy: IsProxyDetector,
+): Result<string> {
+  const read = readRowDiff(diff, isProxy);
+  if (!read.success) return read;
+  return ok(serializeBriefJson(read.value));
 }

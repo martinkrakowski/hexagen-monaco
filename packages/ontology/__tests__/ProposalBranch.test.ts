@@ -89,6 +89,28 @@ function diffed(
   return result.value;
 }
 
+/** Serialize a descriptor (hostile-input validated) or fail the test. */
+function serializedDescriptor(descriptor: unknown): string {
+  const result = serializeProposalBranchDescriptor(descriptor, IS_PROXY);
+  if (!result.success) {
+    throw new Error(
+      `expected serialization success, got ${result.error.message}`,
+    );
+  }
+  return result.value;
+}
+
+/** Serialize a row diff (hostile-input validated) or fail the test. */
+function serializedDiff(diff: unknown): string {
+  const result = serializeProposalRowDiff(diff, IS_PROXY);
+  if (!result.success) {
+    throw new Error(
+      `expected serialization success, got ${result.error.message}`,
+    );
+  }
+  return result.value;
+}
+
 // ---------------------------------------------------------------------------
 // Golden DDL/SQL emission
 // ---------------------------------------------------------------------------
@@ -173,8 +195,8 @@ describe("compileProposalBranch — golden emission", () => {
   });
 
   it("compilation_is_byte_stable_across_repeated_calls", () => {
-    const first = serializeProposalBranchDescriptor(compiled());
-    const second = serializeProposalBranchDescriptor(compiled());
+    const first = serializedDescriptor(compiled());
+    const second = serializedDescriptor(compiled());
     expect(first).toBe(second);
   });
 });
@@ -404,10 +426,8 @@ describe("diffProposalRows — positive behaviour", () => {
     ];
     const reversed = [...before].reverse();
     const reversedAfter = [...after].reverse();
-    const first = serializeProposalRowDiff(diffed(before, after, ["id"]));
-    const second = serializeProposalRowDiff(
-      diffed(reversed, reversedAfter, ["id"]),
-    );
+    const first = serializedDiff(diffed(before, after, ["id"]));
+    const second = serializedDiff(diffed(reversed, reversedAfter, ["id"]));
     expect(first).toBe(second);
   });
 
@@ -785,3 +805,148 @@ function compiled_err(
     OPTIONS as never,
   );
 }
+
+// ---------------------------------------------------------------------------
+// Review-fix regressions (HXO33 fix round 2)
+// ---------------------------------------------------------------------------
+
+describe("qualifyRlsSql — policy names never rewritten", () => {
+  it("qualifies_only_relation_identifiers_when_a_role_policy_name_collides_with_another_table_id", () => {
+    // Entities `Customer` and `CustomerRoleRead` produce the table ids
+    // `customer` and `customer_role_read`; `Customer`'s generated role-policy
+    // name is exactly `customer_role_read`. Only the relation operand of
+    // `ALTER TABLE` / `CREATE POLICY ... ON` may be schema-qualified — the
+    // colliding policy NAME must be left untouched, or the branch RLS SQL
+    // becomes invalid PostgreSQL.
+    const raw = JSON.parse(readFileSync(FIXTURE_URL, "utf8"));
+    raw.entities.push({
+      name: "CustomerRoleRead",
+      bounded_context: "intake",
+      sensitivity_group: "general",
+      identity_keys: ["role_key"],
+      provenance: ["seed"],
+      properties: {
+        id: { type: "uuid" },
+        role_key: { type: "string" },
+      },
+    });
+    const decoded = decodeOntologySource(JSON.stringify(raw), {
+      parse: JSON.parse,
+      isProxy: IS_PROXY,
+      knownBoundedContexts: KNOWN_BOUNDED_CONTEXTS,
+    });
+    if (!decoded.success) throw new Error("patched fixture refused");
+    const result = compileProposalBranch(
+      decoded.value,
+      "prop_001",
+      "stage_invoice_entry",
+      OPTIONS as never,
+    );
+    if (!result.success)
+      throw new Error(`compilation refused: ${result.error.message}`);
+    const rls = result.value.rls_sql;
+    // The colliding policy NAME is never schema-qualified.
+    expect(rls).toContain(
+      'CREATE POLICY "customer_role_read" ON "branch_prop_001"."customer"',
+    );
+    // The relation operands ARE schema-qualified.
+    expect(rls).toContain(
+      'ALTER TABLE "branch_prop_001"."customer_role_read" ENABLE ROW LEVEL SECURITY;',
+    );
+    expect(rls).toContain(
+      'CREATE POLICY "customer_role_read_tenant_isolation" ON "branch_prop_001"."customer_role_read"',
+    );
+    // No unqualified relation statement survives.
+    expect(rls).not.toMatch(/ALTER TABLE "(?!branch_prop_001")/);
+    expect(rls).not.toMatch(/ ON "(?!branch_prop_001")/);
+  });
+});
+
+describe("serializers — hostile-input validation", () => {
+  it("serializers_accept_their_own_compiled_outputs", () => {
+    const descriptor = compiled();
+    const diff = diffed(
+      [{ id: "a", v: 1 }],
+      [
+        { id: "a", v: 2 },
+        { id: "b", v: 3 },
+      ],
+      ["id"],
+    );
+    expect(serializedDescriptor(descriptor)).toContain(
+      '"proposal_id": "prop_001"',
+    );
+    expect(serializedDiff(diff)).toContain('"unchanged_count": 0');
+  });
+
+  it("refuses_a_Proxy_descriptor_and_a_Proxy_row_diff", () => {
+    const target = compiled();
+    const proxy = new Proxy(target, {});
+    expectErr(
+      serializeProposalBranchDescriptor(proxy, IS_PROXY),
+      "HOSTILE_INPUT",
+    );
+    const diffTarget = diffed([{ id: "a", v: 1 }], [], ["id"]);
+    const diffProxy = new Proxy(diffTarget, {});
+    expectErr(serializeProposalRowDiff(diffProxy, IS_PROXY), "HOSTILE_INPUT");
+  });
+
+  it("refuses_an_accessor_on_descriptor_tables_without_invoking_it", () => {
+    let invoked = false;
+    const hostile: Record<string, unknown> = { ...compiled() };
+    Object.defineProperty(hostile, "tables", {
+      get() {
+        invoked = true;
+        return [];
+      },
+      enumerable: true,
+    });
+    const result = serializeProposalBranchDescriptor(hostile, IS_PROXY);
+    expect(result.success).toBe(false);
+    expect(invoked).toBe(false);
+    expectErr(result, "HOSTILE_INPUT");
+  });
+
+  it("refuses_an_accessor_on_diff_inserted_without_invoking_it", () => {
+    let invoked = false;
+    const hostile: Record<string, unknown> = {
+      ...diffed([{ id: "a", v: 1 }], [], ["id"]),
+    };
+    Object.defineProperty(hostile, "inserted", {
+      get() {
+        invoked = true;
+        return [];
+      },
+      enumerable: true,
+    });
+    const result = serializeProposalRowDiff(hostile, IS_PROXY);
+    expect(result.success).toBe(false);
+    expect(invoked).toBe(false);
+    expectErr(result, "HOSTILE_INPUT");
+  });
+
+  it("refuses_bounds_and_shape_violations_in_serializer_inputs", () => {
+    // Overlong SQL template in a descriptor.
+    const longSql = "x".repeat(20_000);
+    const descriptor: Record<string, unknown> = { ...compiled() };
+    descriptor.rls_sql = longSql;
+    expectErr(
+      serializeProposalBranchDescriptor(descriptor, IS_PROXY),
+      "BOUNDS_EXCEEDED",
+    );
+    // Non-finite unchanged_count in a row diff.
+    const diff: Record<string, unknown> = {
+      ...diffed([{ id: "a", v: 1 }], [], ["id"]),
+    };
+    diff.unchanged_count = Number.NaN;
+    expectErr(serializeProposalRowDiff(diff, IS_PROXY), "BOUNDS_EXCEEDED");
+    // Non-scalar primary-key cell in a diff entry.
+    const badKey: Record<string, unknown> = {
+      inserted: [{ key: [{ nested: true }], after: {} }],
+      updated: [],
+      deleted: [],
+      unchanged_count: 0,
+    };
+    expectErr(serializeProposalRowDiff(badKey, IS_PROXY), "MALFORMED_ONTOLOGY");
+  });
+});
