@@ -131,6 +131,24 @@ layers:
       - BlastRadiusBlockEntry
       - BlastRadiusReportedEntry
       - BlastRadiusAuditEntry
+      - HandoverPack
+      - buildHandoverPack
+      - verifyHandoverRestore
+      - serializeHandoverPack
+      - serializeHandoverRestoreReport
+      - HandoverFileEntry
+      - RestoredFileDigest
+      - RestoreCheckPort
+      - HandoverRestoreMismatch
+      - HandoverRestoreReport
+      - BuildHandoverPackOptions
+      - VerifyHandoverRestoreOptions
+      - SerializeHandoverOptions
+      - MAX_HANDOVER_FILES
+      - MAX_HANDOVER_CERTIFICATES
+      - MAX_RUNBOOK_BYTES
+      - MAX_HANDOVER_BUDGET_MS
+      - MAX_HANDOVER_CONTENT_BYTES
       - BlastRadiusAuditLogPort
   infrastructure:
     adapters:

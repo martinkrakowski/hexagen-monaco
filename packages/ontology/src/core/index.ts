@@ -45,5 +45,8 @@ export * from "./TestEvidenceProposals.js";
 export * from "./McpToolTarget.js";
 export * from "./CertificationCertificate.js";
 export * from "./SqlDdlReader.js";
+export * from "./StoredProcedureExtractor.js";
 export * from "./OntologyChangePlan.js";
+export * from "./SupabaseSourceReader.js";
 export * from "./BlastRadiusPolicy.js";
+export * from "./HandoverPack.js";
