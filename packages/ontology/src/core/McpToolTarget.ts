@@ -36,6 +36,15 @@ export interface McpToolTargetOptions {
   readonly profile?: McpToolProfile;
 }
 
+/** Describe a thrown value without ever throwing (a trap may throw anything). */
+function describeCause(cause: unknown): string {
+  try {
+    return cause instanceof Error ? cause.message : String(cause);
+  } catch {
+    return "unprintable error";
+  }
+}
+
 const POLLUTING_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
@@ -52,10 +61,9 @@ export function validateMcpToolOptions(
   { readonly isProxy: IsProxyDetector; readonly profile: McpToolProfile },
   OntologyCodecError
 > {
-  // The whole shape probe — including `typeof` and `Array.isArray` — is
-  // wrapped: a REVOKED Proxy throws a native TypeError on ANY operation,
-  // including `Array.isArray(revokedProxy)`. Such an options bag must be
-  // refused as HOSTILE_INPUT at `path`, never allowed to throw.
+  // The whole shape probe — including `typeof`, `Array.isArray` and the
+  // prototype check — is wrapped: a REVOKED Proxy throws a native TypeError on
+  // ANY operation. Such an options bag is refused as HOSTILE_INPUT at `path`.
   try {
     if (
       options === undefined ||
@@ -77,46 +85,31 @@ export function validateMcpToolOptions(
         ),
       );
     }
+    const proto: unknown = Object.getPrototypeOf(options);
+    if (proto !== Object.prototype && proto !== null) {
+      return err(
+        new OntologyCodecErrorCtor(
+          "HOSTILE_INPUT",
+          path,
+          `${path} must be a plain object (own prototype is not Object.prototype)`,
+        ),
+      );
+    }
   } catch (cause) {
     return err(
       new OntologyCodecErrorCtor(
         "HOSTILE_INPUT",
         path,
-        `reflection threw while inspecting ${path} (revoked Proxy): ${
-          cause instanceof Error ? cause.message : String(cause)
-        }`,
+        `reflection threw while inspecting ${path} (revoked Proxy): ${describeCause(cause)}`,
       ),
     );
   }
   const bag = options as object;
-  let ownKeys: string[];
-  try {
-    ownKeys = Object.getOwnPropertyNames(bag);
-  } catch (cause) {
-    return err(
-      new OntologyCodecErrorCtor(
-        "HOSTILE_INPUT",
-        path,
-        `reflection threw while listing own keys at ${path}: ${
-          cause instanceof Error ? cause.message : String(cause)
-        }`,
-      ),
-    );
-  }
-  for (const key of ownKeys) {
-    if (POLLUTING_KEYS.has(key)) {
-      return err(
-        new OntologyCodecErrorCtor(
-          "PROTOTYPE_POLLUTION",
-          path,
-          `${path} has a prototype-polluting own key "${key}"`,
-        ),
-      );
-    }
-  }
-  let isProxy: unknown;
-  let profile: unknown;
-  for (const key of ["isProxy", "profile"] as const) {
+
+  // Read one own data field through its descriptor only (never a getter).
+  const readField = (
+    key: "isProxy" | "profile",
+  ): Result<unknown, OntologyCodecError> => {
     let desc: PropertyDescriptor | undefined;
     try {
       desc = Object.getOwnPropertyDescriptor(bag, key);
@@ -125,13 +118,11 @@ export function validateMcpToolOptions(
         new OntologyCodecErrorCtor(
           "HOSTILE_INPUT",
           path,
-          `reflection threw while reading "${key}" at ${path}: ${
-            cause instanceof Error ? cause.message : String(cause)
-          }`,
+          `reflection threw while reading "${key}" at ${path}: ${describeCause(cause)}`,
         ),
       );
     }
-    if (desc === undefined) continue;
+    if (desc === undefined) return ok(undefined);
     if ("get" in desc || "set" in desc) {
       return err(
         new OntologyCodecErrorCtor(
@@ -141,9 +132,14 @@ export function validateMcpToolOptions(
         ),
       );
     }
-    if (key === "isProxy") isProxy = desc.value;
-    else profile = desc.value;
-  }
+    return ok(desc.value);
+  };
+
+  // The detector is itself a field of the bag, so it is the ONLY field read
+  // before the Proxy gate runs; key enumeration and `profile` come after it.
+  const detector = readField("isProxy");
+  if (!detector.success) return detector;
+  const isProxy: unknown = detector.value;
   if (typeof isProxy !== "function") {
     return err(
       new OntologyCodecErrorCtor(
@@ -169,6 +165,32 @@ export function validateMcpToolOptions(
       ),
     );
   }
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(bag);
+  } catch (cause) {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while listing own keys at ${path}: ${describeCause(cause)}`,
+      ),
+    );
+  }
+  for (const key of ownKeys) {
+    if (POLLUTING_KEYS.has(key)) {
+      return err(
+        new OntologyCodecErrorCtor(
+          "PROTOTYPE_POLLUTION",
+          path,
+          `${path} has a prototype-polluting own key "${key}"`,
+        ),
+      );
+    }
+  }
+  const profileField = readField("profile");
+  if (!profileField.success) return profileField;
+  const profile: unknown = profileField.value;
   if (
     profile !== undefined &&
     profile !== "default" &&

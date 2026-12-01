@@ -192,6 +192,70 @@ describe("McpToolTarget — options refusals", () => {
     }
   });
 
+  it("flagged_proxy_options_run_no_key_enumeration_trap_before_the_gate", () => {
+    const doc = decodeFixture();
+    let ownKeysCalls = 0;
+    const target = {};
+    const proxyOptions: object = new Proxy(target, {
+      ownKeys(t) {
+        ownKeysCalls += 1;
+        return Reflect.ownKeys(t);
+      },
+      getOwnPropertyDescriptor(t, key) {
+        if (key === "isProxy") {
+          return {
+            configurable: true,
+            enumerable: true,
+            writable: true,
+            value: (candidate: unknown) => candidate === proxyOptions,
+          };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, key);
+      },
+    });
+    const result = compileMcpTools(
+      doc,
+      proxyOptions as unknown as McpToolTargetOptions,
+    );
+    expectErr(result, "HOSTILE_INPUT");
+    expect(ownKeysCalls).toBe(0);
+  });
+
+  it("refuses_trap_that_throws_an_unprintable_value_without_throwing", () => {
+    const doc = decodeFixture();
+    const unprintable = {
+      toString() {
+        throw new Error("toString must not escape");
+      },
+    };
+    const bag = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          // eslint-disable-next-line @typescript-eslint/only-throw-error
+          throw unprintable;
+        },
+      },
+    );
+    const result = compileMcpTools(
+      doc,
+      bag as unknown as McpToolTargetOptions,
+    );
+    expectErr(result, "HOSTILE_INPUT");
+  });
+
+  it("refuses_class_instance_options_as_not_a_plain_object", () => {
+    const doc = decodeFixture();
+    class Options {
+      readonly isProxy = types.isProxy;
+    }
+    const result = compileMcpTools(
+      doc,
+      new Options() as unknown as McpToolTargetOptions,
+    );
+    expectErr(result, "HOSTILE_INPUT");
+  });
+
   it("refuses_polluting_options_keys_with_PROTOTYPE_POLLUTION", () => {
     const doc = decodeFixture();
     for (const key of ["__proto__", "constructor", "prototype"]) {
