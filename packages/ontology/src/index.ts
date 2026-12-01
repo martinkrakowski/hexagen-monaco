@@ -407,3 +407,28 @@ export type {
   VerifyHandoverRestoreOptions,
   SerializeHandoverOptions,
 } from "./core/HandoverPack.js";
+export {
+  applyOntologyDeploy,
+  MAX_DEPLOY_BUDGET_MS,
+  MAX_DEPLOY_STEPS,
+  MAX_JOURNAL_ENTRIES,
+  MAX_STEP_CONTENT_BYTES,
+  planOntologyDeploy,
+  rollbackOntologyDeploy,
+  serializeOntologyDeployPlan,
+} from "./core/OntologyDeploy.js";
+export type {
+  DeployJournalEntry,
+  DeployJournalPort,
+  DeployJournalStatus,
+  DeployStepExecutorPort,
+  OntologyDeployApplyOptions,
+  OntologyDeployApplyReport,
+  OntologyDeployPlan,
+  OntologyDeployPlanOptions,
+  OntologyDeployRollbackOptions,
+  OntologyDeployRollbackReport,
+  OntologyDeployStep,
+  OntologyDeployStepKind,
+  SerializeOntologyDeployPlanOptions,
+} from "./core/OntologyDeploy.js";
