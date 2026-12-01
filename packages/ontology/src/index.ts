@@ -212,6 +212,26 @@ export type {
   DiscoveryCommandRunner,
 } from "./core/EntityProposals.js";
 export {
+  checkSampleShapes,
+  deriveOntologyShapes,
+  serializeSampleShapeReport,
+  MAX_RECORDS_PER_FILE,
+  MAX_SHAPE_VIOLATIONS,
+} from "./core/SampleShapeCheck.js";
+export type {
+  CheckSampleShapesOptions,
+  DeriveShapesOptions,
+  EntityShape,
+  EntityShapeCheckSummary,
+  LinkTargetShape,
+  OntologyShapeSet,
+  PropertyShape,
+  SampleShapeReport,
+  SerializeSampleShapeReportOptions,
+  ShapeViolationKind,
+  ShapeViolationSummary,
+} from "./core/SampleShapeCheck.js";
+export {
   issueCertificate,
   verifyCertificate,
   serializeCertificate,
