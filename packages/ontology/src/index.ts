@@ -241,3 +241,16 @@ export {
   planOntologyChange,
   serializeOntologyChangePlan,
 } from "./core/OntologyChangePlan.js";
+export type {
+  EngagementEnvValidationInput,
+  EngagementEnvValidationOptions,
+  EngagementEnvValidationReport,
+} from "./core/EngagementEnvValidator.js";
+export {
+  CREDENTIAL_PATTERNS,
+  ENGAGEMENT_SECRET_VARIABLES,
+  MAX_ENGAGEMENT_FILE_BYTES,
+  MAX_ENGAGEMENT_FILES,
+  serializeEngagementValidationReport,
+  validateEngagementEnv,
+} from "./core/EngagementEnvValidator.js";
