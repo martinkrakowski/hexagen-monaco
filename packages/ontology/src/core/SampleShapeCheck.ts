@@ -137,7 +137,6 @@ export interface EntityShapeCheckSummary {
 /** The aggregated result of checking a sample export against derived shapes. */
 export interface SampleShapeReport {
   readonly schema_version: "1.0";
-  readonly source: string;
   readonly status: "valid" | "violations";
   readonly entity_summaries: readonly EntityShapeCheckSummary[];
   readonly violations: readonly ShapeViolationSummary[];
@@ -145,7 +144,6 @@ export interface SampleShapeReport {
 
 const REPORT_KEYS: readonly string[] = [
   "schema_version",
-  "source",
   "status",
   "entity_summaries",
   "violations",
@@ -438,20 +436,25 @@ function buildShapeSet(doc: OntologyDocument): OntologyShapeSet {
         if (prop === undefined) continue;
         properties[key] = Object.freeze(
           prop.type === "enum"
-            ? { type: "enum", allowed_values: [...(prop.enum_values ?? [])] }
+            ? {
+                type: "enum",
+                allowed_values: Object.freeze([...(prop.enum_values ?? [])]),
+              }
             : { type: prop.type },
         );
       }
       const links: LinkTargetShape[] = doc.links
         .filter((link) => link.from === entity.name)
         .sort((a, b) => compareCodePoint(a.name, b.name))
-        .map((link) => ({
-          name: link.name,
-          target_entity: link.to,
-          cardinality: link.cardinality,
-          from_field: link.join.from_field,
-          to_field: link.join.to_field,
-        }));
+        .map((link) =>
+          Object.freeze({
+            name: link.name,
+            target_entity: link.to,
+            cardinality: link.cardinality,
+            from_field: link.join.from_field,
+            to_field: link.join.to_field,
+          }),
+        );
       return Object.freeze({
         entity: entity.name,
         required_properties: requiredProperties,
@@ -688,7 +691,17 @@ function checkRecord(
     const prop = shape.properties[field];
     if (prop === undefined) continue;
     const value = record[field];
-    if (value === undefined || value === null) continue;
+    if (value === undefined) continue;
+    if (value === null) {
+      // A required property that is null was already counted once as
+      // `missing_required`; any other property accepts no explicit null.
+      if (shape.required_properties.includes(field)) continue;
+      if (!collector.add(shape.entity, "invalid_type", elementFor(field))) {
+        return err(violationsOverflow());
+      }
+      valid = false;
+      continue;
+    }
     let typeOk: boolean;
     switch (prop.type) {
       case "string":
@@ -1006,7 +1019,6 @@ export function checkSampleShapes(
   const violations = collector.sorted();
   const report: SampleShapeReport = {
     schema_version: "1.0",
-    source: sample.value.source,
     status: violations.length === 0 ? "valid" : "violations",
     entity_summaries: entitySummaries,
     violations,
@@ -1251,8 +1263,6 @@ function validateReportCopy(
       ),
     );
   }
-  const source = readBoundedString(record.source, "report.source", isProxy);
-  if (!source.success) return source;
   const statusRaw = readBoundedString(record.status, "report.status", isProxy);
   if (!statusRaw.success) return statusRaw;
   if (statusRaw.value !== "valid" && statusRaw.value !== "violations") {
@@ -1306,7 +1316,6 @@ function validateReportCopy(
   }
   return ok({
     schema_version: "1.0",
-    source: source.value,
     status: statusRaw.value,
     entity_summaries: Object.freeze(summaries),
     violations: Object.freeze(violations),

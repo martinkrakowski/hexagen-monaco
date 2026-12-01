@@ -616,6 +616,74 @@ describe("checkSampleShapes", () => {
     expect(error.message).not.toContain("GHOST_ENTITY");
   });
 
+  it("never echoes the sample source label in the report or its serialization", () => {
+    const canary = "CANARY-SOURCE-LABEL";
+    const sample = validSample();
+    sample.source = canary;
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(JSON.stringify(result.value)).not.toContain(canary);
+    expect("source" in result.value).toBe(false);
+    const serialized = serializeSampleShapeReport(result.value, {
+      ...validOptions(),
+    });
+    expect(serialized.success).toBe(true);
+    if (serialized.success) expect(serialized.value).not.toContain(canary);
+  });
+
+  it("flags explicit null on an optional typed property as invalid_type", () => {
+    const sample = validSample();
+    const entities = sample.entities as Record<
+      string,
+      Array<Record<string, unknown>>
+    >;
+    entities.Customer[0]!.display_name = null;
+    entities.Project[0]!.status = null;
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.value.status).toBe("violations");
+    const elements = result.value.violations
+      .filter((v) => v.kind === "invalid_type")
+      .map((v) => v.element);
+    expect(elements).toContain("entities.Customer.properties.display_name");
+    expect(elements).toContain("entities.Project.properties.status");
+    for (const summary of result.value.entity_summaries) {
+      expect(summary.valid_count).toBe(0);
+    }
+  });
+
+  it("counts a null required property once as missing_required only", () => {
+    const sample = validSample();
+    const entities = sample.entities as Record<
+      string,
+      Array<Record<string, unknown>>
+    >;
+    entities.Customer[0]!.email = null;
+    const result = checkSampleShapes(decodeGolden(), sample, validOptions());
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const customerViolations = result.value.violations.filter((v) =>
+      v.element.startsWith("entities.Customer.properties.email"),
+    );
+    expect(customerViolations.map((v) => v.kind)).toEqual(["missing_required"]);
+  });
+
+  it("returns derived shapes whose enum values and links are frozen", () => {
+    const derived = deriveOntologyShapes(decodeGolden(), { isProxy });
+    expect(derived.success).toBe(true);
+    if (!derived.success) return;
+    for (const entity of derived.value.entities) {
+      for (const prop of Object.values(entity.properties)) {
+        if (prop.allowed_values !== undefined) {
+          expect(Object.isFrozen(prop.allowed_values)).toBe(true);
+        }
+      }
+      for (const link of entity.links) expect(Object.isFrozen(link)).toBe(true);
+    }
+  });
+
   it("never leaks a sample value into reports or error messages", () => {
     const canary = "CANARY-SECRET-SAMPLE-VALUE";
     const sample = validSample();
@@ -701,7 +769,6 @@ describe("serializeSampleShapeReport", () => {
         "    }",
         "  ],",
         '  "schema_version": "1.0",',
-        '  "source": "unit-test",',
         '  "status": "valid",',
         '  "violations": []',
         "}",
@@ -746,7 +813,6 @@ describe("serializeSampleShapeReport", () => {
         throw new Error("trap");
       },
     } as unknown as Record<string, unknown>;
-    hostile.source = "x";
     hostile.status = "valid";
     hostile.entity_summaries = [];
     hostile.violations = [];
@@ -867,7 +933,6 @@ describe("SampleShapeCheck refusals", () => {
         serializeSampleShapeReport(
           {
             schema_version: "1.0",
-            source: "s",
             status: "valid",
             entity_summaries: [],
             violations: [],
@@ -948,7 +1013,6 @@ describe("SampleShapeCheck refusals", () => {
       },
       enumerable: true,
     });
-    reportHostile.source = "s";
     reportHostile.status = "valid";
     reportHostile.entity_summaries = [];
     reportHostile.violations = [];
