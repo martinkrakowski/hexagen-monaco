@@ -3,8 +3,9 @@
 #
 # Safe to re-run: every step is guarded by an existence check, so a second
 # run converges to the same state without duplicating resources. Secrets
-# arrive through the environment injected by terraform and are NEVER printed:
-# no echo or printf ever references a secret variable.
+# arrive through the environment injected by terraform and are NEVER printed
+# and NEVER placed in process arguments: no echo or printf ever references a
+# secret variable, and password literals reach psql through stdin.
 
 set -euo pipefail
 
@@ -67,11 +68,18 @@ chown "${SERVICE_USER}":"${SERVICE_USER}" /var/backups/engagement "${RESTORE_TAR
 # 2. Dedicated Postgres database and least-privilege roles (idempotent)
 # ---------------------------------------------------------------------------
 #
-# Every statement is fed to psql through stdin, where psql performs its own
-# :var interpolation (-c does NOT interpolate; it sends the text verbatim).
-# Existence queries are never suppressed with `|| true`: a failing query
-# aborts the run under `set -e` instead of hiding the result. Names reach
-# the SQL as psql `:"var"` quoted identifiers, never as raw interpolation.
+# Every statement is fed to psql through stdin. Existence queries are never
+# suppressed with `|| true`: a failing query aborts the run under `set -e`
+# instead of hiding the result. Names reach the SQL as psql `:"var"` quoted
+# identifiers. PASSWORDS NEVER TRAVEL AS `-v` ARGUMENTS: psql variables are
+# process arguments, visible in every process listing. Instead the password
+# is escaped for PostgreSQL (single quotes doubled) in the shell and sent
+# through stdin together with the statement.
+
+# Escape a value for use as a PostgreSQL single-quoted string literal.
+pg_quote_literal() {
+  printf "'%s'" "${1//\'/\'\'}"
+}
 
 DB_EXISTS=$(sudo -u postgres psql -X -At -v pgdb="${POSTGRES_DB_NAME}" <<'SQL'
 SELECT 1 FROM pg_database WHERE datname = :"pgdb";
@@ -88,12 +96,12 @@ SELECT 1 FROM pg_roles WHERE rolname = :"pguser";
 SQL
 )
 if [ "${ROLE_EXISTS}" != "1" ]; then
-  sudo -u postgres psql -X -v pguser="${POSTGRES_USER_NAME}" -v pgpass="${POSTGRES_PASSWORD}" <<'SQL'
-CREATE ROLE :"pguser" WITH LOGIN PASSWORD :'pgpass';
+  sudo -u postgres psql -X -v pguser="${POSTGRES_USER_NAME}" <<SQL
+CREATE ROLE :"pguser" WITH LOGIN PASSWORD $(pg_quote_literal "${POSTGRES_PASSWORD}");
 SQL
 else
-  sudo -u postgres psql -X -v pguser="${POSTGRES_USER_NAME}" -v pgpass="${POSTGRES_PASSWORD}" <<'SQL'
-ALTER ROLE :"pguser" WITH LOGIN PASSWORD :'pgpass';
+  sudo -u postgres psql -X -v pguser="${POSTGRES_USER_NAME}" <<SQL
+ALTER ROLE :"pguser" WITH LOGIN PASSWORD $(pg_quote_literal "${POSTGRES_PASSWORD}");
 SQL
 fi
 
@@ -104,14 +112,20 @@ SQL
 
 # Dedicated dump role used by the scheduled backup: it can log in with its
 # own password and inherits the engagement role privileges through
-# membership, which is exactly what pg_dump needs and nothing more.
+# membership, which is exactly what pg_dump needs and nothing more. The
+# password is re-set on every run (create and update paths), so rotating
+# POSTGRES_BACKUP_PASSWORD and re-running converges the role in Postgres.
 BACKUP_ROLE_EXISTS=$(sudo -u postgres psql -X -At -v pguser="${BACKUP_ROLE_NAME}" <<'SQL'
 SELECT 1 FROM pg_roles WHERE rolname = :"pguser";
 SQL
 )
 if [ "${BACKUP_ROLE_EXISTS}" != "1" ]; then
-  sudo -u postgres psql -X -v pguser="${BACKUP_ROLE_NAME}" -v pgpass="${POSTGRES_BACKUP_PASSWORD}" <<'SQL'
-CREATE ROLE :"pguser" WITH LOGIN PASSWORD :'pgpass';
+  sudo -u postgres psql -X -v pguser="${BACKUP_ROLE_NAME}" <<SQL
+CREATE ROLE :"pguser" WITH LOGIN PASSWORD $(pg_quote_literal "${POSTGRES_BACKUP_PASSWORD}");
+SQL
+else
+  sudo -u postgres psql -X -v pguser="${BACKUP_ROLE_NAME}" <<SQL
+ALTER ROLE :"pguser" WITH LOGIN PASSWORD $(pg_quote_literal "${POSTGRES_BACKUP_PASSWORD}");
 SQL
 fi
 sudo -u postgres psql -X -v pgapp="${POSTGRES_USER_NAME}" -v pguser="${BACKUP_ROLE_NAME}" <<'SQL'
@@ -164,14 +178,25 @@ mv /etc/systemd/system/${MCP_SERVICE_NAME}.service.tmp /etc/systemd/system/${MCP
 # ---------------------------------------------------------------------------
 # 4. Scheduled encrypted backups with the HXO29 restore target (idempotent)
 # ---------------------------------------------------------------------------
+#
+# backup.env is NOT shell-sourced: every value is stored base64-encoded and
+# the backup job decodes it with a read loop, so a secret containing shell
+# syntax can never execute when the file is read. The dump plaintext and
+# any partial ciphertext are removed by an EXIT trap; the encrypted archive
+# is published only after openssl succeeds, so a failed encryption can
+# never leave an unencrypted archive in the restore target.
+
+encode_env_value() {
+  printf '%s' "$1" | base64 -w0
+}
 
 cat > /etc/engagement/backup.env.tmp <<BENV
-RESTORE_TARGET_DIR=${RESTORE_TARGET_DIR}
-POSTGRES_DB_NAME=${POSTGRES_DB_NAME}
-PGHOST=127.0.0.1
-PGUSER=${BACKUP_ROLE_NAME}
-PGPASSWORD=${POSTGRES_BACKUP_PASSWORD}
-BACKUP_KEY_MATERIAL=${BACKUP_ENCRYPTION_KEY}
+RESTORE_TARGET_DIR=$(encode_env_value "${RESTORE_TARGET_DIR}")
+POSTGRES_DB_NAME=$(encode_env_value "${POSTGRES_DB_NAME}")
+PGHOST=$(encode_env_value "127.0.0.1")
+PGUSER=$(encode_env_value "${BACKUP_ROLE_NAME}")
+PGPASSWORD=$(encode_env_value "${POSTGRES_BACKUP_PASSWORD}")
+BACKUP_KEY_MATERIAL=$(encode_env_value "${BACKUP_ENCRYPTION_KEY}")
 BENV
 mv /etc/engagement/backup.env.tmp /etc/engagement/backup.env
 # 0640 root:engagement_run — the backup job runs as engagement_run and must
@@ -183,14 +208,31 @@ cat > /usr/local/bin/engagement-backup <<'BACKUP'
 #!/usr/bin/env bash
 set -eu
 umask 077
-. /etc/engagement/backup.env
+# backup.env holds base64-encoded KEY=VALUE pairs. Decoding with a read
+# loop never interprets a value as shell syntax — no `.` sourcing.
+while IFS='=' read -r env_key env_value; do
+  case ${env_key} in ''|\#*) continue ;; esac
+  printf -v "${env_key}" '%s' "$(printf '%s' "${env_value}" | base64 -d)"
+done < /etc/engagement/backup.env
 BACKUP_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 BACKUP_PLAIN="${RESTORE_TARGET_DIR}/${POSTGRES_DB_NAME}-${BACKUP_STAMP}.dump"
+BACKUP_CIPHER="${BACKUP_PLAIN}.enc"
+BACKUP_PARTIAL="${BACKUP_CIPHER}.partial"
+# Remove a partial ciphertext left by an earlier crash before starting.
+find "${RESTORE_TARGET_DIR}" -name '*.enc.partial' -delete
+cleanup_intermediates() {
+  rm -f "${BACKUP_PLAIN}" "${BACKUP_PARTIAL}"
+}
+# The trap removes the plaintext dump and any partial ciphertext on every
+# exit path — including a pg_dump or openssl failure under set -e.
+trap cleanup_intermediates EXIT
 # pg_dump authenticates as the dedicated dump role over loopback; that role
 # holds the dump privileges through membership of the engagement role.
 pg_dump --format=custom --host="${PGHOST}" --username="${PGUSER}" --dbname="${POSTGRES_DB_NAME}" --file="${BACKUP_PLAIN}"
-openssl enc -aes-256-cbc -pbkdf2 -salt -in "${BACKUP_PLAIN}" -out "${BACKUP_PLAIN}.enc" -pass env:BACKUP_KEY_MATERIAL
-rm -f "${BACKUP_PLAIN}"
+openssl enc -aes-256-cbc -pbkdf2 -salt -in "${BACKUP_PLAIN}" -out "${BACKUP_PARTIAL}" -pass env:BACKUP_KEY_MATERIAL
+# Publish the encrypted archive only after encryption succeeded.
+mv "${BACKUP_PARTIAL}" "${BACKUP_CIPHER}"
+trap - EXIT
 find "${RESTORE_TARGET_DIR}" -name '*.dump' -mtime +1 -delete
 find "${RESTORE_TARGET_DIR}" -name '*.dump.enc' -mtime +30 -delete
 BACKUP
@@ -205,7 +247,6 @@ OnFailure=engagement-monitor@backup.service
 [Service]
 Type=oneshot
 User=${SERVICE_USER}
-EnvironmentFile=/etc/engagement/backup.env
 ExecStart=/usr/local/bin/engagement-backup
 UNIT
 mv /etc/systemd/system/${BACKUP_SERVICE_NAME}.service.tmp /etc/systemd/system/${BACKUP_SERVICE_NAME}.service
@@ -228,35 +269,61 @@ mv /etc/systemd/system/${BACKUP_SERVICE_NAME}.timer.tmp /etc/systemd/system/${BA
 # 5. Default-deny host firewall from the named allowlists (idempotent)
 # ---------------------------------------------------------------------------
 #
-# The ruleset is generated with the allowlist accepts INSIDE the chains, is
-# loaded with `nft -f`, and is registered in the host nftables configuration
-# so a service reload re-applies it. Every CIDR is validated against a
-# strict format before it may appear in a rule.
+# The ruleset is generated with the allowlist accepts INSIDE the chains,
+# validated with `nft -c -f` BEFORE the active table is touched, and only
+# then applied with `nft -f`. A malformed entry can therefore never tear
+# down the running policy. Every CIDR is validated strictly (IPv4 only;
+# octets 0-255, no leading zeros, prefix 0-32) before it may appear in a
+# rule, and IPv6 entries are refused outright because the rules are emitted
+# with the IPv4 `ip saddr`/`ip daddr` selectors.
 
 NFT_DIR=/etc/nftables.d
 NFT_TMP="${NFT_DIR}/engagement.nft.tmp"
 NFT_FILE="${NFT_DIR}/engagement.nft"
 mkdir -p "${NFT_DIR}"
 
-cidr_is_safe() {
-  printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$|^[0-9A-Fa-f:]+(/[0-9]{1,3})?$'
+# Strict IPv4 CIDR validation. IPv6 is explicitly rejected: the emitted
+# selectors are IPv4-only, so an IPv6 entry would make `nft -f` fail.
+cidr_is_ipv4() {
+  local cidr="$1" addr prefix octet octet_re prefix_re
+  case "${cidr}" in
+    *:*) return 1 ;;
+  esac
+  octet_re='^(0|[1-9][0-9]{0,2})$'
+  prefix_re='^(0|[1-9]|[12][0-9]|3[0-2])$'
+  addr_re='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+  if [[ "${cidr}" == */* ]]; then
+    addr="${cidr%%/*}"
+    prefix="${cidr#*/}"
+    [[ "${prefix}" =~ ${prefix_re} ]] || return 1
+  else
+    addr="${cidr}"
+  fi
+  [[ "${addr}" =~ ${addr_re} ]] || return 1
+  local IFS='.'
+  for octet in ${addr}; do
+    # Canonical octets only: no leading-zero forms such as 010.
+    [[ "${octet}" =~ ${octet_re} ]] || return 1
+    [[ "${octet}" -le 255 ]] || return 1
+  done
+  return 0
 }
 
 for cidr in ${INGRESS_ALLOWLIST_CIDRS}; do
-  if ! cidr_is_safe "${cidr}"; then
-    echo "refusing to continue: an ingress allowlist entry fails the CIDR format check" >&2
+  if ! cidr_is_ipv4 "${cidr}"; then
+    echo "refusing to continue: an ingress allowlist entry is not a valid IPv4 CIDR" >&2
     exit 1
   fi
 done
 for cidr in ${EGRESS_ALLOWLIST_CIDRS}; do
-  if ! cidr_is_safe "${cidr}"; then
-    echo "refusing to continue: an egress allowlist entry fails the CIDR format check" >&2
+  if ! cidr_is_ipv4 "${cidr}"; then
+    echo "refusing to continue: an egress allowlist entry is not a valid IPv4 CIDR" >&2
     exit 1
   fi
 done
 for cidr in ${SOURCE_DB_EGRESS_CIDRS}; do
-  if ! cidr_is_safe "${cidr}"; then
-    echo "refusing to continue: a database egress entry fails the CIDR format check" >&2
+  if ! cidr_is_ipv4 "${cidr}"; then
+    echo "refusing to continue: a database egress entry is not a valid IPv4 CIDR" >&2
     exit 1
   fi
 done
@@ -283,14 +350,22 @@ done
   echo '  }'
   echo '}'
 } > "${NFT_TMP}"
+
+# Validate the generated ruleset BEFORE touching the active table: `nft -c`
+# parses the file without applying it, so a bad entry aborts here and the
+# running policy survives untouched.
+if ! nft -c -f "${NFT_TMP}"; then
+  rm -f "${NFT_TMP}"
+  echo "refusing to continue: the generated nftables ruleset failed validation" >&2
+  exit 1
+fi
 mv "${NFT_TMP}" "${NFT_FILE}"
 chmod 0600 "${NFT_FILE}"
 
 # Apply the ruleset immediately: replace any previous instance of the table
-# (an idempotent delete-then-load) instead of stacking duplicate chains.
-if nft list table inet engagement_filter >/dev/null 2>&1; then
-  nft delete table inet engagement_filter
-fi
+# (an idempotent delete-then-load) instead of stacking duplicate chains —
+# but only after the new ruleset validated above.
+nft delete table inet engagement_filter 2>/dev/null || true
 nft -f "${NFT_FILE}"
 
 # Load the generated ruleset through the host nftables configuration so a

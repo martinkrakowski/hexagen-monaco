@@ -93,6 +93,7 @@ describe("EngagementEnvValidator — deployed engagement files", () => {
         "required-files-present",
         "required-resources-present",
         "secret-variables-sensitive-without-default",
+        "terraform-provisioning-path",
       ].sort(),
     );
   });
@@ -288,9 +289,9 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
     );
     const withoutBackups = engagementInput((files) => ({
       ...files,
-      "main.tf": files["main.tf"].replace(
-        'resource "terraform_data" "scheduled_backups"',
-        'resource "terraform_data" "renamed_backups"',
+      "bootstrap.sh": files["bootstrap.sh"].replace(
+        "pg_dump --format=custom",
+        "pg_dump --format=plain",
       ),
     }));
     const error = expectErr(
@@ -400,21 +401,64 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
   });
 });
 
+describe("EngagementEnvValidator — reviewer round 2 fixes", () => {
+  it("refuses_count_balanced_shell_syntax_errors_with_MALFORMED_ONTOLOGY", () => {
+    // `if true; fi` keeps the naive if/fi counts balanced but is a real
+    // syntax error — the structural parser must refuse it.
+    const balancedButInvalid = engagementInput((files) => ({
+      ...files,
+      "bootstrap.sh": `${files["bootstrap.sh"]}\nif true; fi\n`,
+    }));
+    const error = expectErr(
+      validateEngagementEnv(balancedButInvalid),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(error.message).toContain("static bash syntax");
+    const unterminatedCase = engagementInput((files) => ({
+      ...files,
+      "bootstrap.sh": `${files["bootstrap.sh"]}\ncase value in pattern) echo item esac\n`,
+    }));
+    expectErr(validateEngagementEnv(unterminatedCase), "MALFORMED_ONTOLOGY");
+  });
+
+  it("gates_every_object_behind_the_proxy_detector_before_reflection", () => {
+    // A root Proxy whose getPrototypeOf trap records access: the detector
+    // must refuse the input BEFORE any reflection (getPrototypeOf,
+    // descriptor reads beyond the detector lookup) runs.
+    let trapRan = false;
+    const hostileRoot = new Proxy(
+      { files: readEngagementFiles(), options: { isProxy: types.isProxy } },
+      {
+        getPrototypeOf(): object | null {
+          trapRan = true;
+          return Object.prototype;
+        },
+      },
+    );
+    const error = expectErr(
+      validateEngagementEnv(hostileRoot),
+      "HOSTILE_INPUT",
+    );
+    expect(error.message).toContain("Proxy");
+    expect(trapRan).toBe(false);
+  });
+});
+
 describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
   it("refuses_required_declarations_present_only_in_comments_with_MALFORMED_ONTOLOGY", () => {
-    // The monitoring resource exists only as a commented-out header.
+    // The remote-exec provisioner exists only as a commented-out header.
     const commentedResource = engagementInput((files) => ({
       ...files,
       "main.tf": files["main.tf"].replace(
-        'resource "terraform_data" "monitoring" {',
-        '# resource "terraform_data" "monitoring" {',
+        'provisioner "remote-exec" {',
+        '# provisioner "remote-exec" {',
       ),
     }));
     const resourceError = expectErr(
       validateEngagementEnv(commentedResource),
       "MALFORMED_ONTOLOGY",
     );
-    expect(resourceError.message).toContain("monitoring");
+    expect(resourceError.message).toContain("remote-exec");
 
     // The default-deny egress rule and the loopback binding survive only
     // inside comments in network.tf.
@@ -434,12 +478,23 @@ describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
     expect(networkError.message).toContain("default-deny");
   });
 
-  it("applies_only_records_state_and_defers_provisioning_to_the_runbook", () => {
+  it("provisions_through_the_module_boundary_and_runs_the_bootstrap_over_ssh", () => {
     const files = readEngagementFiles();
+    expect(files["main.tf"]).toContain('module "engagement_vps"');
+    expect(files["main.tf"]).toContain("source = var.vps_module_source");
+    expect(files["main.tf"]).toContain(
+      'resource "terraform_data" "bootstrap_execution"',
+    );
+    expect(files["main.tf"]).toContain('provisioner "file"');
+    expect(files["main.tf"]).toContain('provisioner "remote-exec"');
+    expect(files["main.tf"]).toContain('type = "ssh"');
+    // no echo-only provisioner anywhere
+    expect(files["network.tf"]).not.toMatch(/provisioner\s+"/);
     expect(files["main.tf"]).not.toContain('provisioner "local-exec"');
-    expect(files["main.tf"]).toContain("does NOT provision");
-    expect(files["README.md"]).toContain("does NOT provision");
-    expect(files["README.md"]).toContain("Running the bootstrap");
+    // secrets reach the remote session through a file, never argv
+    expect(files["main.tf"]).toContain("bootstrap_env");
+    expect(files["README.md"]).toContain("vps_module_source");
+    expect(files["README.md"]).toContain("Module boundary");
   });
 
   it("generates_valid_nftables_rules_inside_chains_and_loads_them", () => {
@@ -457,8 +512,10 @@ describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
       'SELECT 1 FROM pg_database WHERE datname = :"pgdb";',
     );
     expect(bootstrap).toContain(
-      "CREATE ROLE :\"pguser\" WITH LOGIN PASSWORD :'pgpass';",
+      'CREATE ROLE :"pguser" WITH LOGIN PASSWORD $(pg_quote_literal "${POSTGRES_PASSWORD}");',
     );
+    // passwords never travel as psql -v process arguments
+    expect(bootstrap).not.toContain("-v pgpass=");
     // psql -c never interpolates :vars — such a command is a regression.
     expect(bootstrap).not.toMatch(/psql[^\n]*-c[^\n]*:'/);
   });
@@ -477,12 +534,68 @@ describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
       'chown root:"${SERVICE_USER}" /etc/engagement/backup.env',
     );
     expect(bootstrap).toContain("chmod 0640 /etc/engagement/backup.env");
-    expect(bootstrap).toContain("PGUSER=${BACKUP_ROLE_NAME}");
+    expect(bootstrap).toContain(
+      'PGUSER=$(encode_env_value "${BACKUP_ROLE_NAME}")',
+    );
     expect(bootstrap).toContain(
       'pg_dump --format=custom --host="${PGHOST}" --username="${PGUSER}"',
     );
     expect(bootstrap).toContain('GRANT :"pgapp" TO :"pguser";');
     // the old 0600 root-only mode is a regression: the job could not read it
     expect(bootstrap).not.toContain("chmod 0600 /etc/engagement/backup.env");
+  });
+
+  it("updates_the_backup_role_password_on_rerun", () => {
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toMatch(
+      /BACKUP_ROLE_EXISTS[\s\S]{0,700}ALTER ROLE :"pguser" WITH LOGIN PASSWORD \$\(pg_quote_literal "\$\{POSTGRES_BACKUP_PASSWORD\}"\);/,
+    );
+  });
+
+  it("keeps_secrets_out_of_process_arguments_and_readme_recommendations", () => {
+    const files = readEngagementFiles();
+    // no `-var` recommendation for secrets in the runbook or the example
+    expect(files["README.md"]).not.toMatch(/variables\s+or\s+-var/);
+    expect(files["terraform.tfvars.example"]).not.toMatch(
+      /variables\s+or\s+-var/,
+    );
+    expect(files["README.md"]).toMatch(/TF_VAR_postgres_backup_password/);
+    // psql receives password literals through stdin, not argv
+    expect(files["bootstrap.sh"]).not.toContain("-v pgpass=");
+  });
+
+  it("stores_backup_secrets_encoded_and_never_shell_sources_them", () => {
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain(
+      'encode_env_value "${POSTGRES_BACKUP_PASSWORD}"',
+    );
+    expect(bootstrap).toContain("base64 -d");
+    // a shell-sourced env file would execute secret values as shell syntax
+    expect(bootstrap).not.toContain(". /etc/engagement/backup.env");
+    expect(bootstrap).not.toContain(
+      "EnvironmentFile=/etc/engagement/backup.env",
+    );
+  });
+
+  it("cleans_up_plaintext_intermediates_with_a_trap_and_publishes_ciphertext_last", () => {
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain("trap cleanup_intermediates EXIT");
+    expect(bootstrap).toContain('mv "${BACKUP_PARTIAL}" "${BACKUP_CIPHER}"');
+    // the plaintext dump is never left behind on an openssl failure
+    expect(bootstrap).toContain('rm -f "${BACKUP_PLAIN}" "${BACKUP_PARTIAL}"');
+  });
+
+  it("validates_cidrs_strictly_and_replaces_the_policy_only_after_validation", () => {
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain("cidr_is_ipv4");
+    expect(bootstrap).toContain("-le 255");
+    // IPv6 is refused outright: the emitted selectors are IPv4-only
+    expect(bootstrap).toContain("*:*)");
+    expect(bootstrap).toContain("is not a valid IPv4 CIDR");
+    // the ruleset is validated with nft -c BEFORE the active table is touched
+    const checkIndex = bootstrap.indexOf("nft -c -f");
+    const deleteIndex = bootstrap.indexOf("nft delete table");
+    expect(checkIndex).toBeGreaterThanOrEqual(0);
+    expect(deleteIndex).toBeGreaterThan(checkIndex);
   });
 });

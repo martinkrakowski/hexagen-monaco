@@ -252,6 +252,30 @@ function assertNotHostile(
   }
 }
 
+/**
+ * Call the (already validated, trusted) detector on ONE object before any
+ * reflection touches it. A throwing detector is a refusal — fail closed.
+ */
+function gateWithDetector(
+  value: unknown,
+  path: string,
+  detector: unknown,
+): void {
+  let refused: boolean;
+  try {
+    refused = (detector as IsProxyDetector)(value) === true;
+  } catch {
+    refused = true;
+  }
+  if (refused) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      path,
+      `refusing a Proxy at ${path}`,
+    );
+  }
+}
+
 /** Read ONE own data property through its descriptor; accessors are refused. */
 function readDescriptorValue(
   container: unknown,
@@ -431,25 +455,560 @@ interface BootstrapSyntaxResult {
   readonly blocksBalanced: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Static bash structural parser (`bash -n`-equivalent, never executes bash)
+// ---------------------------------------------------------------------------
+
+/**
+ * The count-based check this replaces accepted count-balanced but
+ * syntactically invalid scripts (e.g. `if true; fi` keeps the if/fi counts
+ * balanced). This is a REAL structural parser over a token stream: it
+ * understands quoting, comments, heredocs, command substitution, function
+ * definitions, brace groups, subshells, pipelines, AND/OR lists, and the
+ * compound constructs if/then/elif/else/fi, case/in/esac (with the bash
+ * terminator rule), for/while/until/do/done — so `if true; fi` is refused.
+ * Pure string logic; no node imports, no execution.
+ */
+
+interface ShellToken {
+  readonly kind: "word" | "op";
+  readonly text: string;
+}
+
+const SHELL_SIMPLE_STOPS: ReadonlySet<string> = new Set([
+  "then",
+  "else",
+  "elif",
+  "fi",
+  "do",
+  "done",
+  "esac",
+]);
+
+const SHELL_OPS: ReadonlySet<string> = new Set([
+  ";",
+  ";;",
+  "&&",
+  "||",
+  "|",
+  "(",
+  ")",
+  "{",
+  "}",
+]);
+
+function tokenizeShellScript(src: string): readonly ShellToken[] {
+  const tokens: ShellToken[] = [];
+  let word = "";
+  let quote: string | null = null;
+  let i = 0;
+  const flush = (): void => {
+    if (word !== "") {
+      tokens.push({ kind: "word", text: word });
+      word = "";
+    }
+  };
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote !== null) {
+      word += ch;
+      if (quote === '"' && ch === "\\" && i + 1 < src.length) {
+        word += src[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      word += ch;
+      if (i + 1 < src.length) word += src[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      word += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "#" && word === "") {
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r") {
+      flush();
+      i += 1;
+      continue;
+    }
+    if (ch === "\n") {
+      flush();
+      tokens.push({ kind: "op", text: "\n" });
+      i += 1;
+      continue;
+    }
+    if (ch === ";" || ch === "&" || ch === "|") {
+      flush();
+      if (ch === ";" && src[i + 1] === ";") {
+        tokens.push({ kind: "op", text: ";;" });
+        i += 2;
+      } else if (ch === "&" && src[i + 1] === "&") {
+        tokens.push({ kind: "op", text: "&&" });
+        i += 2;
+      } else if (ch === "|" && src[i + 1] === "|") {
+        tokens.push({ kind: "op", text: "||" });
+        i += 2;
+      } else {
+        // a bare `&` backgrounds a command; structurally it is a separator
+        tokens.push({ kind: "op", text: ";" });
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "(" || ch === ")") {
+      flush();
+      tokens.push({ kind: "op", text: ch });
+      i += 1;
+      continue;
+    }
+    if (ch === "<" || ch === ">") {
+      flush();
+      if (ch === "<" && src[i + 1] === "<") {
+        if (src[i + 2] === "<") {
+          i += 3; // here-string
+          continue;
+        }
+        // heredoc: skip the redirection and delimiter, then the body
+        i += 2;
+        if (src[i] === "-") i += 1;
+        while (i < src.length && (src[i] === " " || src[i] === "\t")) i += 1;
+        let delim = "";
+        if (src[i] === "'" || src[i] === '"') {
+          const q = src[i];
+          i += 1;
+          while (i < src.length && src[i] !== q) {
+            delim += src[i];
+            i += 1;
+          }
+          i += 1;
+        } else {
+          while (
+            i < src.length &&
+            src[i] !== " " &&
+            src[i] !== "\t" &&
+            src[i] !== "\n"
+          ) {
+            if (src[i] === "\\") {
+              i += 1;
+              if (i >= src.length) break;
+            }
+            delim += src[i];
+            i += 1;
+          }
+        }
+        while (i < src.length && src[i] !== "\n") i += 1;
+        if (i < src.length) i += 1;
+        while (i < src.length) {
+          const lineEnd = src.indexOf("\n", i);
+          const end = lineEnd === -1 ? src.length : lineEnd;
+          const line = src.slice(i, end);
+          const bare = line.replace(/\t/g, "").replace(/ $/, "");
+          if (line === delim || bare === delim) {
+            i = end + 1;
+            break;
+          }
+          i = end + 1;
+        }
+        continue;
+      }
+      word += ch;
+      i += 1;
+      if (ch === ">" && src[i] === "&") {
+        word += "&";
+        i += 1;
+      }
+      continue;
+    }
+    if ((ch === "{" || ch === "}") && word === "") {
+      const next = i + 1 < src.length ? src[i + 1] : "";
+      if (
+        next === "" ||
+        next === "\n" ||
+        next === " " ||
+        next === "\t" ||
+        next === ";" ||
+        next === "&" ||
+        next === "|" ||
+        next === "(" ||
+        next === ")"
+      ) {
+        tokens.push({ kind: "op", text: ch });
+        i += 1;
+        continue;
+      }
+    }
+    word += ch;
+    i += 1;
+  }
+  flush();
+  if (quote !== null) {
+    throw new Error("unbalanced quote in the shell script");
+  }
+  return tokens;
+}
+
+const SHELL_COMPOUND_STARTERS: ReadonlySet<string> = new Set([
+  "if",
+  "for",
+  "while",
+  "until",
+  "case",
+]);
+
+class ShellParser {
+  private readonly toks: readonly ShellToken[];
+  private pos = 0;
+
+  constructor(toks: readonly ShellToken[]) {
+    this.toks = toks;
+  }
+
+  private peek(): ShellToken | null {
+    return this.pos < this.toks.length ? this.toks[this.pos] : null;
+  }
+
+  private next(): ShellToken | null {
+    const t = this.peek();
+    this.pos += 1;
+    return t;
+  }
+
+  private describe(t: ShellToken | null): string {
+    if (t === null) return "end of input";
+    return `${t.kind} ${JSON.stringify(t.text)}`;
+  }
+
+  private isWord(t: ShellToken | null, text: string): boolean {
+    return t !== null && t.kind === "word" && t.text === text;
+  }
+
+  private isOp(t: ShellToken | null, text: string): boolean {
+    return t !== null && t.kind === "op" && t.text === text;
+  }
+
+  private expectWord(text: string): void {
+    if (!this.isWord(this.peek(), text)) {
+      throw new Error(`expected ${text}, found ${this.describe(this.peek())}`);
+    }
+    this.next();
+  }
+
+  private expectOpClose(text: string): void {
+    if (!this.isOp(this.peek(), text)) {
+      throw new Error(`expected ${text}, found ${this.describe(this.peek())}`);
+    }
+    this.next();
+  }
+
+  private skipNewlines(): void {
+    while (this.isOp(this.peek(), "\n") || this.isOp(this.peek(), ";")) {
+      this.next();
+    }
+  }
+
+  parseScript(): void {
+    this.parseList(new Set<string>());
+    if (this.peek() !== null) {
+      throw new Error(
+        `unexpected ${this.describe(this.peek())} after the top-level command list`,
+      );
+    }
+  }
+
+  /** Stops: op texts AND reserved words that terminate the list. */
+  private parseList(stops: ReadonlySet<string>): void {
+    this.skipNewlines();
+    for (;;) {
+      const t = this.peek();
+      if (t === null) return;
+      if (t.kind === "op" && stops.has(t.text)) return;
+      if (t.kind === "word" && stops.has(t.text)) return;
+      this.parseAndOr();
+      const sep = this.peek();
+      if (sep === null) return;
+      if (
+        sep.kind === "op" &&
+        (sep.text === "\n" ||
+          sep.text === ";" ||
+          sep.text === "&&" ||
+          sep.text === "||")
+      ) {
+        this.next();
+        continue;
+      }
+      if (sep.kind === "op" && stops.has(sep.text)) return;
+      if (sep.kind === "word" && stops.has(sep.text)) return;
+      throw new Error(`unexpected ${this.describe(sep)} in a command list`);
+    }
+  }
+
+  private parseAndOr(): void {
+    this.parsePipeline();
+    for (;;) {
+      const t = this.peek();
+      if (
+        t !== null &&
+        t.kind === "op" &&
+        (t.text === "&&" || t.text === "||")
+      ) {
+        this.next();
+        while (this.isOp(this.peek(), "\n")) this.next();
+        this.parsePipeline();
+        continue;
+      }
+      return;
+    }
+  }
+
+  private parsePipeline(): void {
+    this.parseCommand();
+    for (;;) {
+      const t = this.peek();
+      if (t !== null && t.kind === "op" && t.text === "|") {
+        this.next();
+        while (this.isOp(this.peek(), "\n")) this.next();
+        this.parseCommand();
+        continue;
+      }
+      return;
+    }
+  }
+
+  private parseCommand(): void {
+    const t = this.peek();
+    if (t === null) {
+      throw new Error("unexpected end of input where a command was required");
+    }
+    if (t.kind === "word") {
+      if (t.text === "if") return this.parseIf();
+      if (t.text === "for") return this.parseFor();
+      if (t.text === "while" || t.text === "until") return this.parseWhile();
+      if (t.text === "case") return this.parseCase();
+      const after = this.toks[this.pos + 1];
+      const after2 = this.toks[this.pos + 2];
+      if (
+        after !== undefined &&
+        after.kind === "op" &&
+        after.text === "(" &&
+        after2 !== undefined &&
+        after2.kind === "op" &&
+        after2.text === ")"
+      ) {
+        // function definition: name ( ) { ... }
+        this.next();
+        this.next();
+        this.next();
+        if (!this.isOp(this.peek(), "{")) {
+          throw new Error(
+            `expected { for the function body, found ${this.describe(this.peek())}`,
+          );
+        }
+        this.next();
+        this.parseList(new Set<string>(["}"]));
+        this.expectOpClose("}");
+        this.consumeTrailingRedirects();
+        return;
+      }
+      if (
+        t.text.endsWith("$") &&
+        after !== undefined &&
+        after.kind === "op" &&
+        after.text === "("
+      ) {
+        // command substitution: word ending in $ followed by ( ... )
+        this.next();
+        this.next();
+        this.parseList(new Set<string>([")"]));
+        this.expectOpClose(")");
+        this.consumeTrailingRedirects();
+        return;
+      }
+    }
+    if (t.kind === "op" && t.text === "{") {
+      this.next();
+      this.parseList(new Set<string>(["}"]));
+      this.expectOpClose("}");
+      this.consumeTrailingRedirects();
+      return;
+    }
+    if (t.kind === "op" && t.text === "(") {
+      this.next();
+      this.parseList(new Set<string>([")"]));
+      this.expectOpClose(")");
+      this.consumeTrailingRedirects();
+      return;
+    }
+    if (t.kind === "op" && t.text === "}") {
+      throw new Error("unexpected } where a command was required");
+    }
+    if (t.kind === "word" && SHELL_SIMPLE_STOPS.has(t.text)) {
+      throw new Error(
+        `unexpected reserved word ${t.text} where a command was required`,
+      );
+    }
+    for (;;) {
+      const cur = this.peek();
+      if (cur === null) return;
+      if (cur.kind === "op") return;
+      if (cur.kind === "word" && SHELL_SIMPLE_STOPS.has(cur.text)) return;
+      this.next();
+    }
+  }
+
+  private consumeTrailingRedirects(): void {
+    for (;;) {
+      const t = this.peek();
+      if (t === null || t.kind !== "word") return;
+      this.next();
+    }
+  }
+
+  private parseIf(): void {
+    this.next(); // if
+    this.parseList(new Set<string>(["then"]));
+    this.expectWord("then");
+    this.parseList(new Set<string>(["fi", "elif", "else"]));
+    for (;;) {
+      if (this.isWord(this.peek(), "elif")) {
+        this.next();
+        this.parseList(new Set<string>(["then"]));
+        this.expectWord("then");
+        this.parseList(new Set<string>(["fi", "elif", "else"]));
+        continue;
+      }
+      if (this.isWord(this.peek(), "else")) {
+        this.next();
+        this.parseList(new Set<string>(["fi"]));
+        this.expectWord("fi");
+        return;
+      }
+      this.expectWord("fi");
+      return;
+    }
+  }
+
+  private parseWhile(): void {
+    this.next(); // while/until
+    this.parseList(new Set<string>(["do"]));
+    this.expectWord("do");
+    this.parseList(new Set<string>(["done"]));
+    this.expectWord("done");
+  }
+
+  private parseFor(): void {
+    this.next(); // for
+    for (;;) {
+      const t = this.peek();
+      if (t === null || t.kind !== "word" || t.text === "in") break;
+      this.next();
+    }
+    if (this.isWord(this.peek(), "in")) {
+      this.next();
+      for (;;) {
+        const t = this.peek();
+        if (t === null || t.kind !== "word") break;
+        this.next();
+      }
+    }
+    while (this.isOp(this.peek(), "\n") || this.isOp(this.peek(), ";")) {
+      this.next();
+    }
+    this.expectWord("do");
+    this.parseList(new Set<string>(["done"]));
+    this.expectWord("done");
+  }
+
+  private parseCase(): void {
+    this.next(); // case
+    const matched = this.peek();
+    if (matched === null || matched.kind !== "word") {
+      throw new Error("case requires a word to match");
+    }
+    this.next();
+    this.expectWord("in");
+    this.skipNewlines();
+    for (;;) {
+      if (this.isWord(this.peek(), "esac")) {
+        this.next();
+        return;
+      }
+      for (;;) {
+        const t = this.peek();
+        if (t === null) throw new Error("unterminated case pattern");
+        if (t.kind === "op" && t.text === ")") {
+          this.next();
+          break;
+        }
+        if (
+          t.kind === "word" ||
+          (t.kind === "op" && (t.text === "(" || t.text === "|"))
+        ) {
+          this.next();
+          continue;
+        }
+        throw new Error(`unexpected ${this.describe(t)} in a case pattern`);
+      }
+      this.skipNewlines();
+      this.parseList(new Set<string>([";;", "esac"]));
+      if (this.isOp(this.peek(), ";;")) {
+        this.next();
+        this.skipNewlines();
+        continue;
+      }
+      if (this.isWord(this.peek(), "esac")) {
+        // bash requires each item list to end with ; or ;; before esac
+        const prevTok = this.toks[this.pos - 1];
+        if (
+          !(
+            prevTok !== undefined &&
+            prevTok.kind === "op" &&
+            (prevTok.text === ";" ||
+              prevTok.text === ";;" ||
+              prevTok.text === "\n")
+          )
+        ) {
+          throw new Error("case item list must end with ; or ;; before esac");
+        }
+        this.next();
+        return;
+      }
+      throw new Error(
+        `expected ;; or esac in the case body, found ${this.describe(this.peek())}`,
+      );
+    }
+  }
+}
+
 /**
  * `bash -n`-equivalent STATIC check — never executes bash: shebang,
- * `set -euo pipefail`, balanced quotes/parens/braces and balanced block
- * keywords (if/fi, case/esac, for+while/done).
+ * `set -euo pipefail`, quote balance, and a full structural parse of the
+ * command grammar (balanced parens/braces and correctly closed
+ * if/then/elif/else/fi, case/in/esac, for/while/until/do/done blocks).
+ * `balanced` reports quote balance; `blocksBalanced` reports that the
+ * structural parse succeeded.
  */
 function checkBootstrapSyntax(content: string): BootstrapSyntaxResult {
-  const count = (regex: RegExp): number => {
-    return content.split(regex).length - 1;
-  };
-  const blocksBalanced =
-    count(/\bif\b/g) === count(/\bfi\b/g) &&
-    count(/\bcase\b/g) === count(/\besac\b/g) &&
-    count(/\bfor\b/g) + count(/\bwhile\b/g) === count(/\bdone\b/g);
-  const balanced =
-    count(/"/g) % 2 === 0 &&
-    count(/'/g) % 2 === 0 &&
-    count(/\(/g) === count(/\)/g) &&
-    count(/\{/g) === count(/\}/g);
-  return { balanced, blocksBalanced };
+  try {
+    const tokens = tokenizeShellScript(content);
+    new ShellParser(tokens).parseScript();
+    return { balanced: true, blocksBalanced: true };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("unbalanced quote")) {
+      return { balanced: false, blocksBalanced: false };
+    }
+    return { balanced: true, blocksBalanced: false };
+  }
 }
 
 /**
@@ -475,15 +1034,20 @@ export function validateEngagementEnv(
 function validateEngagementEnvInternal(
   input: unknown,
 ): EngagementEnvValidationReport {
-  requirePlainObject(input, "engagement");
-  const isProxy = readDescriptorValue(
-    input,
-    "options",
-    "engagement.options",
-  ) as unknown;
-  requirePlainObject(isProxy, "engagement.options");
+  if (
+    input === null ||
+    (typeof input !== "object" && typeof input !== "function")
+  ) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      "engagement",
+      "refusing a non-object input",
+    );
+  }
+  // Minimal reflection ONLY to obtain the detector: two descriptor reads.
+  const options = readDescriptorValue(input, "options", "engagement.options");
   const detector = readDescriptorValue(
-    isProxy,
+    options,
     "isProxy",
     "engagement.options.isProxy",
   );
@@ -494,7 +1058,17 @@ function validateEngagementEnvInternal(
       "isProxy must be a function",
     );
   }
+  // Gate every object with the trusted detector BEFORE any further
+  // reflection: a Proxy (or a hostile trap that fires during reflection on
+  // it) is refused before getPrototypeOf or any other descriptor read.
+  gateWithDetector(input, "engagement", detector);
+  gateWithDetector(options, "engagement.options", detector);
   const filesRaw = readDescriptorValue(input, "files", "engagement.files");
+  gateWithDetector(filesRaw, "engagement.files", detector);
+
+  // Plain-object checks are reflection — they run only AFTER the gate.
+  requirePlainObject(input, "engagement");
+  requirePlainObject(options, "engagement.options");
   requirePlainObject(filesRaw, "engagement.files");
 
   // Full hostile-input walk gated at the ROOT (a Proxy root is refused
@@ -561,12 +1135,23 @@ function validateEngagementEnvInternal(
   const bootstrapSh = byPath.get("bootstrap.sh") ?? "";
 
   // --- required resources --------------------------------------------------
+  // The stack really provisions: a provider-selected module creates the VPS
+  // and a terraform_data resource uploads and runs bootstrap.sh over ssh.
   const requiredResourcePatterns: readonly [string, RegExp][] = [
-    ["engagement vps", /resource\s+"terraform_data"\s+"engagement_vps"/],
-    ["postgres", /resource\s+"terraform_data"\s+"postgres_database"/],
-    ["mcp", /resource\s+"terraform_data"\s+"mcp_services"/],
-    ["backup", /resource\s+"terraform_data"\s+"scheduled_backups"/],
-    ["monitoring", /resource\s+"terraform_data"\s+"monitoring"/],
+    ["engagement vps provisioning module", /module\s+"engagement_vps"/],
+    [
+      "bootstrap execution resource",
+      /resource\s+"terraform_data"\s+"bootstrap_execution"/,
+    ],
+    ["file provisioner for bootstrap.sh", /provisioner\s+"file"/],
+    [
+      "remote-exec provisioner for the bootstrap session",
+      /provisioner\s+"remote-exec"/,
+    ],
+    [
+      "ssh connection for the bootstrap session",
+      /connection\s+\{[\s\S]*?type\s*=\s*"ssh"/,
+    ],
   ];
   for (const [name, regex] of requiredResourcePatterns) {
     if (!regex.test(tfText)) {
@@ -574,6 +1159,23 @@ function validateEngagementEnvInternal(
         "MALFORMED_ONTOLOGY",
         "engagement",
         `missing required Terraform resource for ${name}`,
+      );
+    }
+  }
+  // The service components are provisioned by bootstrap.sh on the VPS, so
+  // they are verified against the bootstrap script text.
+  const requiredBootstrapComponents: readonly [string, RegExp][] = [
+    ["postgres", /CREATE DATABASE/],
+    ["mcp", /MCP_PROFILE=read-only/],
+    ["backup", /pg_dump --format=custom/],
+    ["monitoring", /engagement-monitor/],
+  ];
+  for (const [name, regex] of requiredBootstrapComponents) {
+    if (!regex.test(bootstrapSh)) {
+      fail(
+        "MALFORMED_ONTOLOGY",
+        "engagement",
+        `missing required engagement component in bootstrap.sh: ${name}`,
       );
     }
   }
@@ -618,6 +1220,13 @@ function validateEngagementEnvInternal(
 
   // --- secret variables ----------------------------------------------------
   const variableBlocks = parseVariableBlocks(variablesTf);
+  if (!variableBlocks.has("vps_module_source")) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "variables.tf",
+      "missing variable vps_module_source (the provisioning boundary)",
+    );
+  }
   for (const secret of ENGAGEMENT_SECRET_VARIABLES) {
     const body = variableBlocks.get(secret);
     if (body === undefined) {
@@ -643,6 +1252,7 @@ function validateEngagementEnvInternal(
     }
   }
   checksPassed.push("secret-variables-sensitive-without-default");
+  checksPassed.push("terraform-provisioning-path");
 
   // --- HXO28 read-only MCP default ------------------------------------------
   const mcpReadOnly = variableBlocks.get("mcp_read_only");

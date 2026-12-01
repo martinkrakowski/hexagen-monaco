@@ -22,6 +22,16 @@ variable "vps_ssh_user" {
   default     = "deploy"
 }
 
+# Provisioning boundary: the operator selects the module that provisions
+# the VPS for their cloud. This stack declares no cloud provider and no
+# credentials of its own; the selected module carries its provider
+# configuration, whose credentials are supplied by the operator out of
+# band and never committed.
+variable "vps_module_source" {
+  description = "Module source that provisions the dedicated VPS (e.g. a registry module for the engagement's cloud). Required; no default."
+  type        = string
+}
+
 # --- Non-secret service configuration --------------------------------------
 
 variable "postgres_db_name" {

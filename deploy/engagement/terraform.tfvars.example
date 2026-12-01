@@ -3,11 +3,13 @@
 # Copy to terraform.tfvars (git-ignored) and fill in neutral values.
 # NEVER put a real credential in this file or in any committed tfvars file:
 # the five secret variables below are listed by name only. Supply them out
-# of band with TF_VAR_* environment variables or -var flags.
+# of band with TF_VAR_* environment variables only — never with `-var`
+# flags, which place secret values in process arguments.
 
-engagement_slug = "example-engagement"
-vps_host        = "vps.example.invalid"
-vps_ssh_user    = "deploy"
+engagement_slug   = "example-engagement"
+vps_host          = "vps.example.invalid"
+vps_ssh_user      = "deploy"
+vps_module_source = "registry.example.invalid/example/vps"
 
 postgres_db_name = "engagement_db"
 postgres_user    = "engagement_app"

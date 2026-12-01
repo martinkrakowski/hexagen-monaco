@@ -302,7 +302,7 @@ export {
   serializeEngagementValidationReport,
   validateEngagementEnv,
 } from "./core/EngagementEnvValidator.js";
-export {
+export type {
   BlastRadiusAuditEntry,
   BlastRadiusAuditLogPort,
   BlastRadiusBlockEntry,

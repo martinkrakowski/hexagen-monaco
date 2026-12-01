@@ -1,24 +1,41 @@
 # Per-client engagement environment (Terraform + idempotent bootstrap)
 
-HXO32. This directory defines one dedicated VPS per client: its own Postgres
-database, the MCP services (read-only by default per HXO28), scheduled
-encrypted backups pointing at the HXO29 restore-target directory, and
-monitoring. It is the provisioning side of the restore story: HXO29 restores
-an engagement from the archives this stack produces, into the directory this
-stack reserves.
+HXO32. This directory provisions one dedicated VPS per client: its own
+Postgres database, the MCP services (read-only by default per HXO28),
+scheduled encrypted backups pointing at the HXO29 restore-target directory,
+and monitoring. It is the provisioning side of the restore story: HXO29
+restores an engagement from the archives this stack produces, into the
+directory this stack reserves.
 
-The definitions are provider-neutral. Every resource uses the built-in
-`terraform_data` type, so the stack applies against any VPS cloud; the
-compute handle (address, SSH user) is injected through variables.
+`terraform apply` really provisions:
 
-**Scope limit — read before applying:** `terraform apply` does NOT provision
-anything. Because the stack is provider-neutral, every resource in `main.tf`
-is a state marker that records the engagement configuration and gives
-`terraform plan` a stable diff surface. The VPS itself, its Postgres
-database, the MCP services, the backups, the host firewall and the
-monitoring are provisioned and configured only by `bootstrap.sh`, run on
-the VPS by the operator (see "Running the bootstrap" below). The shell
-script performs the actual idempotent provisioning on the host.
+- the dedicated VPS is created by the module selected through the
+  `vps_module_source` variable (see "Module boundary" below);
+- `terraform_data.bootstrap_execution` uploads `bootstrap.sh` to the VPS
+  over ssh, runs it as root with secrets injected through a root-owned
+  0600 environment file, and shreds the staged files afterwards.
+
+The definitions remain provider-neutral: no cloud provider and no
+credentials are declared in this stack. The compute handle (address, SSH
+user) is injected through variables, and cloud credentials belong to the
+selected module's provider configuration, supplied by the operator out of
+band.
+
+## Module boundary — what `vps_module_source` expects
+
+`vps_module_source` is a required variable with no default. The operator
+points it at a module that creates the dedicated VPS for the engagement's
+cloud (a registry module or a local path). The boundary the stack relies
+on is plain:
+
+- the module provisions one VPS reachable at the address given in
+  `vps_host` over ssh as the user in `vps_ssh_user`;
+- the module brings its own provider configuration; its cloud credentials
+  are supplied by the operator (environment or a credentials file outside
+  this repository) and never enter this stack;
+- no secret of this stack is passed to the module — only
+  `terraform_data.bootstrap_execution` touches secrets, through the ssh
+  session it opens itself.
 
 ## Prerequisites
 
@@ -26,15 +43,19 @@ script performs the actual idempotent provisioning on the host.
   runs terraform; static verification lives in
   `packages/ontology/src/core/EngagementEnvValidator.ts` and its Vitest suite
   (`packages/ontology/__tests__/EngagementDeploy.test.ts`).
-- SSH access to the dedicated VPS as an unprivileged user.
-- The five secrets (below), held by the operator out of band.
+- SSH access to the dedicated VPS as an unprivileged user with passwordless
+  sudo (the terraform ssh connection runs `bootstrap.sh` as root).
+- The six secrets (below) plus the cloud credentials for the selected VPS
+  module, held by the operator out of band.
 
 ## Secrets handling
 
 Every secret enters through a variable with `sensitive = true` and no
 default, so a plan with a missing secret fails instead of substituting a
 placeholder. Neither the repo nor state-adjacent logs ever hold their
-values. Supply them with `TF_VAR_*` environment variables or `-var` flags:
+values. Supply them with `TF_VAR_*` environment variables only — never with
+`-var` flags, which place secret values in process arguments visible in
+every process listing:
 
 | Variable                   | Feeds                                  |
 | -------------------------- | -------------------------------------- |
@@ -47,18 +68,24 @@ values. Supply them with `TF_VAR_*` environment variables or `-var` flags:
 `terraform.tfvars.example` lists the secret variable names only. Never write
 a real credential into any committed file; the static validator refuses
 credential-shaped literals in every `.tf`, `.tfvars.example`, `.sh` and
-README in this directory.
+README in this directory. The same discipline holds on the host: the
+bootstrap sends password literals to psql through stdin (never as `-v`
+arguments, which are process arguments), and the backup job reads its
+credentials from a base64-encoded key/value file with a non-shell parser
+(never `.`-sourced).
 
 ## What each file does
 
 - `versions.tf` — Terraform version constraint (no cloud providers).
-- `variables.tf` — non-secret configuration, the three named allowlist
-  variables, and the four secrets.
-- `main.tf` — state markers for the dedicated VPS handle, the Postgres
-  database, the MCP services, scheduled backups, and monitoring. It does
-  not provision anything; see the scope limit above.
+- `variables.tf` — non-secret configuration (including
+  `vps_module_source`), the three named allowlist variables, and the five
+  secrets.
+- `main.tf` — the `module "engagement_vps"` provisioning boundary and
+  `terraform_data.bootstrap_execution`, which uploads and runs
+  `bootstrap.sh` over ssh with the secret environment file.
 - `network.tf` — default-deny ingress and egress posture composed from the
-  named allowlists; Postgres stays bound to loopback.
+  named allowlists; Postgres stays bound to loopback. The posture is
+  enforced on the host by `bootstrap.sh` (no echo-only provisioner).
 - `outputs.tf` — topology outputs only; no secret is ever emitted.
 - `bootstrap.sh` — idempotent host provisioning (below).
 
@@ -67,19 +94,25 @@ README in this directory.
 ```sh
 cp terraform.tfvars.example terraform.tfvars   # then fill in neutral values
 export TF_VAR_postgres_password='...'          # operator-supplied, not committed
+export TF_VAR_postgres_backup_password='...'   # required; the backup role credential
 export TF_VAR_backup_encryption_key='...'
 export TF_VAR_ssh_public_key='...'
 export TF_VAR_mcp_auth_token='...'
 terraform init
 terraform plan
-terraform apply   # records state markers ONLY — nothing is provisioned
+terraform apply   # creates the VPS via the selected module and runs the bootstrap over ssh
 ```
 
-## Running the bootstrap (actual provisioning)
+The secret checklist for any apply is the five exports above plus the
+non-secret values in `terraform.tfvars` (including `vps_module_source`).
 
-`terraform apply` does not provision the environment. The operator runs
-`bootstrap.sh` on the VPS as root; secrets reach it through the environment,
-never through command lines or committed files:
+## Running the bootstrap
+
+The terraform apply above runs the bootstrap itself; the ssh flow below is
+the manual equivalent (for example after `terraform apply
+-replace=terraform_data.bootstrap_execution` to re-provision the host).
+Secrets reach the script through the environment, never through command
+lines or committed files:
 
 ```sh
 scp deploy/engagement/bootstrap.sh <vps>:/tmp/bootstrap.sh
@@ -96,7 +129,11 @@ The network posture is deny-by-default: inbound and outbound traffic is
 dropped unless the source or destination appears in
 `ingress_allowlist_cidrs`, `egress_allowlist_cidrs` or
 `source_db_egress_cidrs`. Start from empty allowlists and widen only when a
-flow is proven necessary.
+flow is proven necessary. Allowlist entries are strict IPv4 CIDRs —
+malformed entries (bad octets, bad prefixes, IPv6) are refused before the
+ruleset is generated, and the generated ruleset is validated with
+`nft -c -f` before the active table is replaced, so a bad entry can never
+tear down the running policy.
 
 ## Idempotent re-run
 
@@ -104,18 +141,20 @@ flow is proven necessary.
 drift) is safe. Every step is guarded:
 
 - the service account is created only when `id -u` fails;
-- the database and roles are created only when the existence query returns
-  nothing (the role passwords are re-set on every run, which is idempotent);
-- the nftables ruleset is regenerated in full and loaded with a
-  delete-then-load of its own table, so no rules stack up;
+- the database is created only when the existence query returns nothing,
+  and the application and backup role passwords are re-set on every run
+  (create and update paths), so rotating a password and re-running
+  converges Postgres with the rotated value;
+- the nftables ruleset is regenerated in full, validated, then loaded with
+  a delete-then-load of its own table, so no rules stack up;
 - configuration files are written to a temp path and moved into place
   atomically, so a re-run replaces rather than appends;
 - `systemctl enable --now` is convergent by definition.
 
 ```sh
-# re-run the bootstrap exactly as in "Running the bootstrap"; or, to force a
-# state-marker refresh on the operator side:
-terraform apply -replace=terraform_data.engagement_vps
+# re-provision through terraform:
+terraform apply -replace=terraform_data.bootstrap_execution
+# or re-run the bootstrap manually exactly as above
 ```
 
 ## Backups and the HXO29 restore target
@@ -126,10 +165,12 @@ The backup timer runs daily (`backup_schedule`, default 02:30 UTC):
    the dedicated dump role (`engagement_app_backup`), which holds its dump
    privileges through membership of the engagement role;
 2. symmetric encryption with `backup_encryption_key` via openssl;
-3. the ciphertext lands in `/var/backups/engagement/restore-target`, the
+3. the ciphertext is published (renamed into place) only after encryption
+   succeeded, into `/var/backups/engagement/restore-target` — the
    directory HXO29 treats as its restore source;
-4. plaintext intermediates are removed immediately; ciphertext older than
-   30 days is pruned.
+4. an exit trap removes the plaintext dump and any partial ciphertext on
+   every exit path, so a failed encryption never leaves an unencrypted
+   archive behind; ciphertext older than 30 days is pruned.
 
 Verify a backup after the first scheduled run:
 
@@ -155,7 +196,7 @@ failure notifications into the operator's alerting when onboarding a client.
 ## Teardown / rollback
 
 ```sh
-terraform destroy        # removes the terraform_data resources
+terraform destroy        # removes the module-provisioned VPS and the terraform_data resources
 ```
 
 Destroying the stack does not delete `/var/backups/engagement/restore-target`
