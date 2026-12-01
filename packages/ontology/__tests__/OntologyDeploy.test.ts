@@ -1714,3 +1714,328 @@ describe("OntologyDeploy fix round 2", () => {
     assert.deepEqual(again.rolled_back, []);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Fix round 3 regressions (HXO34 reviewer findings)
+// ---------------------------------------------------------------------------
+
+describe("OntologyDeploy fix round 3", () => {
+  it("carries the compiled target RLS statement in forward payloads and the prior compiled statement in reverse payloads", () => {
+    // The role-read policy is modified by a DOCUMENT-LEVEL access change
+    // (a new role gaining the sensitivity group) with NO entity edit: the
+    // prior policy can only be restored from the compiled prior statement,
+    // which bakes in the document-level roles.
+    const before = baseOntology();
+    const after = baseOntology();
+    (after.access as Record<string, unknown>).roles = {
+      operator: ["general"],
+      auditor: ["general"],
+    };
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(decodeDoc(before), decodeDoc(after), planOptions()),
+    );
+    const modified = plan.steps.find(
+      (step) =>
+        step.kind === "rls_policy" && step.forward.change_kind === "modified",
+    );
+    assert.ok(modified !== undefined, "expected a modified RLS policy step");
+    assert.equal(modified.forward.policy_name, "customer_role_read");
+    const targetSql = modified.forward.target_sql;
+    assert.equal(
+      typeof targetSql,
+      "string",
+      "the forward payload must carry the complete generated target artefact",
+    );
+    assert.ok(
+      String(targetSql).includes('CREATE POLICY "customer_role_read"'),
+      "the target artefact must be the compiled CREATE POLICY statement",
+    );
+    assert.equal(modified.reverse.change_kind, "modified");
+    const priorSql = modified.reverse.prior_sql;
+    assert.equal(
+      typeof priorSql,
+      "string",
+      "the reverse payload must carry the complete prior artefact (document-level context)",
+    );
+    assert.ok(String(priorSql).includes("'operator'"));
+    assert.ok(
+      !String(priorSql).includes("'auditor'"),
+      "the prior statement must reflect the PRIOR document-level roles",
+    );
+    // Removals restore the full prior statement too.
+    const removalPlan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(twoEntityOntology()),
+        decodeDoc(prunedOntology()),
+        planOptions(),
+      ),
+    );
+    const removedRls = removalPlan.steps.find(
+      (step) =>
+        step.kind === "rls_policy" && step.forward.change_kind === "removed",
+    );
+    assert.ok(removedRls !== undefined, "expected a removed RLS policy step");
+    assert.equal(removedRls.reverse.change_kind, "added");
+    assert.ok(
+      String(removedRls.reverse.prior_sql).includes(
+        'CREATE POLICY "beta_role_read"',
+      ),
+      "a removed policy's reverse payload must carry the prior compiled statement",
+    );
+  });
+
+  it("carries the compiled target tool descriptor in MCP forward payloads and the prior descriptor in reverse payloads", () => {
+    // Added tool: the forward payload must carry the full compiled descriptor.
+    const addedPlan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const addedTool = addedPlan.steps.find(
+      (step) =>
+        step.kind === "mcp_tool" && step.forward.change_kind === "added",
+    );
+    assert.ok(addedTool !== undefined, "expected an added MCP tool step");
+    assert.equal(addedTool.forward.name, "read_order");
+    const targetTool = addedTool.forward.target_tool as
+      | { name: string }
+      | undefined;
+    assert.ok(
+      typeof targetTool === "object" && targetTool !== null,
+      "the forward payload must carry the complete generated target artefact",
+    );
+    assert.equal(targetTool?.name, "read_order");
+    // Removed tool: the reverse payload must carry the full prior descriptor.
+    const removalPlan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(twoEntityOntology()),
+        decodeDoc(prunedOntology()),
+        planOptions(),
+      ),
+    );
+    const removedTool = removalPlan.steps.find(
+      (step) =>
+        step.kind === "mcp_tool" && step.forward.change_kind === "removed",
+    );
+    assert.ok(removedTool !== undefined, "expected a removed MCP tool step");
+    assert.equal(removedTool.reverse.change_kind, "added");
+    const priorTool = removedTool.reverse.prior_tool as
+      | { name: string }
+      | undefined;
+    assert.ok(
+      typeof priorTool === "object" && priorTool !== null,
+      "the reverse payload must carry the complete prior artefact",
+    );
+    assert.equal(priorTool?.name, "read_beta");
+  });
+
+  it("refuses step payloads exceeding the aggregate node budget before decoding completes", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    // 1 wrapper + 1 array + 256 inner arrays + 256*64 empty arrays = 16,642
+    // nodes (above MAX_STEP_DECODE_NODES) yet under MAX_STEP_CONTENT_BYTES —
+    // only the aggregate node budget can refuse it.
+    const hostile = Array.from({ length: 256 }, () =>
+      Array.from({ length: 64 }, () => []),
+    );
+    const hostilePlan = JSON.parse(JSON.stringify(plan)) as Record<
+      string,
+      unknown
+    >;
+    (hostilePlan.steps as Record<string, unknown>[])[0].forward = {
+      a: hostile,
+    };
+    const executor = makeExecutor();
+    const result = applyCall(hostilePlan, {
+      isProxy,
+      digest: sha256,
+      journal: makeJournal().port,
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    const error = expectErr(result, "BOUNDS_EXCEEDED");
+    assert.match(error.message, /node budget/);
+    assert.equal(executor.calls.length, 0);
+  });
+
+  it("refuses step payloads exceeding the aggregate byte budget during decode", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    // 256 bounded strings x 258 serialised characters overruns the byte
+    // budget DURING decode, long before the serialised-size check.
+    const hostile = Array.from({ length: 256 }, () => "x".repeat(256));
+    const hostilePlan = JSON.parse(JSON.stringify(plan)) as Record<
+      string,
+      unknown
+    >;
+    (hostilePlan.steps as Record<string, unknown>[])[0].forward = {
+      a: hostile,
+    };
+    const executor = makeExecutor();
+    const result = applyCall(hostilePlan, {
+      isProxy,
+      digest: sha256,
+      journal: makeJournal().port,
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    const error = expectErr(result, "BOUNDS_EXCEEDED");
+    assert.match(error.message, /aggregate byte budget/);
+    assert.equal(executor.calls.length, 0);
+  });
+
+  it("refuses an oversized sparse journal before walking its descriptors", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    // A dense MAX_JOURNAL_ENTRIES prefix extended past the bound: the holes
+    // used to be found by the unbounded sparse scan first (MALFORMED_ONTOLOGY)
+    // — the length bound must be enforced BEFORE the scan (BOUNDS_EXCEEDED).
+    const entry: DeployJournalEntry = {
+      deployment_id: plan.deployment_id,
+      plan_digest: plan.plan_digest,
+      step_index: 0,
+      step_id: plan.steps[0].step_id,
+      status: "started",
+    };
+    const oversized: unknown[] = Array.from(
+      { length: MAX_JOURNAL_ENTRIES },
+      () => entry,
+    );
+    oversized.length = MAX_JOURNAL_ENTRIES + 2;
+    const executor = makeExecutor();
+    const result = applyCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: { read: () => oversized, append: () => undefined },
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    const error = expectErr(result, "BOUNDS_EXCEEDED");
+    assert.match(error.message, /MAX_JOURNAL_ENTRIES/);
+    assert.equal(executor.calls.length, 0);
+  });
+
+  it("refuses a reverse entry that does not start at the highest completed step", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    assert.ok(plan.steps.length >= 2, "fixture must have at least 2 steps");
+    // Full forward apply, then a rollback `started` for step 0: even though
+    // later steps are completed, the rollback must start at the HIGHEST
+    // completed step — otherwise rollback would append higher indexes after
+    // step 0 and leave a journal a later invocation rejects as out of order.
+    const journalEntries: DeployJournalEntry[] = [
+      ...plan.steps.flatMap((step, index) => [
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: index,
+          step_id: step.step_id,
+          status: "started" as const,
+          phase: "forward" as const,
+        },
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: index,
+          step_id: step.step_id,
+          status: "completed" as const,
+          phase: "forward" as const,
+        },
+      ]),
+      {
+        deployment_id: plan.deployment_id,
+        plan_digest: plan.plan_digest,
+        step_index: 0,
+        step_id: plan.steps[0].step_id,
+        status: "started" as const,
+        phase: "reverse" as const,
+      },
+    ];
+    const executor = makeExecutor();
+    const result = rollbackCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: makeJournal(journalEntries).port,
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    const error = expectErr(result, "MALFORMED_ONTOLOGY");
+    assert.match(error.message, /highest completed step/);
+    assert.equal(executor.calls.length, 0);
+  });
+
+  it("refuses rollback journals that skip an index between completed reverse steps", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    assert.ok(plan.steps.length >= 3, "fixture must have at least 3 steps");
+    const lastIndex = plan.steps.length - 1;
+    const reverseEntry = (
+      index: number,
+      status: DeployJournalEntry["status"],
+    ): DeployJournalEntry => ({
+      deployment_id: plan.deployment_id,
+      plan_digest: plan.plan_digest,
+      step_index: index,
+      step_id: plan.steps[index].step_id,
+      status,
+      phase: "reverse",
+    });
+    const journalEntries: DeployJournalEntry[] = [
+      ...plan.steps.flatMap((step, index) => [
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: index,
+          step_id: step.step_id,
+          status: "started" as const,
+          phase: "forward" as const,
+        },
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: index,
+          step_id: step.step_id,
+          status: "completed" as const,
+          phase: "forward" as const,
+        },
+      ]),
+      reverseEntry(lastIndex, "started"),
+      reverseEntry(lastIndex, "completed"),
+      // Skips lastIndex - 1 entirely.
+      reverseEntry(0, "started"),
+    ];
+    const executor = makeExecutor();
+    const result = rollbackCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: makeJournal(journalEntries).port,
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    const error = expectErr(result, "MALFORMED_ONTOLOGY");
+    assert.match(error.message, /contiguously downward/);
+    assert.equal(executor.calls.length, 0);
+  });
+});

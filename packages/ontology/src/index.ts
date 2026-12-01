@@ -432,6 +432,7 @@ export {
   MAX_DEPLOY_STEPS,
   MAX_JOURNAL_ENTRIES,
   MAX_STEP_CONTENT_BYTES,
+  MAX_STEP_DECODE_NODES,
   planOntologyDeploy,
   rollbackOntologyDeploy,
   serializeOntologyDeployPlan,

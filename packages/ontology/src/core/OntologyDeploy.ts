@@ -53,6 +53,15 @@ import {
 } from "./CertificationCertificate.js";
 import { diffOntologyMigrations } from "./OntologyMigration.js";
 import { planOntologyChange } from "./OntologyChangePlan.js";
+import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
+import {
+  compileMcpReadTools,
+  type McpReadToolDescriptor,
+} from "./McpReadToolTarget.js";
+import {
+  compileMcpKineticTools,
+  type McpKineticToolDescriptor,
+} from "./McpKineticToolTarget.js";
 
 // ---------------------------------------------------------------------------
 // Constants & bounds
@@ -76,6 +85,15 @@ export const MAX_DEPLOY_BUDGET_MS = 2_000;
 
 /** Longest serialised step payload accepted (characters). */
 export const MAX_STEP_CONTENT_BYTES = 65_536;
+
+/**
+ * Aggregate JSON node budget shared across the decoding of ONE step (its
+ * forward AND reverse payloads). Every array element, object field value, and
+ * scalar counts as one node; the budget is enforced BEFORE descending into a
+ * container, so a hostile plan cannot force unbounded recursion allocations
+ * ahead of the serialised-size check.
+ */
+export const MAX_STEP_DECODE_NODES = 16_384;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -889,12 +907,15 @@ function decodeJournalEntry(
 /**
  * Refuse a SPARSE journal array with MALFORMED_ONTOLOGY before
  * `readDenseArray` (whose hole refusal is HOSTILE_INPUT) sees it: the brief
- * requires the malformed-journal code for sparse journals.
+ * requires the malformed-journal code for sparse journals. The journal
+ * LENGTH bound (MAX_JOURNAL_ENTRIES) is enforced BEFORE the descriptor scan,
+ * so an oversized declared length can never force an unbounded walk.
  */
 function refuseSparseJournal(
   raw: unknown,
   path: string,
   isProxy: IsProxyDetector,
+  maxEntries: number,
 ): Result<null> {
   const gate = proxyGate(raw, path, isProxy);
   if (gate) return err(gate);
@@ -916,6 +937,18 @@ function refuseSparseJournal(
     );
   }
   if (!isArray) return ok(null);
+  // Length bound BEFORE the walk: a declared length beyond MAX_JOURNAL_ENTRIES
+  // is refused outright (the sparse-hole scan below is then bounded by a
+  // length the journal could never legally carry).
+  if (len > maxEntries) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        path,
+        `journal at ${path} declares ${len} entries, exceeding MAX_JOURNAL_ENTRIES (${maxEntries})`,
+      ),
+    );
+  }
   for (let i = 0; i < len; i++) {
     let desc: PropertyDescriptor | undefined;
     try {
@@ -959,10 +992,14 @@ interface JournalAnalysis {
  * within the plan, and follow the per-phase sequencing rules. FORWARD
  * entries come first, in non-decreasing step-index order starting at 0, with
  * a per-step `started` -> terminal sequence. REVERSE (rollback) entries come
- * after, in non-increasing step-index order (equal indexes allowed for a
- * retried failed step), each rolling back a step whose FORWARD status is
- * `completed`, with the same per-step `started` -> terminal sequence. A
- * forward entry after any reverse entry is refused.
+ * after, and MUST start at the HIGHEST completed, not-yet-rolled-back step,
+ * proceeding contiguously downward with no skipped indexes: after a
+ * `completed` reverse step the next entry must target exactly one index
+ * lower; after a `failed` reverse step the next entry must retry the SAME
+ * index; while a `started` reverse step is open every following entry must
+ * be its terminal status. Each rollback rolls back a step whose FORWARD
+ * status is `completed`, with the same per-step `started` -> terminal
+ * sequence. A forward entry after any reverse entry is refused.
  */
 function analyzeJournal(
   entries: readonly DeployJournalEntry[],
@@ -971,7 +1008,8 @@ function analyzeJournal(
   const forwardLatest = new Map<number, DeployJournalStatus>();
   const reverseLatest = new Map<number, DeployJournalStatus>();
   let previousForwardIndex = -1;
-  let previousReverseIndex = Number.MAX_SAFE_INTEGER;
+  let previousReverseIndex = -1;
+  let previousReverseStatus: DeployJournalStatus | undefined;
   let sawReverse = false;
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
@@ -1111,12 +1149,53 @@ function analyzeJournal(
       forwardLatest.set(entry.step_index, entry.status);
     } else {
       sawReverse = true;
-      if (entry.step_index > previousReverseIndex) {
+      // Rollback sequencing: the rollback must start at the HIGHEST completed
+      // (not-yet-rolled-back) step and proceed contiguously downward. A
+      // lower index may only follow COMPLETION of the prior reverse step
+      // (then exactly one lower); a FAILED reverse step is retried at the
+      // same index; while a reverse `started` is open only its terminal
+      // status may follow. Skipped indexes are refused BEFORE execution —
+      // otherwise rollback would append higher indexes after a low one and
+      // leave a journal a later invocation rejects as out of order.
+      if (previousReverseStatus === undefined) {
+        let highestCompleted = -1;
+        for (let i = 0; i < plan.steps.length; i++) {
+          if (forwardLatest.get(i) === "completed") highestCompleted = i;
+        }
+        if (highestCompleted < 0) {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.step_index`,
+              `refuses out-of-sequence journal entries (rollback entry at ${path} but no completed forward step exists to roll back)`,
+            ),
+          );
+        }
+        if (entry.step_index !== highestCompleted) {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.step_index`,
+              `refuses out-of-sequence journal entries (rollback must start at the highest completed step ${highestCompleted}, not ${entry.step_index})`,
+            ),
+          );
+        }
+      } else if (previousReverseStatus === "completed") {
+        if (entry.step_index !== previousReverseIndex - 1) {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.step_index`,
+              `refuses out-of-sequence journal entries (rollback must proceed contiguously downward: step index ${entry.step_index} follows completed step ${previousReverseIndex}, expected ${previousReverseIndex - 1})`,
+            ),
+          );
+        }
+      } else if (entry.step_index !== previousReverseIndex) {
         return err(
           new OntologyCodecError(
             "MALFORMED_ONTOLOGY",
             `${path}.step_index`,
-            `refuses out-of-sequence journal entries (rollback step index ${entry.step_index} after ${previousReverseIndex === Number.MAX_SAFE_INTEGER ? "no prior rollback entry" : previousReverseIndex}; rollback entries must be non-increasing)`,
+            `refuses out-of-sequence journal entries (step ${previousReverseIndex} was ${previousReverseStatus === "started" ? "started without a terminal status" : "failed"}, so the next rollback entry must target the same step, not ${entry.step_index})`,
           ),
         );
       }
@@ -1163,6 +1242,7 @@ function analyzeJournal(
         }
       }
       previousReverseIndex = entry.step_index;
+      previousReverseStatus = entry.status;
       reverseLatest.set(entry.step_index, entry.status);
     }
   }
@@ -1308,12 +1388,25 @@ const STEP_KINDS: ReadonlySet<string> = new Set([
   "rls_policy",
 ]);
 
+/**
+ * Shared decode budget for ONE step: aggregate node count across the step's
+ * forward AND reverse payloads, and a per-payload byte budget (reset at each
+ * payload boundary) that is enforced DURING decoding — before descending into
+ * a container or copying another string — so a hostile plan can never force
+ * large allocations ahead of the serialised-size check.
+ */
+interface JsonDecodeBudget {
+  nodes: number;
+  bytes: number;
+}
+
 /** Deep-copy one untrusted JSON payload value through own descriptors only. */
 function decodeJsonData(
   raw: unknown,
   path: string,
   isProxy: IsProxyDetector,
   depth: number,
+  budget: JsonDecodeBudget,
 ): Result<unknown> {
   if (depth > MAX_SERIALIZE_DEPTH) {
     return err(
@@ -1324,14 +1417,41 @@ function decodeJsonData(
       ),
     );
   }
-  if (raw === null) return ok(null);
+  // Aggregate node budget: enforced BEFORE descending or allocating.
+  budget.nodes += 1;
+  if (budget.nodes > MAX_STEP_DECODE_NODES) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        path,
+        `payload decoding at ${path} exceeds the aggregate node budget (${MAX_STEP_DECODE_NODES} nodes per step)`,
+      ),
+    );
+  }
+  if (raw === null) {
+    budget.bytes += 4;
+    return ok(null);
+  }
   const type = typeof raw;
   if (type === "string") {
     const str = readBoundedString(raw, path, isProxy);
     if (!str.success) return str;
+    budget.bytes += str.value.length + 2;
+    if (budget.bytes > MAX_STEP_CONTENT_BYTES) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          path,
+          `payload decoding at ${path} exceeds the aggregate byte budget (MAX_STEP_CONTENT_BYTES, ${MAX_STEP_CONTENT_BYTES}) during decode`,
+        ),
+      );
+    }
     return ok(str.value);
   }
-  if (type === "boolean") return ok(raw);
+  if (type === "boolean") {
+    budget.bytes += 5;
+    return ok(raw);
+  }
   if (type === "number") {
     if (!Number.isFinite(raw as number)) {
       return err(
@@ -1339,6 +1459,16 @@ function decodeJsonData(
           "MALFORMED_ONTOLOGY",
           path,
           `payload at ${path} carries a non-finite number`,
+        ),
+      );
+    }
+    budget.bytes += String(raw).length;
+    if (budget.bytes > MAX_STEP_CONTENT_BYTES) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          path,
+          `payload decoding at ${path} exceeds the aggregate byte budget (MAX_STEP_CONTENT_BYTES, ${MAX_STEP_CONTENT_BYTES}) during decode`,
         ),
       );
     }
@@ -1360,6 +1490,18 @@ function decodeJsonData(
     if (isArray) {
       const arr = readDenseArray(raw, 256, path, isProxy);
       if (!arr.success) return arr;
+      // The container itself must fit the aggregate byte budget BEFORE its
+      // elements are decoded and copied.
+      budget.bytes += 2;
+      if (budget.bytes > MAX_STEP_CONTENT_BYTES) {
+        return err(
+          new OntologyCodecError(
+            "BOUNDS_EXCEEDED",
+            path,
+            `payload decoding at ${path} exceeds the aggregate byte budget (MAX_STEP_CONTENT_BYTES, ${MAX_STEP_CONTENT_BYTES}) during decode`,
+          ),
+        );
+      }
       const out: unknown[] = [];
       for (let i = 0; i < arr.value.length; i++) {
         const item = decodeJsonData(
@@ -1367,6 +1509,7 @@ function decodeJsonData(
           `${path}[${i}]`,
           isProxy,
           depth + 1,
+          budget,
         );
         if (!item.success) return item;
         out.push(item.value);
@@ -1375,6 +1518,16 @@ function decodeJsonData(
     }
     const plain = readPlainObject(raw, 32, path, isProxy);
     if (!plain.success) return plain;
+    budget.bytes += 2;
+    if (budget.bytes > MAX_STEP_CONTENT_BYTES) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          path,
+          `payload decoding at ${path} exceeds the aggregate byte budget (MAX_STEP_CONTENT_BYTES, ${MAX_STEP_CONTENT_BYTES}) during decode`,
+        ),
+      );
+    }
     const out: Record<string, unknown> = {};
     for (const key of plain.value.keys) {
       const value = decodeJsonData(
@@ -1382,6 +1535,7 @@ function decodeJsonData(
         `${path}.${safeEcho(key)}`,
         isProxy,
         depth + 1,
+        budget,
       );
       if (!value.success) return value;
       out[key] = value.value;
@@ -1447,7 +1601,14 @@ function decodeStep(
     forward: undefined,
     reverse: undefined,
   };
+  // One SHARED budget for the whole step: the node count spans both payloads
+  // (a hostile plan cannot split an oversized structure across the forward
+  // and reverse boundary), while the byte budget restarts per payload so each
+  // is held to the same MAX_STEP_CONTENT_BYTES limit it is finally checked
+  // against — but DURING decode, before the allocations it bounds.
+  const budget: JsonDecodeBudget = { nodes: 0, bytes: 0 };
   for (const field of ["forward", "reverse"] as const) {
+    budget.bytes = 0;
     const payloadRaw = readOwnDataProperty(
       raw,
       field,
@@ -1460,6 +1621,7 @@ function decodeStep(
       `${path}.${field}`,
       isProxy,
       0,
+      budget,
     );
     if (!payload.success) return payload;
     if (payload.value === null || typeof payload.value !== "object") {
@@ -1847,14 +2009,66 @@ function migrationReversePayload(
 }
 
 /**
+ * Extract one CREATE POLICY statement from compiled RLS SQL: every statement
+ * is emitted on its own line, so the deterministic statement for a policy is
+ * the line that opens with its CREATE POLICY clause.
+ */
+function extractPolicyStatement(
+  sql: string,
+  policyName: string,
+): string | undefined {
+  const marker = `CREATE POLICY "${policyName}"`;
+  for (const line of sql.split("\n")) {
+    if (line.startsWith(marker)) return line;
+  }
+  return undefined;
+}
+
+/**
+ * Build the FORWARD payload for one RLS policy change: the change metadata
+ * PLUS, for added and modified policies, the complete deterministic TARGET
+ * artefact — the generated CREATE POLICY statement compiled from the AFTER
+ * document (its access claims and roles), without which the executor
+ * receives only metadata and could not construct the policy.
+ */
+function rlsForwardPayload(
+  policy: { kind: string; policy_name: string; table: string },
+  afterSql: string,
+): Result<Record<string, unknown>> {
+  const forward: Record<string, unknown> = {
+    change_kind: policy.kind,
+    policy_name: policy.policy_name,
+    table: policy.table,
+  };
+  if (policy.kind !== "removed") {
+    const statement = extractPolicyStatement(afterSql, policy.policy_name);
+    if (statement === undefined) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          `steps.rls_policy.${safeEcho(policy.policy_name)}.forward`,
+          `the compiled RLS policies carry no statement for policy ${safeEcho(policy.policy_name)}`,
+        ),
+      );
+    }
+    forward.target_sql = statement;
+  }
+  return ok(forward);
+}
+
+/**
  * Build the REVERSE payload for one RLS policy change: added <-> removed
- * inversion; removed/modified entries carry the prior entity definition the
- * policy was generated from, so the prior policy can be re-derived.
+ * inversion; removed and modified entries carry the complete PRIOR artefact
+ * — the generated CREATE POLICY statement compiled from the BEFORE document
+ * — because a policy's generation depends on document-level access claims
+ * and roles that a prior entity definition alone does not capture. The prior
+ * entity definition is retained as restoring context.
  */
 function rlsReversePayload(
   policy: { kind: string; policy_name: string; table: string },
+  beforeSql: string,
   beforeByTable: Map<string, OntologyDocument["entities"][number]>,
-): Record<string, unknown> {
+): Result<Record<string, unknown>> {
   const reverse: Record<string, unknown> = {
     change_kind:
       policy.kind === "added"
@@ -1868,19 +2082,73 @@ function rlsReversePayload(
   if (policy.kind !== "added") {
     const prior = beforeByTable.get(policy.table);
     if (prior !== undefined) reverse.prior_entity = structuredClone(prior);
+    const priorStatement = extractPolicyStatement(
+      beforeSql,
+      policy.policy_name,
+    );
+    if (priorStatement === undefined) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          `steps.rls_policy.${safeEcho(policy.policy_name)}.reverse`,
+          `the prior RLS policies carry no statement for policy ${safeEcho(policy.policy_name)}`,
+        ),
+      );
+    }
+    reverse.prior_sql = priorStatement;
   }
-  return reverse;
+  return ok(reverse);
+}
+
+/**
+ * Build the FORWARD payload for one MCP tool change: the change metadata
+ * PLUS, for added and modified tools, the complete deterministic TARGET
+ * artefact — the compiled tool descriptor from the AFTER document — without
+ * which the executor receives only metadata and could not construct the tool.
+ */
+function mcpForwardPayload(
+  tool: { kind: string; name: string; tool_kind: string },
+  afterRead: readonly McpReadToolDescriptor[],
+  afterKinetic: readonly McpKineticToolDescriptor[],
+): Result<Record<string, unknown>> {
+  const forward: Record<string, unknown> = {
+    change_kind: tool.kind,
+    name: tool.name,
+    tool_kind: tool.tool_kind,
+  };
+  if (tool.kind !== "removed") {
+    const pool =
+      tool.tool_kind === "read"
+        ? (afterRead as readonly { name: string }[])
+        : (afterKinetic as readonly { name: string }[]);
+    const target = pool.find((descriptor) => descriptor.name === tool.name);
+    if (target === undefined) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          `steps.mcp_tool.${safeEcho(tool.name)}.forward`,
+          `the compiled MCP tools carry no descriptor for tool ${safeEcho(tool.name)}`,
+        ),
+      );
+    }
+    forward.target_tool = structuredClone(target);
+  }
+  return ok(forward);
 }
 
 /**
  * Build the REVERSE payload for one MCP tool change: added <-> removed
- * inversion; removed/modified entries carry the prior entity or kinetic
- * action definition the tool was compiled from.
+ * inversion; removed and modified entries carry the complete PRIOR artefact
+ * — the compiled tool descriptor from the BEFORE document, whose allowed
+ * roles derive from document-level access data — alongside the prior entity
+ * or kinetic action definition the tool was compiled from.
  */
 function mcpReversePayload(
   tool: { kind: string; name: string; tool_kind: string },
+  beforeRead: readonly McpReadToolDescriptor[],
+  beforeKinetic: readonly McpKineticToolDescriptor[],
   beforeDoc: OntologyDocument,
-): Record<string, unknown> {
+): Result<Record<string, unknown>> {
   const reverse: Record<string, unknown> = {
     change_kind:
       tool.kind === "added"
@@ -1906,8 +2174,23 @@ function mcpReversePayload(
       if (prior !== undefined)
         reverse.prior_definition = structuredClone(prior);
     }
+    const pool =
+      tool.tool_kind === "read"
+        ? (beforeRead as readonly { name: string }[])
+        : (beforeKinetic as readonly { name: string }[]);
+    const priorTool = pool.find((descriptor) => descriptor.name === tool.name);
+    if (priorTool === undefined) {
+      return err(
+        new OntologyCodecError(
+          "MALFORMED_ONTOLOGY",
+          `steps.mcp_tool.${safeEcho(tool.name)}.reverse`,
+          `the prior MCP tools carry no descriptor for tool ${safeEcho(tool.name)}`,
+        ),
+      );
+    }
+    reverse.prior_tool = structuredClone(priorTool);
   }
-  return reverse;
+  return ok(reverse);
 }
 
 /**
@@ -1967,6 +2250,24 @@ export function planOntologyDeploy(
   // Composed artefact 2 + 3: the RLS policy and MCP tool diff.
   const changePlan = planOntologyChange(before, after, { isProxy });
   if (!changePlan.success) return changePlan;
+  // The RLS and MCP step payloads carry the complete generated artefacts, so
+  // compile them for BOTH documents — the compiled outputs are deterministic
+  // functions of the (already validated) documents, and `planOntologyChange`
+  // has already compiled the very same sources successfully.
+  const afterRls = compilePostgresRlsPolicies(afterDoc.value, { isProxy });
+  if (!afterRls.success) return afterRls;
+  const beforeRls = compilePostgresRlsPolicies(beforeDoc.value, { isProxy });
+  if (!beforeRls.success) return beforeRls;
+  const afterReadTools = compileMcpReadTools(afterDoc.value, { isProxy });
+  if (!afterReadTools.success) return afterReadTools;
+  const beforeReadTools = compileMcpReadTools(beforeDoc.value, { isProxy });
+  if (!beforeReadTools.success) return beforeReadTools;
+  const afterKineticTools = compileMcpKineticTools(afterDoc.value, { isProxy });
+  if (!afterKineticTools.success) return afterKineticTools;
+  const beforeKineticTools = compileMcpKineticTools(beforeDoc.value, {
+    isProxy,
+  });
+  if (!beforeKineticTools.success) return beforeKineticTools;
   if (clock !== undefined) {
     const budget = checkBudget(
       clock,
@@ -2030,30 +2331,37 @@ export function planOntologyDeploy(
     beforeByTable.set(deploySnakeCase(entity.name), entity);
   }
   for (const policy of changePlan.value.rls_policies) {
-    const payload = {
-      change_kind: policy.kind,
-      policy_name: policy.policy_name,
-      table: policy.table,
-    };
+    const forward = rlsForwardPayload(policy, afterRls.value);
+    if (!forward.success) return forward;
+    const reverse = rlsReversePayload(policy, beforeRls.value, beforeByTable);
+    if (!reverse.success) return reverse;
     const pushed = pushStep(
       "rls_policy",
       `rls_policy:${policy.policy_name}:${policy.table}:${policy.kind}`,
-      payload,
-      rlsReversePayload(policy, beforeByTable),
+      forward.value,
+      reverse.value,
     );
     if (!pushed.success) return pushed;
   }
   for (const tool of changePlan.value.mcp_tools) {
-    const payload = {
-      change_kind: tool.kind,
-      name: tool.name,
-      tool_kind: tool.tool_kind,
-    };
+    const forward = mcpForwardPayload(
+      tool,
+      afterReadTools.value,
+      afterKineticTools.value,
+    );
+    if (!forward.success) return forward;
+    const reverse = mcpReversePayload(
+      tool,
+      beforeReadTools.value,
+      beforeKineticTools.value,
+      beforeDoc.value.value,
+    );
+    if (!reverse.success) return reverse;
     const pushed = pushStep(
       "mcp_tool",
       `mcp_tool:${tool.name}:${tool.tool_kind}:${tool.kind}`,
-      payload,
-      mcpReversePayload(tool, beforeDoc.value.value),
+      forward.value,
+      reverse.value,
     );
     if (!pushed.success) return pushed;
   }
@@ -2149,7 +2457,12 @@ export function applyOntologyDeploy(
     isProxy,
   );
   if (!read.success) return read;
-  const sparseCheck = refuseSparseJournal(read.value, "journal", isProxy);
+  const sparseCheck = refuseSparseJournal(
+    read.value,
+    "journal",
+    isProxy,
+    MAX_JOURNAL_ENTRIES,
+  );
   if (!sparseCheck.success) return sparseCheck;
   const entriesArr = readDenseArray(
     read.value,
@@ -2313,7 +2626,12 @@ export function rollbackOntologyDeploy(
     isProxy,
   );
   if (!read.success) return read;
-  const sparseCheck = refuseSparseJournal(read.value, "journal", isProxy);
+  const sparseCheck = refuseSparseJournal(
+    read.value,
+    "journal",
+    isProxy,
+    MAX_JOURNAL_ENTRIES,
+  );
   if (!sparseCheck.success) return sparseCheck;
   const entriesArr = readDenseArray(
     read.value,
