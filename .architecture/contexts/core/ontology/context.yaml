@@ -83,6 +83,20 @@ layers:
       - serializeEntityProposalReview
       - EntityProposal
       - EntityProposalReviewDocument
+      - planOntologyChange
+      - serializeOntologyChangePlan
+      - MAX_CHANGE_PLAN_BUDGET_MS
+      - OntologyChangePlanOptions
+      - SerializeOntologyChangePlanOptions
+      - OntologyChangePlanReport
+      - OntologyChangeKind
+      - ArtefactBlastEntry
+      - RlsPolicyBlastEntry
+      - McpToolBlastEntry
+      - KineticActionBlastEntry
+      - CertifiedElementBlastEntry
+      - ChangeConsequence
+      - ChangeConsequenceKind
   infrastructure:
     adapters:
       - decodeOntologyFromNode
