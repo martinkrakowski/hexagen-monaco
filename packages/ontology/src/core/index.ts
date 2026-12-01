@@ -44,5 +44,6 @@ export * from "./EntityProposals.js";
 export * from "./McpToolTarget.js";
 export * from "./CertificationCertificate.js";
 export * from "./SqlDdlReader.js";
+export * from "./StoredProcedureExtractor.js";
 export * from "./OntologyChangePlan.js";
 export * from "./BlastRadiusPolicy.js";

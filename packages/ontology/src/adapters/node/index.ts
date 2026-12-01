@@ -55,3 +55,7 @@ export {
   readSqlDdlSnapshotFromNode,
   type ReadSqlDdlSnapshotOptions,
 } from "./sqlDdl.js";
+export {
+  readStoredProcedureProposalsFromNode,
+  type ReadStoredProcedureProposalsOptions,
+} from "./storedProcedures.js";
