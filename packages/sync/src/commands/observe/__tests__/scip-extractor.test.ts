@@ -723,6 +723,7 @@ describe("port boundary result validation", () => {
       makePort({
         collected: true,
         readExtensions: new Set(["py"]),
+        coverage: { py: "covered" },
         edges: [],
         unresolved: [],
       }),

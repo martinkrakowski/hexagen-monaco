@@ -92,6 +92,14 @@ const EdgesSection = z.union([
     .object({
       collected: z.literal(true),
       unreadLanguages: z.array(z.string().min(1)),
+      /**
+       * Explicit per-extension extractor coverage (D15): an extension whose
+       * status is anything other than "covered" keeps its unread status even
+       * when it is absent from `unreadLanguages` by an older writer.
+       */
+      coverage: z
+        .record(z.string().min(1), z.enum(["covered", "partial", "none"]))
+        .optional(),
       items: z.array(EdgeItem),
     })
     .strict(),
@@ -125,10 +133,19 @@ export const ObservedReport = z
 export type ObservedReport = z.infer<typeof ObservedReport>;
 
 /**
- * True only when the edge list is complete: the section was collected and no
- * language went unread. False when `collected` is false, or when
- * `unreadLanguages` is non-empty.
+ * True only when the edge list is complete: the section was collected, no
+ * language went unread, and every reported coverage entry is "covered".
+ * False when `collected` is false, `unreadLanguages` is non-empty, or any
+ * coverage entry is "partial" or "none".
  */
 export function edgesComplete(section: ObservedReport["edges"]): boolean {
-  return section.collected && section.unreadLanguages.length === 0;
+  if (!section.collected) return false;
+  if (section.unreadLanguages.length > 0) return false;
+  const coverage = section.coverage;
+  if (coverage !== undefined) {
+    for (const status of Object.values(coverage)) {
+      if (status !== "covered") return false;
+    }
+  }
+  return true;
 }

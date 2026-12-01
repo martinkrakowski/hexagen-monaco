@@ -59,6 +59,28 @@ export const MAX_OVERRIDES = 64;
 export const MAX_POLICY_BUDGET_MS = 2_000;
 
 /**
+ * D15: hard cap on the number of entries in an untrusted `coverage` map
+ * (`evaluateBlastRadiusPolicy.options.coverage`).
+ */
+export const MAX_COVERAGE_ENTRIES = 64;
+
+/**
+ * D15: explicit per-language extractor coverage. Anything other than
+ * "covered" is an unknown import edge, never a clean bill.
+ */
+export type ExtractorCoverageStatus = "covered" | "partial" | "none";
+
+/** The coverage statuses an untrusted `coverage` value may carry. */
+const COVERAGE_STATUSES: ReadonlySet<string> = new Set([
+  "covered",
+  "partial",
+  "none",
+]);
+
+/** The change kinds an `unknown_edge` reported entry may carry. */
+const UNKNOWN_EDGE_KINDS: ReadonlySet<string> = new Set(["partial", "none"]);
+
+/**
  * Hard cap on the number of entries in any single plan-report array. Not part
  * of the public contract — it bounds per-array work before iteration.
  */
@@ -104,7 +126,8 @@ export interface BlastRadiusReportedEntry {
     | "rls_policy"
     | "mcp_tool"
     | "kinetic_action"
-    | "certified_element";
+    | "certified_element"
+    | "unknown_edge";
   readonly name: string;
   readonly change_kind: string;
 }
@@ -133,6 +156,12 @@ export interface BlastRadiusPolicyOptions {
   readonly isProxy: IsProxyDetector;
   /** Injected clock (epoch ms); REQUIRED, the domain has no ambient clock. */
   readonly now: () => number;
+  /**
+   * D15: optional untrusted per-language extractor coverage. When present,
+   * every entry other than "covered" is an unknown import edge: it is
+   * reported (never "no dependents") and requires human sign-off.
+   */
+  readonly coverage?: Readonly<Record<string, ExtractorCoverageStatus>>;
 }
 
 /** Options for `serializeBlastRadiusVerdict` — `isProxy` is REQUIRED. */
@@ -147,6 +176,12 @@ export interface BlastRadiusVerdict {
   readonly blocks: readonly BlastRadiusBlockEntry[];
   readonly reported: readonly BlastRadiusReportedEntry[];
   readonly audit_entries: readonly BlastRadiusAuditEntry[];
+  /**
+   * D15: present (and true) exactly when `reported` contains at least one
+   * "unknown_edge" entry; omitted otherwise so existing HXO23 verdicts stay
+   * byte-identical.
+   */
+  readonly requires_human_sign_off?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -184,6 +219,7 @@ const REPORTED_CATEGORIES: ReadonlySet<string> = new Set([
   "mcp_tool",
   "kinetic_action",
   "certified_element",
+  "unknown_edge",
 ]);
 
 const CERTIFIED_ELEMENT_KINDS: ReadonlySet<string> = new Set([
@@ -621,6 +657,97 @@ export function evaluateBlastRadiusPolicy(
   );
   if (!budgetOverrides2.success) return budgetOverrides2;
 
+  // --- coverage (D15) -----------------------------------------------------
+  // An untrusted per-language coverage map: anything other than "covered" is
+  // an unknown import edge — reported deterministically, never treated as
+  // "no dependents", and always requiring human sign-off.
+  const unknownEdges: BlastRadiusReportedEntry[] = [];
+  const coverageField = readOwnDataProperty(
+    options,
+    "coverage",
+    "evaluateBlastRadiusPolicy.options.coverage",
+    isProxy,
+  );
+  if (!coverageField.success) return coverageField;
+  if (coverageField.value !== undefined) {
+    const rawCoverage = coverageField.value;
+    // Fail-closed Proxy gate BEFORE any shape inspection: a revoked or
+    // trap-throwing Proxy must surface as a typed HOSTILE_INPUT refusal, not
+    // as an exception from Array.isArray / typeof reflection.
+    const gate = proxyGate(
+      rawCoverage,
+      "evaluateBlastRadiusPolicy.options.coverage",
+      isProxy,
+    );
+    if (gate) return err(gate);
+    if (
+      rawCoverage === null ||
+      typeof rawCoverage !== "object" ||
+      Array.isArray(rawCoverage)
+    ) {
+      return refuse(
+        "HOSTILE_INPUT",
+        "evaluateBlastRadiusPolicy.options.coverage",
+        `expected a plain coverage object, got ${
+          rawCoverage === null
+            ? "null"
+            : Array.isArray(rawCoverage)
+              ? "an array"
+              : typeof rawCoverage
+        }`,
+      );
+    }
+    const plain = readPlainObject(
+      rawCoverage,
+      MAX_COVERAGE_ENTRIES,
+      "evaluateBlastRadiusPolicy.options.coverage",
+      isProxy,
+    );
+    if (!plain.success) return plain;
+    const coverageRecord = plain.value.record;
+    for (const language of plain.value.keys) {
+      // The language key is a bounded, non-empty string.
+      const key = readBoundedString(
+        language,
+        "evaluateBlastRadiusPolicy.options.coverage",
+        isProxy,
+      );
+      if (!key.success) return key;
+      if (key.value.trim().length === 0) {
+        return refuse(
+          "MALFORMED_ONTOLOGY",
+          "evaluateBlastRadiusPolicy.options.coverage",
+          "coverage language key is empty or whitespace-only",
+        );
+      }
+      // The status must be an exact coverage-status string. The refusal names
+      // the field and the allowed statuses but NEVER echoes the supplied
+      // value: it is untrusted input, and echoing it into an error message
+      // would hand hostile data a channel into CLI output.
+      const rawStatus: unknown = coverageRecord[language];
+      if (typeof rawStatus !== "string" || !COVERAGE_STATUSES.has(rawStatus)) {
+        return refuse(
+          "MALFORMED_ONTOLOGY",
+          "evaluateBlastRadiusPolicy.options.coverage",
+          "coverage status must be one of covered, partial, none",
+        );
+      }
+      if (rawStatus !== "covered") {
+        unknownEdges.push({
+          category: "unknown_edge",
+          name: language,
+          change_kind: rawStatus,
+        });
+      }
+      const tick = checkBudget(
+        clock.value,
+        MAX_POLICY_BUDGET_MS,
+        "evaluateBlastRadiusPolicy",
+      );
+      if (!tick.success) return tick;
+    }
+  }
+
   // --- classify -----------------------------------------------------------
   const blocks: BlastRadiusBlockEntry[] = [];
   const reported: BlastRadiusReportedEntry[] = [];
@@ -751,6 +878,12 @@ export function evaluateBlastRadiusPolicy(
   const budgetClassify = budget();
   if (!budgetClassify.success) return budgetClassify;
 
+  // D15: unknown import edges are reported, never dropped, and always
+  // require human sign-off. They are merged into `reported` so the verdict
+  // stays "reported" when nothing blocks.
+  reported.push(...unknownEdges);
+  const requiresHumanSignOff = unknownEdges.length > 0;
+
   // --- match overrides ----------------------------------------------------
   const auditEntries: BlastRadiusAuditEntry[] = [];
   const lifted = new Set<number>();
@@ -802,6 +935,7 @@ export function evaluateBlastRadiusPolicy(
     blocks: [...blocks].sort(compareBlockEntries),
     reported: [...reported].sort(compareReportedEntries),
     audit_entries: [...auditEntries].sort(compareAuditEntries),
+    ...(requiresHumanSignOff ? { requires_human_sign_off: true } : {}),
   };
   const finalBudget = checkBudget(
     clock.value,
@@ -1011,6 +1145,41 @@ export function serializeBlastRadiusVerdict(
     auditBudget.set(key, left - 1);
   }
 
+  // D15: `requires_human_sign_off` is optional but constrained — when
+  // present it must be exactly `true`, and it must be present (true) exactly
+  // when `reported` carries at least one "unknown_edge" entry.
+  const hasUnknownEdge = reported.value.some(
+    (entry) => entry.category === "unknown_edge",
+  );
+  const signOff = readOwnDataProperty(
+    verdict,
+    "requires_human_sign_off",
+    "verdict.requires_human_sign_off",
+    isProxy,
+  );
+  if (!signOff.success) return signOff;
+  if (signOff.value === undefined) {
+    if (hasUnknownEdge) {
+      return refuse(
+        "MALFORMED_ONTOLOGY",
+        "verdict.requires_human_sign_off",
+        'a verdict with "unknown_edge" reported entries requires requires_human_sign_off: true (inconsistent verdict at verdict.requires_human_sign_off)',
+      );
+    }
+  } else if (signOff.value !== true) {
+    return refuse(
+      "MALFORMED_ONTOLOGY",
+      "verdict.requires_human_sign_off",
+      `requires_human_sign_off at verdict.requires_human_sign_off must be true when present, got ${safeEcho(signOff.value)}`,
+    );
+  } else if (!hasUnknownEdge) {
+    return refuse(
+      "MALFORMED_ONTOLOGY",
+      "verdict.requires_human_sign_off",
+      'requires_human_sign_off: true requires at least one "unknown_edge" reported entry (inconsistent verdict at verdict.requires_human_sign_off)',
+    );
+  }
+
   // Byte-stability: the serializer must not preserve the caller's array
   // order — sort every validated array by its specified tuple comparator so
   // semantically identical verdicts serialise to identical JSON.
@@ -1020,6 +1189,7 @@ export function serializeBlastRadiusVerdict(
     blocks: [...blocks.value].sort(compareBlockEntries),
     reported: [...reported.value].sort(compareReportedEntries),
     audit_entries: [...audit.value].sort(compareAuditEntries),
+    ...(signOff.value === true ? { requires_human_sign_off: true } : {}),
   };
   return ok(serializeBriefJson(copy));
 }
@@ -1098,11 +1268,15 @@ function readReportedEntries(
     const name = readNonEmptyField(record, "name", path, isProxy);
     if (!name.success) return name;
     // `change_kind` is enum-valued per category: certified elements report
-    // the certification reason; every other category reports a change kind.
+    // the certification reason; unknown edges report their coverage status
+    // ("partial" | "none", never "covered"); every other category reports a
+    // change kind.
     const allowedKinds =
       category.value === "certified_element"
         ? CERTIFIED_REASON_KINDS
-        : CHANGE_KINDS;
+        : category.value === "unknown_edge"
+          ? UNKNOWN_EDGE_KINDS
+          : CHANGE_KINDS;
     const changeKind = readEnumField(record, "change_kind", allowedKinds, path);
     if (!changeKind.success) return changeKind;
     out.push({
