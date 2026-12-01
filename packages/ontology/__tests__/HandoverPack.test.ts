@@ -1037,3 +1037,89 @@ describe("HandoverPack refusals: untrusted inputs", () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Fix round 2 (HXO29 review findings)
+// ---------------------------------------------------------------------------
+
+describe("HandoverPack fix round 2", () => {
+  it("refuses a report whose status contradicts its mismatch lists", () => {
+    // "verified" with a non-empty changed list must be refused.
+    expectErr(
+      serializeHandoverRestoreReport(
+        {
+          schema_version: "1.0",
+          status: "verified",
+          missing: [],
+          extra: [],
+          changed: [
+            {
+              path: "README.md",
+              expected_digest: sha256("expected"),
+              actual_digest: sha256("actual"),
+            },
+          ],
+        },
+        { isProxy },
+      ),
+      "MALFORMED_ONTOLOGY",
+      "report.status",
+    );
+    // "verified" with a non-empty missing list must be refused too.
+    expectErr(
+      serializeHandoverRestoreReport(
+        {
+          schema_version: "1.0",
+          status: "verified",
+          missing: ["README.md"],
+          extra: [],
+          changed: [],
+        },
+        { isProxy },
+      ),
+      "MALFORMED_ONTOLOGY",
+      "report.status",
+    );
+    // "mismatch" with all lists empty must be refused as well.
+    expectErr(
+      serializeHandoverRestoreReport(
+        {
+          schema_version: "1.0",
+          status: "mismatch",
+          missing: [],
+          extra: [],
+          changed: [],
+        },
+        { isProxy },
+      ),
+      "MALFORMED_ONTOLOGY",
+      "report.status",
+    );
+    // Consistent reports still round-trip.
+    const verified = expectOk<string>(
+      serializeHandoverRestoreReport(
+        {
+          schema_version: "1.0",
+          status: "verified",
+          missing: [],
+          extra: [],
+          changed: [],
+        },
+        { isProxy },
+      ),
+    );
+    assert.ok(verified.includes("verified"));
+  });
+
+  it("deep-freezes certificate checks so the pack cannot be mutated after digest", () => {
+    const pack = buildFixturePack();
+    assert.ok(Object.isFrozen(pack));
+    for (const cert of pack.certificates) {
+      assert.ok(Object.isFrozen(cert), "certificate object is frozen");
+      assert.ok(Object.isFrozen(cert.checks), "checks array is frozen");
+      for (const record of cert.checks) {
+        assert.ok(Object.isFrozen(record), "check record is frozen");
+      }
+    }
+  });
+});

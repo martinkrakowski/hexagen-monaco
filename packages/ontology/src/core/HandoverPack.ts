@@ -1346,8 +1346,17 @@ export function buildHandoverPack(
       runbook_digest: runbookDigest.value,
       runbook: runbookText.value,
       files: Object.freeze(entries.map((entry) => Object.freeze(entry))),
+      // Deep-freeze the decoded certificates: a caller must not be able to
+      // mutate a certificate's checks array or check record after pack_digest
+      // is computed — the digest would go stale while serialisation emits the
+      // mutated certificate.
       certificates: Object.freeze(
-        decodedCertificates.value.map((cert) => Object.freeze(cert)),
+        decodedCertificates.value.map((cert) => {
+          const frozenChecks = Object.freeze(
+            cert.checks.map((record) => Object.freeze(record)),
+          );
+          return Object.freeze({ ...cert, checks: frozenChecks });
+        }),
       ),
       pack_digest: packDigest.value,
     }) as HandoverPack,
@@ -1818,6 +1827,30 @@ function decodeRestoreReport(
     });
   }
   changed.sort((a, b) => compareCodePoint(a.path, b.path));
+  // Status/list consistency: a report claiming "verified" must not carry any
+  // restore mismatch, and a "mismatch" report must carry at least one.
+  const hasMismatches =
+    pathLists.missing.length > 0 ||
+    pathLists.extra.length > 0 ||
+    changed.length > 0;
+  if (status.value === "verified" && hasMismatches) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "report.status",
+        'a restore report with status "verified" must have empty missing, extra, and changed lists',
+      ),
+    );
+  }
+  if (status.value === "mismatch" && !hasMismatches) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "report.status",
+        'a restore report with status "mismatch" must have a non-empty missing, extra, or changed list',
+      ),
+    );
+  }
   return ok({
     schema_version: "1.0",
     status: status.value as HandoverRestoreReport["status"],
