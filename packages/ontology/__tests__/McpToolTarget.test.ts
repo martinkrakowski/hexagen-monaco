@@ -192,7 +192,7 @@ describe("McpToolTarget — options refusals", () => {
     }
   });
 
-  it("flagged_proxy_options_run_no_key_enumeration_trap_before_the_gate", () => {
+  it("flagged_proxy_options_run_no_key_or_prototype_trap_before_the_gate", () => {
     const doc = decodeFixture();
     let ownKeysCalls = 0;
     const target = {};
@@ -200,6 +200,10 @@ describe("McpToolTarget — options refusals", () => {
       ownKeys(t) {
         ownKeysCalls += 1;
         return Reflect.ownKeys(t);
+      },
+      getPrototypeOf(t) {
+        ownKeysCalls += 1;
+        return Reflect.getPrototypeOf(t);
       },
       getOwnPropertyDescriptor(t, key) {
         if (key === "isProxy") {

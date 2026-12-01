@@ -39,7 +39,7 @@ export interface McpToolTargetOptions {
 /** Describe a thrown value without ever throwing (a trap may throw anything). */
 function describeCause(cause: unknown): string {
   try {
-    return cause instanceof Error ? cause.message : String(cause);
+    return String(cause instanceof Error ? cause.message : cause);
   } catch {
     return "unprintable error";
   }
@@ -61,9 +61,8 @@ export function validateMcpToolOptions(
   { readonly isProxy: IsProxyDetector; readonly profile: McpToolProfile },
   OntologyCodecError
 > {
-  // The whole shape probe — including `typeof`, `Array.isArray` and the
-  // prototype check — is wrapped: a REVOKED Proxy throws a native TypeError on
-  // ANY operation. Such an options bag is refused as HOSTILE_INPUT at `path`.
+  // The whole shape probe — including `typeof` and `Array.isArray` — is
+  // wrapped: a REVOKED Proxy throws a native TypeError on ANY operation. Such an options bag is refused as HOSTILE_INPUT at `path`.
   try {
     if (
       options === undefined ||
@@ -82,16 +81,6 @@ export function validateMcpToolOptions(
                 ? "an array"
                 : typeof options
           }`,
-        ),
-      );
-    }
-    const proto: unknown = Object.getPrototypeOf(options);
-    if (proto !== Object.prototype && proto !== null) {
-      return err(
-        new OntologyCodecErrorCtor(
-          "HOSTILE_INPUT",
-          path,
-          `${path} must be a plain object (own prototype is not Object.prototype)`,
         ),
       );
     }
@@ -162,6 +151,27 @@ export function validateMcpToolOptions(
         "HOSTILE_INPUT",
         path,
         `${path} itself is (or threw while probing as) a Proxy`,
+      ),
+    );
+  }
+  // Plain-object check, after the gate so a Proxy's traps never run first.
+  try {
+    const proto: unknown = Object.getPrototypeOf(bag);
+    if (proto !== Object.prototype && proto !== null) {
+      return err(
+        new OntologyCodecErrorCtor(
+          "HOSTILE_INPUT",
+          path,
+          `${path} must be a plain object (own prototype is not Object.prototype)`,
+        ),
+      );
+    }
+  } catch (cause) {
+    return err(
+      new OntologyCodecErrorCtor(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while checking the prototype of ${path}: ${describeCause(cause)}`,
       ),
     );
   }
