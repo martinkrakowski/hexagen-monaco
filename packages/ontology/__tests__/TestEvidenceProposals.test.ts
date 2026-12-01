@@ -131,7 +131,9 @@ function proposeOk(
   status: string;
   provenance: { source: string; path: string };
 }[] {
-  const proposals = proposeRulesFromTests(markValidated(doc), decodeOk(raw));
+  const proposals = proposeRulesFromTests(markValidated(doc), decodeOk(raw), {
+    isProxy,
+  });
   assert.equal(proposals.success, true, JSON.stringify(proposals));
   if (!proposals.success) throw new Error("unreachable");
   return proposals.value;
@@ -366,6 +368,63 @@ describe("literal stripping", () => {
     assert.ok(!JSON.stringify(proposals).includes("someone@example.com"));
     assert.ok(!json.includes(SENTINEL));
     assert.ok(!json.includes("someone@example.com"));
+  });
+
+  it("redacts the remainder after an unmatched quote opener in assertions", () => {
+    const raw = {
+      source: "s",
+      records: [
+        {
+          file: "tests/x.test.ts",
+          title: "tokens survive",
+          assertions: ['UserAccount value is "SECRET'],
+        },
+      ],
+    };
+    const bundle = decodeOk(raw);
+    const assertion = bundle.value.records[0]?.assertions[0] ?? "";
+    assert.ok(
+      !assertion.includes("SECRET"),
+      `unmatched-quote literal leaked: ${assertion}`,
+    );
+    assert.ok(assertion.includes("<string>"));
+  });
+
+  it("never leaks literal-bearing titles into proposals or serialized output", () => {
+    const SENTINEL = "SECRET-TITLE-LITERAL-4b7d";
+    const raw = {
+      source: "s",
+      records: [
+        {
+          file: "tests/x.test.ts",
+          title: `UserAccount returns "SECRET ${SENTINEL}"`,
+          assertions: [],
+        },
+        {
+          file: "tests/x.test.ts",
+          title: `UserAccount value is "SECRET ${SENTINEL}`,
+          assertions: [],
+        },
+      ],
+    };
+    const proposals = proposeOk(sampleDoc(), raw);
+    const entity = proposals.find(
+      (proposal) => proposal.target_name === "UserAccount",
+    );
+    assert.ok(entity, "expected the title token to still match UserAccount");
+    const evidence = entity.evidence as { file: string; title: string }[];
+    assert.ok(evidence.length > 0);
+    for (const entry of evidence) {
+      assert.ok(
+        !entry.title.includes(SENTINEL),
+        `literal leaked in evidence title: ${entry.title}`,
+      );
+    }
+    const json = serializeOk(proposals);
+    assert.ok(
+      !json.includes(SENTINEL),
+      "literal-bearing title leaked into serialized review JSON",
+    );
   });
 
   it("ignores unknown record fields entirely (never read, invoked, or copied)", () => {
@@ -612,14 +671,81 @@ describe("refusals", () => {
     const noOntology = proposeRulesFromTests(
       forged as never,
       unvalidated as never,
+      { isProxy },
     );
     expectErr(noOntology, "HOSTILE_INPUT", "ontology");
 
     const noBundle = proposeRulesFromTests(
       markValidated(sampleDoc()) as never,
       forged as never,
+      { isProxy },
     );
     expectErr(noBundle, "HOSTILE_INPUT", "bundle");
+  });
+
+  it("refuses a validated bundle whose records were mutated after validation", () => {
+    // `markValidated` freezes only the wrapper, never the wrapped value: a
+    // caller can re-define a record field as a throwing getter (or swap in a
+    // wrong type) after decoding. Traversal must never invoke the getter and
+    // must refuse the invalidated contents instead of throwing.
+    const bundle = decodeOk(bundleRaw());
+    const record = (
+      bundle.value as unknown as {
+        records: Record<string, unknown>[];
+      }
+    ).records[0] as Record<string, unknown>;
+    Object.defineProperty(record, "title", {
+      get() {
+        throw new Error("hostile getter");
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    const throwingResult = proposeRulesFromTests(
+      markValidated(sampleDoc()),
+      bundle,
+      { isProxy },
+    );
+    expectErr(throwingResult, "HOSTILE_INPUT", "bundle.records.0.title");
+
+    const retyped = decodeOk(bundleRaw());
+    const retypedRecord = (
+      retyped.value as unknown as {
+        records: Record<string, unknown>[];
+      }
+    ).records[0] as Record<string, unknown>;
+    retypedRecord.title = 42;
+    const retypedResult = proposeRulesFromTests(
+      markValidated(sampleDoc()),
+      retyped,
+      { isProxy },
+    );
+    expectErr(retypedResult, "HOSTILE_INPUT", "bundle.records.0.title");
+  });
+
+  it("refuses missing options or a Proxy-wrapped options object on proposeRulesFromTests", () => {
+    expectErr(
+      proposeRulesFromTests(
+        markValidated(sampleDoc()),
+        decodeOk(bundleRaw()),
+        undefined as never,
+      ),
+      "HOSTILE_INPUT",
+      "proposeRulesFromTests.options",
+    );
+
+    const detector = (value: unknown): boolean =>
+      typeof value === "object" &&
+      value !== null &&
+      (value as { tagged?: boolean }).tagged === true;
+    const bag = { isProxy: detector, tagged: true };
+    const wrapped = new Proxy(bag as Record<string, unknown>, {});
+    const result = proposeRulesFromTests(
+      markValidated(sampleDoc()),
+      decodeOk(bundleRaw()),
+      wrapped as never,
+    );
+    expectErr(result, "HOSTILE_INPUT", "proposeRulesFromTests.options");
   });
 
   it("refuses inputs exceeding record, assertion, string, or proposal bounds", () => {
@@ -698,6 +824,7 @@ describe("refusals", () => {
     const result = proposeRulesFromTests(
       markValidated(bigDoc),
       decodeOk(bigRaw),
+      { isProxy },
     );
     expectErr(result, "BOUNDS_EXCEEDED", "proposals");
   });
@@ -724,14 +851,14 @@ describe("refusals", () => {
     const thrownProposal = proposeRulesFromTests(
       markValidated(sampleDoc()) as never,
       decodeOk(bundleRaw()) as never,
-      { now: hostileNow },
+      { isProxy, now: hostileNow },
     );
     expectErr(thrownProposal, "HOSTILE_INPUT", "now");
 
     const nonFiniteProposal = proposeRulesFromTests(
       markValidated(sampleDoc()) as never,
       decodeOk(bundleRaw()) as never,
-      { now: () => Number.NaN },
+      { isProxy, now: () => Number.NaN },
     );
     expectErr(nonFiniteProposal, "HOSTILE_INPUT", "now");
   });

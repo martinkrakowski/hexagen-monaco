@@ -16,8 +16,9 @@
 //   on untrusted records because it copies every own key,
 // - unknown fields (`sample_values`, `fixtures`, `body`, `snapshot`, ...) are
 //   never read, never invoked, and never copied,
-// - sample values and literals inside assertion text are dropped AT the
-//   boundary: they never surface in errors, proposals, or serialized output,
+// - sample values and literals inside assertion and title text are dropped
+//   AT the boundary: they never surface in errors, proposals, or serialized
+//   output,
 // - evidence cites only `file` and `title` — never assertion payloads,
 // - the codec NEVER throws: it returns a typed `Result`.
 
@@ -137,6 +138,8 @@ export interface TestEvidenceDecodeOptions {
 }
 
 export interface ProposeRulesFromTestsOptions {
+  /** Injected Proxy detector (e.g. `util.types.isProxy`); REQUIRED. */
+  readonly isProxy: IsProxyDetector;
   /** Injected monotone clock for the parse-budget wall (defaults to `Date.now`). */
   readonly now?: () => number;
 }
@@ -159,19 +162,40 @@ const NUMERIC_LITERAL_RE =
   /(?<![A-Za-z0-9_])(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?n?|\.\d[\d_]*(?:[eE][+-]?\d[\d_]*)?n?)(?![A-Za-z0-9_])/g;
 
 /**
- * Drop sample values and literals inside an assertion string BEFORE the value
- * is stored in the decoded AST: quoted strings become `"<string>"`, numbers
- * become `<number>`, booleans become `<boolean>`, nullish literals become
- * `<null>`. Structural placeholders only — no sample value survives.
+ * Redact the remainder of a text after the FIRST unmatched quote opener:
+ * once every closed quoted string has been replaced by a quote-free
+ * `<string>` placeholder, any surviving `"`, `'` or backtick is an opener
+ * whose closer is missing (e.g. `value is "SECRET`) — everything from it to
+ * the end of the text is a sample value and is dropped, so a truncated
+ * literal can never survive into the decoded AST.
  */
-function stripAssertionLiterals(text: string): string {
-  return text
-    .replace(/"(?:[^"\\]|\\.)*"/g, '"<string>"')
-    .replace(/'(?:[^'\\]|\\.)*'/g, "'<string>'")
-    .replace(/`(?:[^`\\]|\\.)*`/g, "`<string>`")
-    .replace(/\b(?:true|false)\b/g, "<boolean>")
-    .replace(/\b(?:null|undefined)\b/g, "<null>")
-    .replace(NUMERIC_LITERAL_RE, "<number>");
+function redactUnmatchedQuoteTail(text: string): string {
+  let cut = -1;
+  for (const quote of ['"', "'", "`"] as const) {
+    const index = text.indexOf(quote);
+    if (index !== -1 && (cut === -1 || index < cut)) cut = index;
+  }
+  if (cut === -1) return text;
+  return `${text.slice(0, cut)}<string>`;
+}
+
+/**
+ * Drop sample values and literals inside an assertion or title string BEFORE
+ * the value is stored in the decoded AST: quoted strings become `<string>`,
+ * numbers become `<number>`, booleans become `<boolean>`, nullish literals
+ * become `<null>`, and the remainder after an unmatched quote opener is
+ * redacted. Structural placeholders only — no sample value survives.
+ */
+function stripSampleLiterals(text: string): string {
+  return redactUnmatchedQuoteTail(
+    text
+      .replace(/"(?:[^"\\]|\\.)*"/g, "<string>")
+      .replace(/'(?:[^'\\]|\\.)*'/g, "<string>")
+      .replace(/`(?:[^`\\]|\\.)*`/g, "<string>")
+      .replace(/\b(?:true|false)\b/g, "<boolean>")
+      .replace(/\b(?:null|undefined)\b/g, "<null>")
+      .replace(NUMERIC_LITERAL_RE, "<number>"),
+  );
 }
 
 /**
@@ -279,8 +303,8 @@ function readRequiredField(
  * hostile-input boundary. Only `source`, each record's `file` / `title`, and
  * each record's `assertions` array are ever read; unknown fields such as
  * `sample_values`, `fixtures`, `body` or `snapshot` are ignored and never
- * read, invoked, or copied. Literals inside assertion strings are stripped to
- * structural placeholders AT the boundary.
+ * read, invoked, or copied. Literals inside assertion strings and titles are
+ * stripped to structural placeholders AT the boundary.
  */
 export function decodeTestEvidenceBundle(
   raw: unknown,
@@ -402,12 +426,15 @@ export function decodeTestEvidenceBundle(
         isProxy,
       );
       if (!text.success) return text;
-      strippedAssertions.push(stripAssertionLiterals(text.value));
+      strippedAssertions.push(stripSampleLiterals(text.value));
     }
 
     decodedRecords.push({
       file: file.value,
-      title: title.value,
+      // Titles are evidence text too: redact literal-bearing titles BEFORE
+      // they are stored, so a title such as `UserAccount returns "SECRET"`
+      // can never carry the literal into proposals or serialized review JSON.
+      title: stripSampleLiterals(title.value),
       assertions: strippedAssertions,
     });
   }
@@ -498,6 +525,163 @@ function unwrapValidated<T>(wrapper: unknown, path: string): Result<T> {
   return ok(desc.value as T);
 }
 
+/**
+ * Read ONE own data property of an ALREADY-VALIDATED payload during
+ * re-validation. `markValidated` freezes only the wrapper, never the wrapped
+ * value, so a caller can mutate `wrapper.value` between validation and use
+ * (e.g. re-defining `title` as a throwing getter). Accessors are never
+ * invoked, and reflection that throws is a HOSTILE_INPUT refusal, never an
+ * escaping exception.
+ */
+function readSnapshotField(
+  container: object,
+  key: string,
+  path: string,
+): Result<unknown> {
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(container, key);
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while reading "${safeEcho(key)}" at ${path} (hostile mutation after validation)`,
+      ),
+    );
+  }
+  if (desc === undefined) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `field "${key}" is missing at ${path} (mutated after validation)`,
+      ),
+    );
+  }
+  if ("get" in desc || "set" in desc) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `field "${key}" at ${path} is an accessor (mutated after validation; getters are never invoked)`,
+      ),
+    );
+  }
+  return ok(desc.value);
+}
+
+/** Read ONE own data property that must still be a plain string. */
+function readSnapshotString(
+  container: object,
+  key: string,
+  path: string,
+): Result<string> {
+  const raw = readSnapshotField(container, key, path);
+  if (!raw.success) return raw;
+  if (typeof raw.value !== "string") {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `field "${key}" at ${path} is no longer a string after validation`,
+      ),
+    );
+  }
+  return ok(raw.value);
+}
+
+/** A plain-string snapshot of one validated test record. */
+interface SnapshotRecord {
+  readonly file: string;
+  readonly title: string;
+  readonly assertions: readonly string[];
+}
+
+interface BundleSnapshot {
+  readonly source: string;
+  readonly records: readonly SnapshotRecord[];
+}
+
+/**
+ * Copy the MUTABLE contents of a `Validated<TestEvidenceBundle>` into a plain
+ * snapshot BEFORE traversal: the wrapper freeze does not cover `value`, so
+ * every field is re-read through its own data-property descriptor and any
+ * invalidated content (accessor, missing field, wrong type, hostile Proxy
+ * trap) is refused with HOSTILE_INPUT instead of being trusted.
+ */
+function snapshotBundle(bundle: TestEvidenceBundle): Result<BundleSnapshot> {
+  const source = readSnapshotString(bundle, "source", "bundle.source");
+  if (!source.success) return source;
+
+  const recordsRaw = readSnapshotField(bundle, "records", "bundle.records");
+  if (!recordsRaw.success) return recordsRaw;
+  if (!Array.isArray(recordsRaw.value)) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "bundle.records",
+        "the bundle records are no longer a dense array after validation",
+      ),
+    );
+  }
+  const rawRecords = recordsRaw.value;
+  const records: SnapshotRecord[] = [];
+  for (let i = 0; i < rawRecords.length; i++) {
+    const recordPath = `bundle.records.${i}`;
+    const recordRaw = readSnapshotField(rawRecords, String(i), recordPath);
+    if (!recordRaw.success) return recordRaw;
+    const record = recordRaw.value;
+    if (
+      record === null ||
+      typeof record !== "object" ||
+      Array.isArray(record)
+    ) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          recordPath,
+          `the record at ${recordPath} is no longer a plain object after validation`,
+        ),
+      );
+    }
+    const container = record;
+    const file = readSnapshotString(container, "file", `${recordPath}.file`);
+    if (!file.success) return file;
+    const title = readSnapshotString(container, "title", `${recordPath}.title`);
+    if (!title.success) return title;
+
+    const assertionsRaw = readSnapshotField(
+      container,
+      "assertions",
+      `${recordPath}.assertions`,
+    );
+    if (!assertionsRaw.success) return assertionsRaw;
+    if (!Array.isArray(assertionsRaw.value)) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          `${recordPath}.assertions`,
+          "the assertions are no longer a dense array after validation",
+        ),
+      );
+    }
+    const rawAssertions = assertionsRaw.value;
+    const assertions: string[] = [];
+    for (let a = 0; a < rawAssertions.length; a++) {
+      const text = readSnapshotString(
+        rawAssertions,
+        String(a),
+        `${recordPath}.assertions.${a}`,
+      );
+      if (!text.success) return text;
+      assertions.push(text.value);
+    }
+    records.push({ file: file.value, title: title.value, assertions });
+  }
+  return ok({ source: source.value, records });
+}
+
 interface ProposalAccumulator {
   readonly byKey: Map<string, TestRuleProposal>;
 }
@@ -561,13 +745,16 @@ function accumulateProposal(
  * entities, properties, links, and kinetic actions. Duplicate targets are
  * merged with deduplicated evidence citing only `file` and `title`; the run
  * is capped at `MAX_RULE_PROPOSALS` and sorted deterministically, so the
- * output is byte-stable regardless of input ordering. The result is review
+ * output is byte-stable regardless of input ordering. A Proxy `isProxy`
+ * detector is REQUIRED and gates the options bag; the mutable validated
+ * payloads are re-read through own data-property descriptors into a plain
+ * snapshot before traversal. The result is review
  * data only — `.architecture/ontology.yaml` is never mutated.
  */
 export function proposeRulesFromTests(
   ontology: Validated<OntologyDocument>,
   bundle: Validated<TestEvidenceBundle>,
-  options?: ProposeRulesFromTestsOptions,
+  options: ProposeRulesFromTestsOptions,
 ): Result<readonly TestRuleProposal[]> {
   const ontologyResult = unwrapValidated<OntologyDocument>(
     ontology,
@@ -578,13 +765,25 @@ export function proposeRulesFromTests(
   if (!bundleResult.success) return bundleResult;
 
   // Options are read through own data-property descriptors only (accessors
-  // and polluting keys are refused); the injected clock is untrusted.
+  // and polluting keys are refused); the injected ports are untrusted.
   const validatedOptions = validateOptions(
     options,
     "proposeRulesFromTests.options",
-    false,
+    true,
   );
   if (!validatedOptions.success) return validatedOptions;
+  const isProxy = validatedOptions.value.isProxy;
+  // The options bag itself is untrusted: `validateOptions` read its fields
+  // through own descriptors, but a TRANSPARENT Proxy around an otherwise
+  // valid bag passes those reads. Now that the detector is safely obtained
+  // from a data descriptor, gate the bag object itself BEFORE any further
+  // reflection (fail closed: a Proxy anywhere in `options` is refused).
+  const optionsGate = proxyGate(
+    options,
+    "proposeRulesFromTests.options",
+    isProxy,
+  );
+  if (optionsGate) return err(optionsGate);
   const nowFn = validatedOptions.value.now ?? Date.now;
   let startMs: number;
   try {
@@ -613,10 +812,27 @@ export function proposeRulesFromTests(
 
   const doc = ontologyResult.value;
   const testBundle = bundleResult.value;
-  const index = buildOntologyNameIndex(doc);
+  // The validated payloads are MUTABLE after validation (`markValidated`
+  // freezes only the wrapper, never `value`): re-read their own data
+  // properties into a plain snapshot BEFORE traversal, refusing any
+  // invalidated content with HOSTILE_INPUT instead of trusting it.
+  const snapshot = snapshotBundle(testBundle);
+  if (!snapshot.success) return snapshot;
+  let index: OntologyNameIndex;
+  try {
+    index = buildOntologyNameIndex(doc);
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "ontology",
+        "the ontology document mutated after validation (hostile accessor or Proxy trap)",
+      ),
+    );
+  }
 
   const accumulator: ProposalAccumulator = { byKey: new Map() };
-  for (const record of testBundle.records) {
+  for (const record of snapshot.value.records) {
     // Exact-name matching over the title and the (already stripped)
     // assertion texts. Evidence cites only `file` and `title`.
     const texts: readonly string[] = [record.title, ...record.assertions];
@@ -639,7 +855,7 @@ export function proposeRulesFromTests(
               : { entity_name: match.entity_name }),
             evidence: [{ file: record.file, title: record.title }],
             status: "pending",
-            provenance: { source: testBundle.source, path: "records" },
+            provenance: { source: snapshot.value.source, path: "records" },
           });
           if (!accumulated.success) return accumulated;
         }
