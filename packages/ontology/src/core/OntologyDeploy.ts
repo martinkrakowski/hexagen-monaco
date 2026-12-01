@@ -2762,7 +2762,8 @@ export function rollbackOntologyDeploy(
     // Reserve room for BOTH the `started` entry (when one is appended) and
     // this step's terminal entry BEFORE any append or effect, so a journal at
     // the bound never records a `started` it cannot close.
-    const needed = analysis.value.reverseLatest.get(index) === "started" ? 1 : 2;
+    const needed =
+      analysis.value.reverseLatest.get(index) === "started" ? 1 : 2;
     if (journalCount + needed > MAX_JOURNAL_ENTRIES) {
       return err(
         new OntologyCodecError(
