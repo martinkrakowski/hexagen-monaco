@@ -52,3 +52,4 @@ export * from "./BlastRadiusPolicy.js";
 export * from "./ProposalBranch.js";
 export * from "./AgentAccessIntrospection.js";
 export * from "./HandoverPack.js";
+export * from "./OntologyDeploy.js";
