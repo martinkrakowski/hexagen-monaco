@@ -744,6 +744,75 @@ export function extractScipPythonEdges(
       : validatePlainOptions(options, "scip-edges-options");
   if (!checkedOptions.ok) return checkedOptions;
 
+  // Optional deadline: when the caller injects a clock and a budget, every
+  // document pass and the final sort stop at the deadline. Without them the
+  // extraction is untimed (the decoder already bounds the index size).
+  const optNow = readOwnProperty(
+    checkedOptions.value,
+    "now",
+    "scip-edges-options",
+  );
+  if (!optNow.ok) return optNow;
+  const optStart = readOwnProperty(
+    checkedOptions.value,
+    "start",
+    "scip-edges-options",
+  );
+  if (!optStart.ok) return optStart;
+  const optMaxMs = readOwnProperty(
+    checkedOptions.value,
+    "maxMs",
+    "scip-edges-options",
+  );
+  if (!optMaxMs.ok) return optMaxMs;
+  const clockNow =
+    typeof optNow.value === "function"
+      ? (optNow.value as () => number)
+      : undefined;
+  const clockMaxMs =
+    typeof optMaxMs.value === "number" ? optMaxMs.value : undefined;
+  let clockStart: number | undefined;
+  try {
+    clockStart =
+      clockNow === undefined
+        ? undefined
+        : typeof optStart.value === "number"
+          ? optStart.value
+          : clockNow();
+  } catch {
+    return refusal(
+      "HOSTILE_INPUT",
+      "scip-edges-options",
+      "injected clock threw",
+    );
+  }
+  /** A refusal once the deadline has passed, otherwise undefined. */
+  const deadlineRefusal = (): ExtractorRefusal | undefined => {
+    if (
+      clockNow === undefined ||
+      clockMaxMs === undefined ||
+      clockStart === undefined
+    ) {
+      return undefined;
+    }
+    try {
+      if (clockNow() - clockStart > clockMaxMs) {
+        return refusal(
+          "BOUNDS_EXCEEDED",
+          "scip-index",
+          "time budget exhausted during edge extraction",
+        );
+      }
+    } catch {
+      return refusal(
+        "HOSTILE_INPUT",
+        "scip-edges-options",
+        "injected clock threw",
+      );
+    }
+    return undefined;
+  };
+
   const indexRecord = checkedIndex.value;
   const metadataRead = readOwnProperty(indexRecord, "metadata", "scip-index");
   if (!metadataRead.ok) return metadataRead;
@@ -793,6 +862,8 @@ export function extractScipPythonEdges(
 
   const symbolToFile = new Map<string, string>();
   for (const doc of documentsRead.value) {
+    const timeUp = deadlineRefusal();
+    if (timeUp !== undefined) return timeUp;
     if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
       return refusal(
         "HOSTILE_INPUT",
@@ -893,6 +964,8 @@ export function extractScipPythonEdges(
   const edgeSet = new Map<string, EdgeRow>();
   const unresolvedSet = new Map<string, UnresolvedRow>();
   for (const doc of documentsRead.value) {
+    const timeUp = deadlineRefusal();
+    if (timeUp !== undefined) return timeUp;
     const docRecord = doc as Record<string, unknown>;
     const languageRead = readOwnProperty(
       docRecord,
@@ -971,6 +1044,8 @@ export function extractScipPythonEdges(
     }
   }
 
+  const lateRefusal = deadlineRefusal();
+  if (lateRefusal !== undefined) return lateRefusal;
   const edges = [...edgeSet.values()].sort(
     (a, b) =>
       cmp(a.from, b.from) || cmp(a.to, b.to) || cmp(a.specifier, b.specifier),

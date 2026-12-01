@@ -349,6 +349,71 @@ describe("createScipPythonExtractor hostile input", () => {
     expect(result.readExtensions.has("pyi")).toBe(false);
   });
 
+  it("keeps an extension unread when only some of its walked files are indexed", async () => {
+    const root = await mkRepo({ "idx.scip": scipIndex(false, true) });
+    const extractor = createScipPythonExtractor({ scipIndexPath: "idx.scip" });
+    const result = await extractor.extract({
+      ...extractorInput(root),
+      files: ["pkg/app.py", "pkg/other.py", "pkg/missing.py", "pkg/types.pyi"],
+    });
+    expect(result.collected).toBe(true);
+    if (!result.collected) return;
+    expect(result.readExtensions.has("py")).toBe(false);
+    expect(result.readExtensions.has("pyi")).toBe(true);
+  });
+
+  it("drops rows whose source file is outside the walked files", async () => {
+    const bytes = indexBytes([
+      metadata(VERSION),
+      lenDelim(
+        2,
+        document("pkg/app.py", "python", [
+          occurrence("pkg.other.mod.Member", 0),
+        ]),
+      ),
+      lenDelim(
+        2,
+        document("pkg/outside.py", "python", [
+          occurrence("pkg.other.mod.Member", 0),
+          occurrence("pkg.unknown.Thing", 0),
+        ]),
+      ),
+      lenDelim(
+        2,
+        document("pkg/other.py", "python", [
+          occurrence("pkg.other.mod.Member", 1),
+        ]),
+      ),
+      lenDelim(3, symbolInfo("pkg.other.mod.Member")),
+    ]);
+    const root = await mkRepo({ "idx.scip": bytes });
+    const extractor = createScipPythonExtractor({ scipIndexPath: "idx.scip" });
+    const result = await extractor.extract({
+      ...extractorInput(root),
+      files: ["pkg/app.py", "pkg/other.py"],
+    });
+    expect(result.collected).toBe(true);
+    if (!result.collected) return;
+    expect(result.edges.map((e) => e.from)).toEqual(["pkg/app.py"]);
+    expect(result.unresolved).toEqual([]);
+  });
+
+  it("stops edge extraction at the injected deadline", () => {
+    const decoded = decodeScipIndex(scipIndex(true, true));
+    expect(decoded.ok).toBe(true);
+    if (!decoded.ok) return;
+    let calls = 0;
+    const result = extractScipPythonEdges(decoded.index, {
+      now: () => (++calls <= 1 ? 0 : 1_000),
+      start: 0,
+      maxMs: 10,
+    });
+    expect(result.collected).toBe(false);
+    if (!result.collected) expect(result.code).toBe("BOUNDS_EXCEEDED");
+    // Without a clock the same index extracts normally.
+    expect(extractScipPythonEdges(decoded.index).collected).toBe(true);
+  });
+
   it("refuses missing optional port method when invoked", async () => {
     const missingExtract = await extractEdgesWithPort(
       { id: "broken", readExtensions: new Set<string>() },

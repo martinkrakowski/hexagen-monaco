@@ -96,8 +96,10 @@ export function createScipPythonExtractor(options: {
   const msRead = readOwnProperty(record, "maxScipMs", "scip-python-extractor");
   if (!msRead.ok) return refusingPort(msRead);
   const maxScipMs =
-    typeof msRead.value === "number" && msRead.value > 0
-      ? msRead.value
+    typeof msRead.value === "number" &&
+    Number.isFinite(msRead.value) &&
+    msRead.value > 0
+      ? Math.min(msRead.value, MAX_SCIP_MS)
       : MAX_SCIP_MS;
   const scipIndexPath = pathRead.value as string;
   return {
@@ -160,7 +162,7 @@ export function createScipPythonExtractor(options: {
         );
       }
       const decoded = decodeScipIndex(read.bytes, {
-        maxMs: Math.min(remainingMs, maxScipMs),
+        maxMs: maxScipMs,
         now: input.now,
         start: input.start,
       });
@@ -177,7 +179,11 @@ export function createScipPythonExtractor(options: {
           if (typeof rel === "string") docPaths.add(rel);
         }
       }
-      const covered = new Set<string>();
+      // An extension is covered only when EVERY walked file of that
+      // extension has a document in the index; a single missing file leaves
+      // the whole extension unread.
+      const walked = new Set<string>();
+      const walkedByExt = new Map<string, { total: number; present: number }>();
       for (const file of input.files) {
         if (typeof file !== "string") continue;
         const dot = file.lastIndexOf(".");
@@ -187,19 +193,30 @@ export function createScipPythonExtractor(options: {
           ? path.resolve(file)
           : path.resolve(input.root, file);
         const relative = path.relative(path.resolve(input.root), absolute);
-        if (docPaths.has(relative) || docPaths.has(file)) covered.add(ext);
+        walked.add(relative);
+        const tally = walkedByExt.get(ext) ?? { total: 0, present: 0 };
+        tally.total += 1;
+        if (docPaths.has(relative) || docPaths.has(file)) tally.present += 1;
+        walkedByExt.set(ext, tally);
+      }
+      const covered = new Set<string>();
+      for (const [ext, tally] of walkedByExt) {
+        if (tally.total > 0 && tally.present === tally.total) covered.add(ext);
       }
       const extracted = extractScipPythonEdges(decoded.index, {
         now: input.now,
         start: input.start,
-        maxMs: Math.min(remainingMs, maxScipMs),
+        maxMs: maxScipMs,
       });
       if (!extracted.collected) return extracted;
+      // Observations are limited to the walked files: a full-repository or
+      // stale index must not add rows for files outside the current slice.
+      // `to` stays unfiltered so an in-slice file importing outside is kept.
       return {
         collected: true,
         readExtensions: covered,
-        edges: extracted.edges,
-        unresolved: extracted.unresolved,
+        edges: extracted.edges.filter((edge) => walked.has(edge.from)),
+        unresolved: extracted.unresolved.filter((row) => walked.has(row.from)),
       };
     },
   };
