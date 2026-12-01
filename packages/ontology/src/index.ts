@@ -325,7 +325,6 @@ export type {
   SupabaseTenancyAccessProposal,
   SupabaseTenancyEvidenceKind,
 } from "./core/SupabaseSourceReader.js";
-export {
 export type {
   BlastRadiusAuditEntry,
   BlastRadiusAuditLogPort,
