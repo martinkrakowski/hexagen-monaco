@@ -2173,6 +2173,35 @@ describe("OntologyDeploy HXO34b", () => {
     assert.ok(journal.entries.length <= MAX_JOURNAL_ENTRIES);
   });
 
+  it("refuses rollback before appending when the journal cannot hold the step's started and terminal entries", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const journal = makeJournal();
+    const forward = (status: "started" | "failed"): DeployJournalEntry => ({
+      deployment_id: plan.deployment_id,
+      plan_digest: plan.plan_digest,
+      step_index: 0,
+      step_id: plan.steps[0].step_id,
+      status,
+      phase: "forward",
+    });
+    for (let n = 0; n < (MAX_JOURNAL_ENTRIES - 2) / 2; n++) {
+      journal.entries.push(forward("started"), forward("failed"));
+    }
+    journal.entries.push(forward("started"));
+    assert.equal(journal.entries.length, MAX_JOURNAL_ENTRIES - 1);
+    const back = makeExecutor();
+    const result = rollbackCall(plan, opts(journal.port, back.port));
+    expectErr(result, "BOUNDS_EXCEEDED");
+    assert.equal(back.calls.length, 0);
+    assert.equal(journal.entries.length, MAX_JOURNAL_ENTRIES - 1);
+  });
+
   it("inverts add_enum_value as restore_enum_values carrying the prior values", () => {
     const plan = expectOk<OntologyDeployPlan>(
       planCall(

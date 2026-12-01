@@ -2566,6 +2566,19 @@ export function applyOntologyDeploy(
     const step = decodedPlan.steps[i];
     // The in-flight `started` from the interrupted apply already covers this
     // step; appending another would be a duplicate journal entry.
+    // Reserve room for BOTH the `started` entry (when one is appended) and
+    // this step's terminal entry BEFORE any append or effect, so a journal at
+    // the bound never records a `started` it cannot close.
+    const needed = analysis.value.forwardLatest.get(i) === "started" ? 1 : 2;
+    if (journalCount + needed > MAX_JOURNAL_ENTRIES) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "journal.append",
+          `journal has no room to record step ${i}; MAX_JOURNAL_ENTRIES (${MAX_JOURNAL_ENTRIES}) would be exceeded`,
+        ),
+      );
+    }
     if (analysis.value.forwardLatest.get(i) !== "started") {
       const started = appendJournalEntry(
         journal,
@@ -2582,17 +2595,6 @@ export function applyOntologyDeploy(
       );
       if (!started.success) return started;
       journalCount += 1;
-    }
-    // Reserve the room for this step's terminal entry BEFORE executing, so a
-    // full journal never lets an effect land that cannot be recorded.
-    if (journalCount + 1 > MAX_JOURNAL_ENTRIES) {
-      return err(
-        new OntologyCodecError(
-          "BOUNDS_EXCEEDED",
-          "journal.append",
-          `journal has no room to record the outcome of step ${i}; MAX_JOURNAL_ENTRIES (${MAX_JOURNAL_ENTRIES}) would be exceeded`,
-        ),
-      );
     }
     const executed = runPort(
       () => executor.execute(step, "forward"),
@@ -2757,6 +2759,19 @@ export function rollbackOntologyDeploy(
     const step = decodedPlan.steps[index];
     // The in-flight `started` from the interrupted rollback already covers
     // this step; appending another would be a duplicate journal entry.
+    // Reserve room for BOTH the `started` entry (when one is appended) and
+    // this step's terminal entry BEFORE any append or effect, so a journal at
+    // the bound never records a `started` it cannot close.
+    const needed = analysis.value.reverseLatest.get(index) === "started" ? 1 : 2;
+    if (journalCount + needed > MAX_JOURNAL_ENTRIES) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "journal.append",
+          `journal has no room to record step ${index}; MAX_JOURNAL_ENTRIES (${MAX_JOURNAL_ENTRIES}) would be exceeded`,
+        ),
+      );
+    }
     if (analysis.value.reverseLatest.get(index) !== "started") {
       const started = appendJournalEntry(
         journal,
@@ -2773,15 +2788,6 @@ export function rollbackOntologyDeploy(
       );
       if (!started.success) return started;
       journalCount += 1;
-    }
-    if (journalCount + 1 > MAX_JOURNAL_ENTRIES) {
-      return err(
-        new OntologyCodecError(
-          "BOUNDS_EXCEEDED",
-          "journal.append",
-          `journal has no room to record the outcome of step ${index}; MAX_JOURNAL_ENTRIES (${MAX_JOURNAL_ENTRIES}) would be exceeded`,
-        ),
-      );
     }
     const executed = runPort(
       () => executor.execute(step, "reverse"),
