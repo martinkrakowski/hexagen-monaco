@@ -13,7 +13,11 @@
     "properties": {
       "claims": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "app.role": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "role": {

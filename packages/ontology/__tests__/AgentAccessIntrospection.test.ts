@@ -684,4 +684,107 @@ describe("AgentAccessIntrospection — identity refusals", () => {
       );
     }
   });
+
+  it("refuses_proxy_identity_claims_before_any_reflection", () => {
+    const doc = decodeFixture();
+    let trapInvocations = 0;
+    const benignProxy = new Proxy(
+      { "app.role": "owner" },
+      {
+        get(target, key, receiver) {
+          trapInvocations += 1;
+          return Reflect.get(target, key, receiver);
+        },
+        ownKeys(target) {
+          trapInvocations += 1;
+          return Reflect.ownKeys(target);
+        },
+        getPrototypeOf(target) {
+          trapInvocations += 1;
+          return Object.getPrototypeOf(target);
+        },
+      },
+    );
+    const revoked = Proxy.revocable({ "app.role": "owner" }, {});
+    revoked.revoke();
+    const cases: unknown[] = [benignProxy, revoked.proxy];
+    for (const claims of cases) {
+      const result = resolveWhoamiAccess(
+        doc,
+        { claims } as { claims?: Record<string, string> },
+        options(),
+      );
+      expectErr(result, "HOSTILE_INPUT");
+      if (result.success) return;
+      expect((result.error as OntologyCodecError).path).toBe("identity.claims");
+    }
+    expect(trapInvocations).toBe(0);
+  });
+});
+
+describe("AgentAccessIntrospection — round-1 fixes", () => {
+  it("whoami_input_schema_declares_the_configured_role_claim", () => {
+    const result = compileWhoamiAccessTool(decodeFixture(), options());
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const descriptor = result.value;
+    const claimsSchema = descriptor.inputSchema.properties.claims;
+    expect(claimsSchema.additionalProperties).toBe(false);
+    expect(claimsSchema.properties["app.role"]).toEqual({ type: "string" });
+  });
+
+  it("whoami_and_operator_skill_entry_points_validate_options", () => {
+    const doc = decodeFixture();
+    const badBags: Array<[Record<string, unknown>, string]> = [
+      [{ isProxy: types.isProxy, extra: true }, "options"],
+      [{ isProxy: types.isProxy, profile: "admin" }, "options.profile"],
+      [{ profile: "default" }, "options"],
+    ];
+    for (const [bag, path] of badBags) {
+      const whoami = compileWhoamiAccessTool(
+        doc,
+        bag as unknown as AgentAccessIntrospectionOptions,
+      );
+      expectErr(whoami, "HOSTILE_INPUT");
+      if (!whoami.success) {
+        expect((whoami.error as OntologyCodecError).path).toBe(path);
+      }
+      const skill = compileOperatorSkillExport(
+        doc,
+        bag as unknown as AgentAccessIntrospectionOptions,
+      );
+      expectErr(skill, "HOSTILE_INPUT");
+      if (!skill.success) {
+        expect((skill.error as OntologyCodecError).path).toBe(path);
+      }
+    }
+  });
+
+  it("accessor_options_are_refused_without_invoking_getters", () => {
+    const doc = decodeFixture();
+    for (const key of ["isProxy", "profile"] as const) {
+      const bag: Record<string, unknown> = {};
+      Object.defineProperty(bag, key, {
+        enumerable: true,
+        get() {
+          throw new Error("getter must never be invoked");
+        },
+      });
+      const whoamiRefusal = compileWhoamiAccessTool(
+        doc,
+        bag as unknown as AgentAccessIntrospectionOptions,
+      );
+      expectErr(whoamiRefusal, "HOSTILE_INPUT");
+      if (whoamiRefusal.success) return;
+      expect((whoamiRefusal.error as OntologyCodecError).path).toBe("options");
+      const skillRefusal = compileOperatorSkillExport(
+        doc,
+        bag as unknown as AgentAccessIntrospectionOptions,
+      );
+      expectErr(skillRefusal, "HOSTILE_INPUT");
+      if (!skillRefusal.success) {
+        expect((skillRefusal.error as OntologyCodecError).path).toBe("options");
+      }
+    }
+  });
 });

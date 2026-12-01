@@ -100,7 +100,9 @@ export interface WhoamiAccessInputSchema {
     claims: Readonly<{
       type: "object";
       readonly additionalProperties: false;
-      readonly properties: Readonly<Record<string, never>>;
+      readonly properties: Readonly<
+        Record<string, Readonly<{ type: "string" }>>
+      >;
     }>;
   }>;
   readonly required: readonly string[];
@@ -611,10 +613,13 @@ function checkIdentifier(name: string, path: string, kind: string): string {
  */
 function buildPlan(
   doc: Validated<OntologyDocument>,
-  options: AgentAccessIntrospectionOptions,
+  options: {
+    readonly isProxy: IsProxyDetector;
+    readonly profile: McpToolProfile;
+  },
 ): IntrospectionPlan {
   // 1. Fail-closed detector gate BEFORE anything else.
-  const isProxy = options?.isProxy;
+  const isProxy = options.isProxy;
   if (typeof isProxy !== "function") {
     throw new OntologyCodecError(
       "HOSTILE_INPUT",
@@ -852,7 +857,7 @@ function buildPlan(
   });
 
   return Object.freeze({
-    profile: options.profile === undefined ? "default" : options.profile,
+    profile: options.profile,
     claimMapping: Object.freeze({ tenantClaim, roleClaim }),
     roleNames: Object.freeze(roleNames),
     roles: canonical.access.roles,
@@ -874,9 +879,11 @@ export function compileWhoamiAccessTool(
   doc: Validated<OntologyDocument>,
   options: AgentAccessIntrospectionOptions,
 ): Result<WhoamiAccessToolDescriptor, OntologyCodecError> {
+  const validated = validateIntrospectionOptions(options, "options");
+  if (!validated.success) return validated;
   let descriptor: WhoamiAccessToolDescriptor;
   try {
-    const plan = buildPlan(doc, options);
+    const plan = buildPlan(doc, validated.value);
     descriptor = Object.freeze({
       name: "whoami_access" as const,
       description:
@@ -892,7 +899,11 @@ export function compileWhoamiAccessTool(
           claims: Object.freeze({
             type: "object" as const,
             additionalProperties: false as const,
-            properties: Object.freeze({}),
+            properties: Object.freeze({
+              [plan.claimMapping.roleClaim]: Object.freeze({
+                type: "string" as const,
+              }),
+            }),
           }),
         }),
         required: Object.freeze([]) as readonly string[],
@@ -1061,18 +1072,30 @@ function validateIdentity(
   if (claimsRaw === undefined) {
     return { role: roleRaw as string | undefined, claims: undefined };
   }
-  if (
-    typeof claimsRaw !== "object" ||
-    claimsRaw === null ||
-    Array.isArray(claimsRaw)
-  ) {
+  if (claimsRaw === null || typeof claimsRaw !== "object") {
     throw new OntologyCodecError(
       "HOSTILE_INPUT",
       "identity.claims",
       "identity.claims must be a plain object",
     );
   }
-  if (!isPlainish(claimsRaw)) {
+  // Fail-closed Proxy gate BEFORE any reflection (Array.isArray, prototype
+  // inspection, key enumeration) can touch the value: a positive or throwing
+  // detector is treated as hostile.
+  let claimsHostile: boolean;
+  try {
+    claimsHostile = isProxy(claimsRaw) === true;
+  } catch {
+    claimsHostile = true;
+  }
+  if (claimsHostile) {
+    throw new OntologyCodecError(
+      "HOSTILE_INPUT",
+      "identity.claims",
+      "identity.claims is (or threw while probing as) a Proxy",
+    );
+  }
+  if (Array.isArray(claimsRaw) || !isPlainish(claimsRaw)) {
     throw new OntologyCodecError(
       "HOSTILE_INPUT",
       "identity.claims",
@@ -1159,10 +1182,10 @@ export function resolveWhoamiAccess(
   try {
     const validated = validateIntrospectionOptions(options, "options");
     if (!validated.success) return validated;
-    const plan = buildPlan(doc, options);
+    const plan = buildPlan(doc, validated.value);
     const { role: roleInput, claims } = validateIdentity(
       identity,
-      options.isProxy,
+      validated.value.isProxy,
     );
     const roleClaimValue = claims?.[plan.claimMapping.roleClaim];
     const candidate = roleInput ?? roleClaimValue ?? null;
@@ -1233,8 +1256,10 @@ export function compileOperatorSkillExport(
   doc: Validated<OntologyDocument>,
   options: AgentAccessIntrospectionOptions,
 ): Result<OperatorSkillExport, OntologyCodecError> {
+  const validated = validateIntrospectionOptions(options, "options");
+  if (!validated.success) return validated;
   try {
-    const plan = buildPlan(doc, options);
+    const plan = buildPlan(doc, validated.value);
     type MutableRoleCapabilities = {
       role: string;
       sensitivityGroups: readonly string[];
