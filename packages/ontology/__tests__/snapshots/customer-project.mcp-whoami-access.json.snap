@@ -1,0 +1,32 @@
+{
+  "allowedRoles": [
+    "finance_clerk",
+    "owner"
+  ],
+  "claimMapping": {
+    "roleClaim": "app.role",
+    "tenantClaim": "app.tenant_id"
+  },
+  "description": "Introspect the calling agent's own access: the resolved role, readable entities, and kinetic actions it may propose or execute. Supply \"role\" directly or a \"claims\" map carrying the role claim.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "claims": {
+        "additionalProperties": false,
+        "properties": {
+          "app.role": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "role": {
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  },
+  "name": "whoami_access",
+  "readOnly": true
+}
