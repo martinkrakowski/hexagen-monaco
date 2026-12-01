@@ -554,6 +554,64 @@ describe("HandoverPack refusals: options and ports", () => {
     }
   });
 
+  it("never executes side effects in a failing port's error message getter or proxy trap", () => {
+    // A failing digest Result whose `error` is a plain object carrying a
+    // `message` GETTER: the getter must never execute (descriptor-only
+    // boundary) — a bare try/catch around `error.message` would still run
+    // it even though no exception escapes.
+    let getterRan = false;
+    const errorWithGetter: Record<string, unknown> = {};
+    Object.defineProperty(errorWithGetter, "message", {
+      get() {
+        getterRan = true;
+        return "hostile getter side effect";
+      },
+      enumerable: true,
+    });
+    const digestResult = buildHandoverPack(doc, EMITTED_FILES, [], "r", {
+      isProxy,
+      digest: () => ({
+        success: false as const,
+        error: errorWithGetter as unknown as OntologyCodecError,
+      }),
+    });
+    expectErr(digestResult, "MALFORMED_ONTOLOGY", "digest");
+    assert.equal(getterRan, false, "error.message getter must not execute");
+    // Same boundary for a failing restoreCheck whose `error` is a Proxy:
+    // the Proxy trap must never fire while reading the message.
+    let trapRan = false;
+    const proxyError = new Proxy(
+      {},
+      {
+        get() {
+          trapRan = true;
+          return "hostile proxy side effect";
+        },
+      },
+    );
+    const validPack = buildFixturePack();
+    const restoreResult = verifyHandoverRestore(
+      validPack,
+      () => ({ success: false as const, error: proxyError }),
+      { isProxy },
+    );
+    expectErr(restoreResult, "MALFORMED_ONTOLOGY", "restoreCheck");
+    assert.equal(trapRan, false, "proxy error trap must not execute");
+    // A legitimate own-data string `message` is still surfaced verbatim.
+    const plainResult = buildHandoverPack(doc, EMITTED_FILES, [], "r", {
+      isProxy,
+      digest: () => ({
+        success: false as const,
+        error: { message: "port refused" } as unknown as OntologyCodecError,
+      }),
+    });
+    const plainErr = expectErr(plainResult, "MALFORMED_ONTOLOGY", "digest");
+    assert.ok(
+      plainErr.message.includes("port refused"),
+      `expected the plain error message to surface, got ${plainErr.message}`,
+    );
+  });
+
   it("refuses a digest port returning a transparent Proxy Result", () => {
     // A transparent Proxy around a valid `{ success: true, value }` result
     // must be rejected by the supplied Proxy detector BEFORE its descriptors

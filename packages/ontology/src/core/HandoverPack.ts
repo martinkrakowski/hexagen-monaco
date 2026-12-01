@@ -457,6 +457,38 @@ function validateDoc(
   }
 }
 
+/**
+ * Read the `message` of an untrusted error value WITHOUT any property
+ * access on the value itself. The error came out of a hostile port's
+ * `Result`, so it may be a Proxy or carry a `message` getter whose side
+ * effects would otherwise run the moment it is read — the surrounding
+ * `try/catch` only stops a throw, not the side effect. Therefore:
+ * fail-closed Proxy gate on the error value first, then read `message`
+ * ONLY from an own string-valued data descriptor; accessor descriptors,
+ * inherited getters, and hostile reflection all yield the fallback
+ * `"unknown error"`.
+ */
+function readErrorMessage(
+  error: unknown,
+  isProxy: IsProxyDetector,
+  path: string,
+): string {
+  if (error === null || typeof error !== "object") return "unknown error";
+  const gate = proxyGate(error, path, isProxy);
+  if (gate) return "unknown error";
+  let desc: PropertyDescriptor | undefined;
+  let reflectionThrew = false;
+  try {
+    desc = Object.getOwnPropertyDescriptor(error, "message");
+  } catch {
+    reflectionThrew = true;
+  }
+  if (reflectionThrew || desc === undefined) return "unknown error";
+  if ("get" in desc || "set" in desc) return "unknown error";
+  const value: unknown = desc.value;
+  return typeof value === "string" ? value : "unknown error";
+}
+
 // ---------------------------------------------------------------------------
 // Digest port
 // ---------------------------------------------------------------------------
@@ -525,13 +557,7 @@ function runDigest(
       );
     }
     if (success === false) {
-      let message = "unknown error";
-      try {
-        const m = (error as { message?: unknown } | undefined)?.message;
-        if (typeof m === "string") message = m;
-      } catch {
-        // reading a hostile error message must not throw either
-      }
+      const message = readErrorMessage(error, isProxy, path);
       return err(
         new OntologyCodecError(
           "MALFORMED_ONTOLOGY",
@@ -1427,13 +1453,7 @@ function runRestoreCheck(
       );
     }
     if (success === false) {
-      let message = "unknown error";
-      try {
-        const m = (error as { message?: unknown } | undefined)?.message;
-        if (typeof m === "string") message = m;
-      } catch {
-        // reading a hostile error message must not throw either
-      }
+      const message = readErrorMessage(error, isProxy, "restoreCheck");
       return err(
         new OntologyCodecError(
           "MALFORMED_ONTOLOGY",
