@@ -444,6 +444,118 @@ describe("EngagementEnvValidator — reviewer round 2 fixes", () => {
   });
 });
 
+describe("EngagementEnvValidator — reviewer round 3 fixes", () => {
+  it("rejects_variable_driven_module_sources_and_declares_no_module_block", () => {
+    // Finding 1: `source = var.vps_module_source` is not valid Terraform —
+    // module sources must be literal strings.
+    const withModule = engagementInput((files) => ({
+      ...files,
+      "main.tf": `${files["main.tf"]}\nmodule "engagement_vps" {\n  source = var.vps_module_source\n}\n`,
+    }));
+    const moduleError = expectErr(
+      validateEngagementEnv(withModule),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(moduleError.message).toContain("module");
+    const withVariableSource = engagementInput((files) => ({
+      ...files,
+      "main.tf": `${files["main.tf"]}\nsource = var.vps_module_source\n`,
+    }));
+    expectErr(validateEngagementEnv(withVariableSource), "MALFORMED_ONTOLOGY");
+    // The deployed stack itself is clean.
+    const files = readEngagementFiles();
+    expect(files["main.tf"]).not.toMatch(/module\s+"/);
+    expect(files["main.tf"]).not.toMatch(/source\s*=\s*var\./);
+  });
+
+  it("takes_the_existing_vps_through_variables_without_a_module", () => {
+    // Finding 2: the stack must not claim to create the VPS; it applies the
+    // bootstrap and network configuration to the operator-provisioned host.
+    const files = readEngagementFiles();
+    expect(files["main.tf"]).toContain("host = var.vps_host");
+    expect(files["main.tf"]).toContain("user = var.vps_ssh_user");
+    expect(files["variables.tf"]).toContain('variable "vps_host"');
+    expect(files["variables.tf"]).toContain('variable "vps_ssh_user"');
+    expect(files["README.md"]).toContain("provisions the dedicated VPS");
+    expect(files["README.md"]).toContain("operator-provisioned VPS");
+  });
+
+  it("transports_secrets_encoded_and_never_sources_the_env_file", () => {
+    // Finding 3: raw interpolated values in a sourced KEY=value file can
+    // execute shell syntax; the transport must be base64 + non-shell decode.
+    const files = readEngagementFiles();
+    expect(files["main.tf"]).toMatch(/POSTGRES_PASSWORD=\$\{base64encode\(/);
+    expect(files["main.tf"]).not.toMatch(/\. \/root\/\.engagement\.env/);
+    expect(files["main.tf"]).not.toContain("set -a");
+    expect(files["bootstrap.sh"]).toMatch(/base64 -d/);
+    expect(files["bootstrap.sh"]).toMatch(/printf -v/);
+    expect(files["bootstrap.sh"]).not.toMatch(/\. \/root\/\.engagement\.env/);
+    // A sourced value would be a refusal through the validator too.
+    const sourcing = engagementInput((files) => ({
+      ...files,
+      "main.tf": `${files["main.tf"]}\nsudo bash -c 'set -a; . /root/.engagement.env'\n`,
+    }));
+    const sourcingError = expectErr(
+      validateEngagementEnv(sourcing),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(sourcingError.message).toContain("sourced");
+  });
+
+  it("exports_the_decoded_backup_credentials_before_the_backup_programs", () => {
+    // Finding 4: printf -v does not export — pg_dump needs PGPASSWORD and
+    // openssl needs BACKUP_KEY_MATERIAL in their environment.
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    const exportPasswordAt = bootstrap.indexOf("export RESTORE_TARGET_DIR");
+    const exportKeyAt = bootstrap.indexOf("export BACKUP_KEY_MATERIAL");
+    const pgDumpAt = bootstrap.indexOf("pg_dump --format=custom");
+    const opensslAt = bootstrap.indexOf("openssl enc");
+    expect(exportPasswordAt).toBeGreaterThanOrEqual(0);
+    expect(exportKeyAt).toBeGreaterThan(exportPasswordAt);
+    expect(exportPasswordAt).toBeLessThan(pgDumpAt);
+    expect(exportKeyAt).toBeLessThan(opensslAt);
+    expect(bootstrap).toMatch(
+      /export RESTORE_TARGET_DIR POSTGRES_DB_NAME PGHOST PGUSER PGPASSWORD/,
+    );
+  });
+
+  it("removes_the_plaintext_dump_before_disabling_the_exit_trap", () => {
+    // Finding 5: after publishing the ciphertext, the plaintext must be
+    // removed before the trap is disabled and the pruning runs.
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    const publishAt = bootstrap.indexOf(
+      'mv "${BACKUP_PARTIAL}" "${BACKUP_CIPHER}"',
+    );
+    const rmPlainAt = bootstrap.indexOf('rm -f "${BACKUP_PLAIN}"', publishAt);
+    const trapOffAt = bootstrap.indexOf("trap - EXIT");
+    expect(publishAt).toBeGreaterThanOrEqual(0);
+    expect(rmPlainAt).toBeGreaterThan(publishAt);
+    expect(rmPlainAt).toBeLessThan(trapOffAt);
+  });
+
+  it("gates_the_root_with_the_out_of_band_detector_before_any_reflection", () => {
+    // Finding 6: a Proxy root with a hostile getOwnPropertyDescriptor trap
+    // must be refused by the out-of-band detector BEFORE the validator
+    // reads any descriptor — the trap must never fire.
+    let descriptorTrapRan = false;
+    const hostileRoot = new Proxy(
+      { files: readEngagementFiles(), options: { isProxy: types.isProxy } },
+      {
+        getOwnPropertyDescriptor(): PropertyDescriptor | undefined {
+          descriptorTrapRan = true;
+          return undefined;
+        },
+      },
+    );
+    const error = expectErr(
+      validateEngagementEnv(hostileRoot, types.isProxy),
+      "HOSTILE_INPUT",
+    );
+    expect(error.message).toContain("Proxy");
+    expect(descriptorTrapRan).toBe(false);
+  });
+});
+
 describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
   it("refuses_required_declarations_present_only_in_comments_with_MALFORMED_ONTOLOGY", () => {
     // The remote-exec provisioner exists only as a commented-out header.
@@ -478,23 +590,31 @@ describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
     expect(networkError.message).toContain("default-deny");
   });
 
-  it("provisions_through_the_module_boundary_and_runs_the_bootstrap_over_ssh", () => {
+  it("applies_the_bootstrap_and_network_config_to_the_operator_provisioned_vps_over_ssh", () => {
     const files = readEngagementFiles();
-    expect(files["main.tf"]).toContain('module "engagement_vps"');
-    expect(files["main.tf"]).toContain("source = var.vps_module_source");
+    // Terraform module sources must be literal strings: no module block and
+    // no variable-driven source may exist in this stack.
+    expect(files["main.tf"]).not.toMatch(/module\s+"/);
+    expect(files["main.tf"]).not.toMatch(/source\s*=\s*var\./);
+    expect(files["variables.tf"]).not.toContain("vps_module_source");
+    // The stack takes the existing VPS through variables and applies the
+    // bootstrap and network configuration over ssh via terraform_data.
     expect(files["main.tf"]).toContain(
       'resource "terraform_data" "bootstrap_execution"',
     );
     expect(files["main.tf"]).toContain('provisioner "file"');
     expect(files["main.tf"]).toContain('provisioner "remote-exec"');
     expect(files["main.tf"]).toContain('type = "ssh"');
+    expect(files["main.tf"]).toContain("host = var.vps_host");
+    expect(files["main.tf"]).toContain("user = var.vps_ssh_user");
     // no echo-only provisioner anywhere
     expect(files["network.tf"]).not.toMatch(/provisioner\s+"/);
     expect(files["main.tf"]).not.toContain('provisioner "local-exec"');
     // secrets reach the remote session through a file, never argv
     expect(files["main.tf"]).toContain("bootstrap_env");
-    expect(files["README.md"]).toContain("vps_module_source");
-    expect(files["README.md"]).toContain("Module boundary");
+    // The README states the boundary plainly: the VPS is operator-provisioned.
+    expect(files["README.md"]).toContain("provisions the dedicated VPS");
+    expect(files["README.md"]).toContain("no Terraform module\nblock");
   });
 
   it("generates_valid_nftables_rules_inside_chains_and_loads_them", () => {

@@ -1015,11 +1015,43 @@ function checkBootstrapSyntax(content: string): BootstrapSyntaxResult {
  * Validate the engagement environment. Never throws, never runs terraform
  * or bash, and never echoes secret or sample values: every failure is a
  * typed `err(OntologyCodecError)`.
+ *
+ * `trustedIsProxy` is the OUT-OF-BAND Proxy detector: when supplied, the
+ * root is gated with it BEFORE any reflection, so a hostile Proxy input can
+ * never fire its own `getOwnPropertyDescriptor`/`getPrototypeOf` traps
+ * first. When it is omitted, the detector is recovered from the untrusted
+ * `input.options` through guarded descriptor reads (the legacy in-band
+ * path, retained for compatibility); supply the detector out of band for
+ * fully trap-free gating.
  */
 export function validateEngagementEnv(
   input: unknown,
+  trustedIsProxy?: IsProxyDetector,
 ): Result<EngagementEnvValidationReport> {
   try {
+    if (
+      input === null ||
+      (typeof input !== "object" && typeof input !== "function")
+    ) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "engagement",
+        "refusing a non-object input",
+      );
+    }
+    if (trustedIsProxy !== undefined) {
+      if (typeof trustedIsProxy !== "function") {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "engagement.options.isProxy",
+          "the out-of-band isProxy detector must be a function",
+        );
+      }
+      // Gate the ROOT before ANY reflection: no descriptor read ever runs
+      // against the input before the trusted detector has refused Proxies.
+      gateWithDetector(input, "engagement", trustedIsProxy);
+      return ok(validateEngagementEnvTrusted(input, trustedIsProxy));
+    }
     return ok(validateEngagementEnvInternal(input));
   } catch (error) {
     if (error instanceof OntologyCodecError) return err(error);
@@ -1034,17 +1066,9 @@ export function validateEngagementEnv(
 function validateEngagementEnvInternal(
   input: unknown,
 ): EngagementEnvValidationReport {
-  if (
-    input === null ||
-    (typeof input !== "object" && typeof input !== "function")
-  ) {
-    throw new OntologyCodecError(
-      "HOSTILE_INPUT",
-      "engagement",
-      "refusing a non-object input",
-    );
-  }
-  // Minimal reflection ONLY to obtain the detector: two descriptor reads.
+  // Legacy in-band detector recovery: the only reflection that runs before
+  // the gate is the guarded descriptor read that OBTAINS the detector.
+  // Callers who need trap-free gating pass `trustedIsProxy` out of band.
   const options = readDescriptorValue(input, "options", "engagement.options");
   const detector = readDescriptorValue(
     options,
@@ -1065,10 +1089,35 @@ function validateEngagementEnvInternal(
   gateWithDetector(options, "engagement.options", detector);
   const filesRaw = readDescriptorValue(input, "files", "engagement.files");
   gateWithDetector(filesRaw, "engagement.files", detector);
+  return validateEngagementEnvPayload(
+    input,
+    filesRaw,
+    detector as IsProxyDetector,
+    options,
+  );
+}
 
+/** Out-of-band path: the root was already gated by the caller. */
+function validateEngagementEnvTrusted(
+  input: unknown,
+  detector: IsProxyDetector,
+): EngagementEnvValidationReport {
+  const filesRaw = readDescriptorValue(input, "files", "engagement.files");
+  gateWithDetector(filesRaw, "engagement.files", detector);
+  return validateEngagementEnvPayload(input, filesRaw, detector);
+}
+
+function validateEngagementEnvPayload(
+  input: unknown,
+  filesRaw: unknown,
+  detector: IsProxyDetector,
+  options?: unknown,
+): EngagementEnvValidationReport {
   // Plain-object checks are reflection — they run only AFTER the gate.
   requirePlainObject(input, "engagement");
-  requirePlainObject(options, "engagement.options");
+  if (options !== undefined) {
+    requirePlainObject(options, "engagement.options");
+  }
   requirePlainObject(filesRaw, "engagement.files");
 
   // Full hostile-input walk gated at the ROOT (a Proxy root is refused
@@ -1135,10 +1184,11 @@ function validateEngagementEnvInternal(
   const bootstrapSh = byPath.get("bootstrap.sh") ?? "";
 
   // --- required resources --------------------------------------------------
-  // The stack really provisions: a provider-selected module creates the VPS
-  // and a terraform_data resource uploads and runs bootstrap.sh over ssh.
+  // The stack applies to an operator-provisioned VPS: it declares no module
+  // block (Terraform module sources must be literal strings) and instead
+  // uploads and runs bootstrap.sh over ssh through a terraform_data
+  // resource.
   const requiredResourcePatterns: readonly [string, RegExp][] = [
-    ["engagement vps provisioning module", /module\s+"engagement_vps"/],
     [
       "bootstrap execution resource",
       /resource\s+"terraform_data"\s+"bootstrap_execution"/,
@@ -1161,6 +1211,30 @@ function validateEngagementEnvInternal(
         `missing required Terraform resource for ${name}`,
       );
     }
+  }
+  // A variable-driven module source is invalid Terraform (`source` must be
+  // a literal string), and a sourced secret file would let interpolated
+  // values execute as shell syntax — both are refusals, not warnings.
+  if (/module\s+"/.test(tfText)) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "engagement",
+      "the stack must not declare a Terraform module block (module sources must be literal strings; the VPS is operator-provisioned)",
+    );
+  }
+  if (/source\s*=\s*var\./.test(tfText)) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "engagement",
+      "a Terraform module source must not be driven by a variable",
+    );
+  }
+  if (/\.\s*\/root\/\.engagement\.env/.test(tfText)) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "engagement",
+      "the staged environment file must never be sourced into a shell (base64 transport + non-shell decode instead)",
+    );
   }
   // The service components are provisioned by bootstrap.sh on the VPS, so
   // they are verified against the bootstrap script text.
@@ -1220,13 +1294,6 @@ function validateEngagementEnvInternal(
 
   // --- secret variables ----------------------------------------------------
   const variableBlocks = parseVariableBlocks(variablesTf);
-  if (!variableBlocks.has("vps_module_source")) {
-    fail(
-      "MALFORMED_ONTOLOGY",
-      "variables.tf",
-      "missing variable vps_module_source (the provisioning boundary)",
-    );
-  }
   for (const secret of ENGAGEMENT_SECRET_VARIABLES) {
     const body = variableBlocks.get(secret);
     if (body === undefined) {
@@ -1351,6 +1418,64 @@ function validateEngagementEnvInternal(
     if (!regex.test(bootstrapSh)) {
       fail("MALFORMED_ONTOLOGY", "bootstrap.sh", `bootstrap must ${what}`);
     }
+  }
+  // The staged environment file is decoded by a non-shell read loop
+  // (base64 + printf -v) and NEVER sourced into a shell, so a secret value
+  // containing shell syntax can never execute.
+  if (!/base64 -d/.test(bootstrapSh) || !/printf -v/.test(bootstrapSh)) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "bootstrap.sh",
+      "bootstrap must decode the staged environment file with a non-shell read loop (base64 -d + printf -v)",
+    );
+  }
+  if (/\.\s+\/root\/\.engagement\.env/.test(bootstrapSh)) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "bootstrap.sh",
+      "bootstrap must never source the staged environment file",
+    );
+  }
+  // The backup job must export the decoded credentials BEFORE invoking the
+  // external programs that read them from the environment.
+  const backupExportAt = bootstrapSh.indexOf("export BACKUP_KEY_MATERIAL");
+  const pgDumpAt = bootstrapSh.indexOf("pg_dump --format=custom");
+  const opensslAt = bootstrapSh.indexOf("openssl enc");
+  if (
+    backupExportAt < 0 ||
+    pgDumpAt < 0 ||
+    opensslAt < 0 ||
+    backupExportAt > pgDumpAt ||
+    backupExportAt > opensslAt
+  ) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "bootstrap.sh",
+      "the backup job must export the decoded PGPASSWORD and BACKUP_KEY_MATERIAL before pg_dump and openssl run",
+    );
+  }
+  // The plaintext dump must be removed immediately after the ciphertext is
+  // published and BEFORE the exit trap is disabled — the pruning keeps
+  // .dump files for a day, which must never include the fresh plaintext.
+  const publishAt = bootstrapSh.indexOf(
+    'mv "${BACKUP_PARTIAL}" "${BACKUP_CIPHER}"',
+  );
+  const rmPlainAt = bootstrapSh.indexOf(
+    'rm -f "${BACKUP_PLAIN}"',
+    publishAt < 0 ? 0 : publishAt,
+  );
+  const trapOffAt = bootstrapSh.indexOf("trap - EXIT");
+  if (
+    publishAt < 0 ||
+    rmPlainAt < 0 ||
+    trapOffAt < 0 ||
+    rmPlainAt > trapOffAt
+  ) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "bootstrap.sh",
+      "the backup job must remove the plaintext dump after publishing the ciphertext and before disabling the exit trap",
+    );
   }
   if (
     /^\s*(?:echo|printf)\b[^\n]*\$\{?(?:POSTGRES_PASSWORD|BACKUP_ENCRYPTION_KEY|MCP_AUTH_TOKEN|SSH_PUBLIC_KEY)/m.test(

@@ -3,11 +3,61 @@
 #
 # Safe to re-run: every step is guarded by an existence check, so a second
 # run converges to the same state without duplicating resources. Secrets
-# arrive through the environment injected by terraform and are NEVER printed
-# and NEVER placed in process arguments: no echo or printf ever references a
-# secret variable, and password literals reach psql through stdin.
+# arrive through the base64-encoded environment file staged by terraform
+# (or, in a manual run, through the operator's environment) and are NEVER
+# printed and NEVER placed in process arguments: no echo or printf ever
+# references a secret variable, and password literals reach psql through
+# stdin.
 
 set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# 0a. Decode the terraform-staged environment file (base64 KEY=VALUE lines)
+# ---------------------------------------------------------------------------
+#
+# The staged file is NEVER sourced: a raw interpolated value could carry
+# shell syntax such as `$(...)` or a newline that executes during sourcing.
+# Instead every value is stored base64-encoded (base64 output cannot contain
+# shell metacharacters or newlines) and is decoded here with a read loop —
+# a non-shell parser. Only the expected keys are accepted; unknown keys are
+# skipped and never exported. A manual run without the staged file skips
+# this step and uses the operator's environment directly.
+
+ENGAGEMENT_ENV_FILE=/root/.engagement.env
+
+# The decode runs as a function with stdin redirected into it: the read
+# loop consumes the file, and every variable it assigns persists in this
+# shell (no subshell). Only the expected keys are accepted; unknown keys
+# are skipped and never assigned or exported.
+load_engagement_env() {
+  while IFS='=' read -r env_key env_value; do
+    case ${env_key} in
+      ENGAGEMENT_SLUG) ;;
+      POSTGRES_DB_NAME) ;;
+      POSTGRES_USER_NAME) ;;
+      POSTGRES_PASSWORD) ;;
+      POSTGRES_BACKUP_PASSWORD) ;;
+      BACKUP_ENCRYPTION_KEY) ;;
+      MCP_AUTH_TOKEN) ;;
+      BACKUP_SCHEDULE) ;;
+      INGRESS_ALLOWLIST_CIDRS) ;;
+      EGRESS_ALLOWLIST_CIDRS) ;;
+      SOURCE_DB_EGRESS_CIDRS) ;;
+      *) continue ;;
+    esac
+    printf -v "${env_key}" '%s' "$(printf '%s' "${env_value}" | base64 -d)"
+  done
+}
+
+if [ -f "${ENGAGEMENT_ENV_FILE}" ]; then
+  load_engagement_env < "${ENGAGEMENT_ENV_FILE}"
+  # Export ONLY the expected decoded variables so the rest of this script
+  # (and nothing else) sees them.
+  export ENGAGEMENT_SLUG POSTGRES_DB_NAME POSTGRES_USER_NAME POSTGRES_PASSWORD
+  export POSTGRES_BACKUP_PASSWORD BACKUP_ENCRYPTION_KEY MCP_AUTH_TOKEN
+  export BACKUP_SCHEDULE INGRESS_ALLOWLIST_CIDRS EGRESS_ALLOWLIST_CIDRS
+  export SOURCE_DB_EGRESS_CIDRS
+fi
 
 ENGAGEMENT_SLUG="${ENGAGEMENT_SLUG:?engagement slug required}"
 POSTGRES_DB_NAME="${POSTGRES_DB_NAME:-engagement_db}"
@@ -214,6 +264,12 @@ while IFS='=' read -r env_key env_value; do
   case ${env_key} in ''|\#*) continue ;; esac
   printf -v "${env_key}" '%s' "$(printf '%s' "${env_value}" | base64 -d)"
 done < /etc/engagement/backup.env
+# printf -v assigns shell variables but does NOT export them: the external
+# programs below read their credentials from the environment, so only the
+# expected decoded variables are exported here — nothing else leaks into
+# the pg_dump/openssl environment.
+export RESTORE_TARGET_DIR POSTGRES_DB_NAME PGHOST PGUSER PGPASSWORD
+export BACKUP_KEY_MATERIAL
 BACKUP_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 BACKUP_PLAIN="${RESTORE_TARGET_DIR}/${POSTGRES_DB_NAME}-${BACKUP_STAMP}.dump"
 BACKUP_CIPHER="${BACKUP_PLAIN}.enc"
@@ -230,8 +286,12 @@ trap cleanup_intermediates EXIT
 # holds the dump privileges through membership of the engagement role.
 pg_dump --format=custom --host="${PGHOST}" --username="${PGUSER}" --dbname="${POSTGRES_DB_NAME}" --file="${BACKUP_PLAIN}"
 openssl enc -aes-256-cbc -pbkdf2 -salt -in "${BACKUP_PLAIN}" -out "${BACKUP_PARTIAL}" -pass env:BACKUP_KEY_MATERIAL
-# Publish the encrypted archive only after encryption succeeded.
+# Publish the encrypted archive only after encryption succeeded, remove the
+# plaintext dump IMMEDIATELY (before the trap is disabled — the pruning
+# below keeps .dump files for a day, which must never include the fresh
+# plaintext), and only then hand residual cleanup to the pruning.
 mv "${BACKUP_PARTIAL}" "${BACKUP_CIPHER}"
+rm -f "${BACKUP_PLAIN}"
 trap - EXIT
 find "${RESTORE_TARGET_DIR}" -name '*.dump' -mtime +1 -delete
 find "${RESTORE_TARGET_DIR}" -name '*.dump.enc' -mtime +30 -delete

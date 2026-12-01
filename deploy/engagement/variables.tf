@@ -22,15 +22,11 @@ variable "vps_ssh_user" {
   default     = "deploy"
 }
 
-# Provisioning boundary: the operator selects the module that provisions
-# the VPS for their cloud. This stack declares no cloud provider and no
-# credentials of its own; the selected module carries its provider
-# configuration, whose credentials are supplied by the operator out of
-# band and never committed.
-variable "vps_module_source" {
-  description = "Module source that provisions the dedicated VPS (e.g. a registry module for the engagement's cloud). Required; no default."
-  type        = string
-}
+# The VPS itself is NOT provisioned by this stack: the operator creates the
+# dedicated VPS with their cloud provider of choice and points this stack
+# at the running host through `vps_host` / `vps_ssh_user`. This stack
+# declares no cloud provider and no credentials of its own; the operator's
+# SSH key material is supplied out of band and never committed.
 
 # --- Non-secret service configuration --------------------------------------
 

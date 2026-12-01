@@ -6,10 +6,9 @@
 # of band with TF_VAR_* environment variables only — never with `-var`
 # flags, which place secret values in process arguments.
 
-engagement_slug   = "example-engagement"
-vps_host          = "vps.example.invalid"
-vps_ssh_user      = "deploy"
-vps_module_source = "registry.example.invalid/example/vps"
+engagement_slug = "example-engagement"
+vps_host        = "vps.example.invalid"
+vps_ssh_user    = "deploy"
 
 postgres_db_name = "engagement_db"
 postgres_user    = "engagement_app"

@@ -9,33 +9,34 @@ directory this stack reserves.
 
 `terraform apply` really provisions:
 
-- the dedicated VPS is created by the module selected through the
-  `vps_module_source` variable (see "Module boundary" below);
+- nothing cloud-side: the dedicated VPS already exists — the operator
+  creates it with their cloud provider of choice, out of band, and hands
+  the running host to this stack (see "Existing VPS boundary" below);
 - `terraform_data.bootstrap_execution` uploads `bootstrap.sh` to the VPS
-  over ssh, runs it as root with secrets injected through a root-owned
-  0600 environment file, and shreds the staged files afterwards.
+  over ssh, runs it as root with secrets staged in a root-owned 0600
+  environment file (base64-encoded values, decoded by a non-shell read
+  loop — never sourced), and shreds the staged files afterwards.
 
 The definitions remain provider-neutral: no cloud provider and no
 credentials are declared in this stack. The compute handle (address, SSH
-user) is injected through variables, and cloud credentials belong to the
-selected module's provider configuration, supplied by the operator out of
-band.
+user) is injected through variables, and the operator's SSH key material
+is supplied out of band.
 
-## Module boundary — what `vps_module_source` expects
+## Existing VPS boundary — what this stack expects
 
-`vps_module_source` is a required variable with no default. The operator
-points it at a module that creates the dedicated VPS for the engagement's
-cloud (a registry module or a local path). The boundary the stack relies
-on is plain:
+This stack does not create the VPS, and it contains no Terraform module
+block: Terraform requires a module's `source` to be a literal string, so
+a variable-selected module is not an option here. Instead the operator
+provisions the dedicated VPS with the tooling of their choice (console,
+CLI, or a separate stack) and points this stack at the running host:
 
-- the module provisions one VPS reachable at the address given in
-  `vps_host` over ssh as the user in `vps_ssh_user`;
-- the module brings its own provider configuration; its cloud credentials
-  are supplied by the operator (environment or a credentials file outside
-  this repository) and never enter this stack;
-- no secret of this stack is passed to the module — only
-  `terraform_data.bootstrap_execution` touches secrets, through the ssh
-  session it opens itself.
+- the host is reachable at the address given in `vps_host` over ssh as
+  the user in `vps_ssh_user`, with passwordless sudo;
+- the operator's SSH key material is supplied out of band (an ssh agent
+  or a key file outside this repository) and never enters this stack;
+- `terraform_data.bootstrap_execution` is the only resource that touches
+  secrets, through the ssh session it opens itself; `bootstrap.sh` applies
+  the bootstrap and the network posture from `network.tf` on the host.
 
 ## Prerequisites
 
@@ -45,8 +46,8 @@ on is plain:
   (`packages/ontology/__tests__/EngagementDeploy.test.ts`).
 - SSH access to the dedicated VPS as an unprivileged user with passwordless
   sudo (the terraform ssh connection runs `bootstrap.sh` as root).
-- The six secrets (below) plus the cloud credentials for the selected VPS
-  module, held by the operator out of band.
+- The five secrets (below), plus the already-provisioned VPS and the SSH
+  key that reaches it, held by the operator out of band.
 
 ## Secrets handling
 
@@ -77,12 +78,11 @@ credentials from a base64-encoded key/value file with a non-shell parser
 ## What each file does
 
 - `versions.tf` — Terraform version constraint (no cloud providers).
-- `variables.tf` — non-secret configuration (including
-  `vps_module_source`), the three named allowlist variables, and the five
-  secrets.
-- `main.tf` — the `module "engagement_vps"` provisioning boundary and
-  `terraform_data.bootstrap_execution`, which uploads and runs
-  `bootstrap.sh` over ssh with the secret environment file.
+- `variables.tf` — non-secret configuration, the three named allowlist
+  variables, and the five secrets.
+- `main.tf` — `terraform_data.bootstrap_execution`, which uploads and runs
+  `bootstrap.sh` over ssh on the operator-provisioned VPS with the
+  base64-encoded secret environment file.
 - `network.tf` — default-deny ingress and egress posture composed from the
   named allowlists; Postgres stays bound to loopback. The posture is
   enforced on the host by `bootstrap.sh` (no echo-only provisioner).
@@ -100,29 +100,32 @@ export TF_VAR_ssh_public_key='...'
 export TF_VAR_mcp_auth_token='...'
 terraform init
 terraform plan
-terraform apply   # creates the VPS via the selected module and runs the bootstrap over ssh
+terraform apply   # runs the bootstrap over ssh on the existing VPS
 ```
 
 The secret checklist for any apply is the five exports above plus the
-non-secret values in `terraform.tfvars` (including `vps_module_source`).
+non-secret values in `terraform.tfvars` (including `vps_host`).
 
 ## Running the bootstrap
 
 The terraform apply above runs the bootstrap itself; the ssh flow below is
 the manual equivalent (for example after `terraform apply
 -replace=terraform_data.bootstrap_execution` to re-provision the host).
-Secrets reach the script through the environment, never through command
-lines or committed files:
+Secrets reach the script through a base64-encoded key/value file that is
+decoded by a non-shell read loop — the file is NEVER sourced, because a
+sourced raw value could execute shell syntax:
 
 ```sh
 scp deploy/engagement/bootstrap.sh <vps>:/tmp/bootstrap.sh
 ssh <vps> sudo install -m 0600 /dev/null /root/.engagement.env
-# fill /root/.engagement.env on the VPS (mode 0600, root-owned) with:
+# fill /root/.engagement.env on the VPS (mode 0600, root-owned) with
+# base64-encoded values, one KEY=base64 line each, for:
 #   ENGAGEMENT_SLUG, POSTGRES_DB_NAME, POSTGRES_USER_NAME,
 #   POSTGRES_PASSWORD, POSTGRES_BACKUP_PASSWORD, BACKUP_ENCRYPTION_KEY,
 #   MCP_AUTH_TOKEN, BACKUP_SCHEDULE,
 #   INGRESS_ALLOWLIST_CIDRS, EGRESS_ALLOWLIST_CIDRS, SOURCE_DB_EGRESS_CIDRS
-ssh <vps> 'sudo bash -c "set -a; . /root/.engagement.env; bash /tmp/bootstrap.sh"'
+# e.g.: printf 'ENGAGEMENT_SLUG=%s\n' "$(printf %s 'example-engagement' | base64 -w0)"
+ssh <vps> 'sudo bash /tmp/bootstrap.sh'
 ```
 
 The network posture is deny-by-default: inbound and outbound traffic is
@@ -196,7 +199,7 @@ failure notifications into the operator's alerting when onboarding a client.
 ## Teardown / rollback
 
 ```sh
-terraform destroy        # removes the module-provisioned VPS and the terraform_data resources
+terraform destroy        # removes the terraform_data resources; the operator-provisioned VPS is managed out of band
 ```
 
 Destroying the stack does not delete `/var/backups/engagement/restore-target`
