@@ -316,6 +316,15 @@ export function validateIntrospectionOptions(
       ),
     );
   }
+  if (ownKeys.length > MAX_OBJECT_FIELDS) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        path,
+        `${path} has ${ownKeys.length} own keys, exceeding MAX_OBJECT_FIELDS (${MAX_OBJECT_FIELDS})`,
+      ),
+    );
+  }
   for (const key of ownKeys) {
     if (typeof key === "string" && POLLUTING_KEYS.has(key)) {
       return err(
@@ -1145,6 +1154,13 @@ function validateIdentity(
         "PROTOTYPE_POLLUTION",
         "identity.claims",
         `identity.claims has a prototype-polluting own key "${key}"`,
+      );
+    }
+    if (key.length > MAX_STRING_LENGTH) {
+      throw new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        "identity.claims",
+        `claim key of identity.claims exceeds MAX_STRING_LENGTH (${MAX_STRING_LENGTH})`,
       );
     }
     let desc: PropertyDescriptor | undefined;

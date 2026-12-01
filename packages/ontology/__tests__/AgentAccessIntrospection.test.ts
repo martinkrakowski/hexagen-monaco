@@ -430,6 +430,21 @@ describe("AgentAccessIntrospection — options refusals", () => {
     }
   });
 
+  it("refuses_oversized_options_with_BOUNDS_EXCEEDED", () => {
+    const doc = decodeFixture();
+    const bag: Record<string, unknown> = { isProxy: types.isProxy };
+    for (let i = 0; i < 64; i += 1) {
+      bag[`extra${i}`] = i;
+    }
+    const result = compileAgentAccessIntrospection(
+      doc,
+      bag as unknown as AgentAccessIntrospectionOptions,
+    );
+    expectErr(result, "BOUNDS_EXCEEDED");
+    if (result.success) return;
+    expect((result.error as OntologyCodecError).path).toBe("options");
+  });
+
   it("refuses_unknown_profile_with_HOSTILE_INPUT", () => {
     const doc = decodeFixture();
     for (const profile of ["admin", 123, true, null]) {
@@ -690,6 +705,19 @@ describe("AgentAccessIntrospection — identity refusals", () => {
         (result.error as OntologyCodecError).path.startsWith("identity"),
       ).toBe(true);
     }
+  });
+
+  it("refuses_oversized_claim_key_with_BOUNDS_EXCEEDED", () => {
+    const doc = decodeFixture();
+    const longKey = "c".repeat(257);
+    const result = resolveWhoamiAccess(
+      doc,
+      { claims: { [longKey]: "owner" } } as { claims?: Record<string, string> },
+      options(),
+    );
+    expectErr(result, "BOUNDS_EXCEEDED");
+    if (result.success) return;
+    expect((result.error as OntologyCodecError).path).toBe("identity.claims");
   });
 
   it("refuses_polluting_identity_keys_with_PROTOTYPE_POLLUTION", () => {
