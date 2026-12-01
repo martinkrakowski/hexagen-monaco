@@ -28,3 +28,7 @@ export {
   checkOntologyDiskDrift,
   type OntologyDiskDriftOptions,
 } from "./drift.js";
+export {
+  readSqlDdlSnapshotFromNode,
+  type ReadSqlDdlSnapshotOptions,
+} from "./sqlDdl.js";
