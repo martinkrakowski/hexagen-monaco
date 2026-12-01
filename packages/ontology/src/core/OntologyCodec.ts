@@ -65,6 +65,9 @@ export const MAX_ECHO_SCAN = 1024;
 /** Truncate and strip control characters from an untrusted string for a message. */
 export function safeEcho(value: unknown): string {
   const text = typeof value === "string" ? value : String(typeof value);
+  // Overlong inputs contribute no content at all: return a fixed,
+  // content-free detail before copying any characters out.
+  if (text.length > MAX_ECHO_SCAN) return "...";
   const scanLength = Math.min(text.length, MAX_ECHO_SCAN);
   let out = "";
   let i = 0;
@@ -823,22 +826,45 @@ function validateBoundedContexts(
   env: SemanticEnv,
 ): Result<void> {
   for (const entity of doc.entities) {
-    if (
-      entity.bounded_context !== undefined &&
-      !env.knownBoundedContexts.has(entity.bounded_context)
-    ) {
-      return err(
-        new OntologyCodecError(
-          "UNKNOWN_BOUNDED_CONTEXT",
-          `entities[${entity.name}].bounded_context`,
-          `bounded_context "${safeEcho(entity.bounded_context)}" is not a known bounded context`,
-        ),
-      );
+    if (entity.bounded_context !== undefined) {
+      let known = true;
+      try {
+        known = env.knownBoundedContexts.has(entity.bounded_context);
+      } catch {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            `entities[${entity.name}].bounded_context`,
+            "membership check threw while reading knownBoundedContexts",
+          ),
+        );
+      }
+      if (!known) {
+        return err(
+          new OntologyCodecError(
+            "UNKNOWN_BOUNDED_CONTEXT",
+            `entities[${entity.name}].bounded_context`,
+            `bounded_context "${safeEcho(entity.bounded_context)}" is not a known bounded context`,
+          ),
+        );
+      }
     }
   }
   for (const action of doc.kinetic_actions) {
     // GUARD (break-and-restore target): knownBoundedContexts membership.
-    if (!env.knownBoundedContexts.has(action.bounded_context)) {
+    let known = true;
+    try {
+      known = env.knownBoundedContexts.has(action.bounded_context);
+    } catch {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          `kinetic_actions[${action.name}].bounded_context`,
+          "membership check threw while reading knownBoundedContexts",
+        ),
+      );
+    }
+    if (!known) {
       return err(
         new OntologyCodecError(
           "UNKNOWN_BOUNDED_CONTEXT",
@@ -1990,37 +2016,69 @@ function readLink(
  * `knownBoundedContexts` must be a non-null object whose `has` is a function
  * (checked inside a trap-catching guard). Every refusal is a typed Result.
  */
-interface ValidatedDecodeOptions {
+export interface ValidatedDecodeOptions {
   readonly isProxy: IsProxyDetector | undefined;
   readonly knownBoundedContexts: ReadonlySet<string>;
   readonly parse: ((text: string) => unknown) | undefined;
 }
 
-function validateDecodeOptions(
+export function validateDecodeOptions(
   options: unknown,
   path: string,
   requireParse: boolean,
 ): Result<ValidatedDecodeOptions> {
-  if (
-    options === null ||
-    typeof options !== "object" ||
-    Array.isArray(options)
-  ) {
+  let isArray = false;
+  try {
+    isArray =
+      options !== null && typeof options === "object" && Array.isArray(options);
+  } catch {
+    // A revoked Proxy makes even `Array.isArray` throw; refuse it as a typed
+    // Result instead of letting the exception escape.
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while inspecting ${path}`,
+      ),
+    );
+  }
+  if (options === null || typeof options !== "object" || isArray) {
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         path,
         `${path} must be a plain object, not ${
-          options === null
-            ? "null"
-            : Array.isArray(options)
-              ? "an array"
-              : typeof options
+          options === null ? "null" : isArray ? "an array" : typeof options
         }`,
       ),
     );
   }
   const bag = options as object;
+  // Plainness check with the prototype read inside a trap-catching guard: a
+  // non-plain prototype (class instance, exotic object, throwing Proxy) is
+  // refused before any descriptor read.
+  let plain = false;
+  try {
+    const proto = Object.getPrototypeOf(bag);
+    plain = proto === Object.prototype || proto === null;
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while reading the prototype of ${path}`,
+      ),
+    );
+  }
+  if (!plain) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path} must be a plain object (non-plain prototype)`,
+      ),
+    );
+  }
   for (const key of POLLUTING_KEYS) {
     let desc: PropertyDescriptor | undefined;
     try {

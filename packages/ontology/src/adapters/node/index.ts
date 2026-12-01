@@ -6,62 +6,40 @@
 
 import { types } from "node:util";
 import {
-  err,
-  OntologyCodecError,
   type OntologyDocument,
   type Result,
   type Validated,
 } from "../../core/OntologyAst.js";
 import type { OntologyDecodeOptions } from "../../core/OntologyCodec.js";
-import { decodeOntology } from "../../core/OntologyCodec.js";
+import {
+  decodeOntology,
+  validateDecodeOptions,
+} from "../../core/OntologyCodec.js";
 
 /**
  * Decode untrusted ontology input from a Node host. Equivalent to
  * `decodeOntology(raw, { isProxy: util.types.isProxy, knownBoundedContexts })`,
- * with the caller's `options` read through own descriptors only: the bag is
- * never spread (a spread copies hostile keys and invokes getters) and an
- * accessor `knownBoundedContexts` is refused without invoking the getter.
+ * with the caller's `options` bag fully validated at this entry point before
+ * the `knownBoundedContexts` value is extracted: the bag must be a plain
+ * object (prototype read inside a trap-catching guard), own
+ * prototype-polluting keys are refused, `knownBoundedContexts` is read
+ * through its own data descriptor only (accessors are refused without
+ * invoking the getter), and the value must be a non-null object whose `has`
+ * is a function. Every refusal is a typed Result.
  */
 export function decodeOntologyFromNode(
   raw: unknown,
   options: Omit<OntologyDecodeOptions, "isProxy">,
 ): Result<Validated<OntologyDocument>> {
-  let desc: PropertyDescriptor | undefined;
-  try {
-    desc =
-      options === null || typeof options !== "object"
-        ? undefined
-        : Object.getOwnPropertyDescriptor(options, "knownBoundedContexts");
-  } catch {
-    return err(
-      new OntologyCodecError(
-        "HOSTILE_INPUT",
-        "decodeOntologyFromNode.options",
-        "reflection threw while reading the options bag",
-      ),
-    );
-  }
-  if (desc === undefined) {
-    return err(
-      new OntologyCodecError(
-        "HOSTILE_INPUT",
-        "decodeOntologyFromNode.options",
-        'options must carry an own "knownBoundedContexts" property',
-      ),
-    );
-  }
-  if ("get" in desc || "set" in desc) {
-    return err(
-      new OntologyCodecError(
-        "HOSTILE_INPUT",
-        "decodeOntologyFromNode.options",
-        'field "knownBoundedContexts" of decodeOntologyFromNode.options is an accessor (getters are never invoked)',
-      ),
-    );
-  }
+  const validated = validateDecodeOptions(
+    options,
+    "decodeOntologyFromNode.options",
+    false,
+  );
+  if (!validated.success) return validated;
   return decodeOntology(raw, {
     isProxy: types.isProxy,
-    knownBoundedContexts: desc.value,
+    knownBoundedContexts: validated.value.knownBoundedContexts,
   });
 }
 

@@ -137,6 +137,10 @@ describe("HXS5 — refusePollutingOwnKeys Proxy gate order", () => {
 });
 
 describe("HXS5 — safeEcho in the proposeLinks catch paths", () => {
+  // Thrown via a const so the throw expression is not a literal; the value
+  // is not an Error, forcing the fixed fallback detail.
+  const nonErrorException = { code: 42 };
+
   it("caps and strips control characters from a thrown Error message", () => {
     const hostileEntities = new Proxy([] as unknown[], {
       get() {
@@ -163,7 +167,7 @@ describe("HXS5 — safeEcho in the proposeLinks catch paths", () => {
   it("falls back to a fixed detail for a non-Error thrown value without String(cause)", () => {
     const hostileEntities = new Proxy([] as unknown[], {
       get() {
-        throw 42; // eslint-disable-line no-throw-literal
+        throw nonErrorException;
       },
     });
     const ontology = markValidated({

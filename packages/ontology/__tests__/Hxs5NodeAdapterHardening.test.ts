@@ -85,6 +85,40 @@ describe("HXS5 — decodeOntologyFromNode options validation", () => {
     assert.equal(result.success, true);
   });
 
+  it("refuses a prototype-polluting own key on the options bag", () => {
+    const bag: Record<string, unknown> = {
+      knownBoundedContexts: new Set<string>(["intake"]),
+    };
+    Object.defineProperty(bag, "__proto__", {
+      value: { injected: true },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    expectErr(
+      decodeOntologyFromNode(
+        VALID_RAW,
+        bag as unknown as ReturnType<typeof nodeOptions>,
+      ),
+      "PROTOTYPE_POLLUTION",
+      "decodeOntologyFromNode.options",
+    );
+  });
+
+  it("refuses an options bag with a non-plain prototype", () => {
+    class Bag {
+      knownBoundedContexts = new Set<string>(["intake"]);
+    }
+    expectErr(
+      decodeOntologyFromNode(
+        VALID_RAW,
+        new Bag() as unknown as ReturnType<typeof nodeOptions>,
+      ),
+      "HOSTILE_INPUT",
+      "decodeOntologyFromNode.options",
+    );
+  });
+
   it("enforces the 256 KiB cap on oversized string input", () => {
     const result = decodeOntologyFromNode(
       "a".repeat(MAX_ONTOLOGY_SOURCE_BYTES + 1),

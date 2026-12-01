@@ -238,8 +238,15 @@ describe("HXS5 — capped safeEcho scan", () => {
   });
 
   it("strips control characters and keeps visible prefixes bounded", () => {
-    assert.equal(safeEcho("ab" + "\u0000".repeat(5000)), "ab...");
+    assert.equal(safeEcho("ab" + "\u0000".repeat(5000)), "...");
     assert.equal(safeEcho("x".repeat(100)), `${"x".repeat(64)}...`);
+  });
+
+  it("returns a fixed non-content detail for strings exceeding the scan cap without echoing their prefix", () => {
+    const overlong = `VISIBLE${"\u0000".repeat(MAX_ECHO_SCAN + 1)}`;
+    const echoed = safeEcho(overlong);
+    assert.equal(echoed, "...");
+    assert.ok(!echoed.includes("VISIBLE"));
   });
 });
 
@@ -281,6 +288,47 @@ describe("HXS5 — nested guard around the injected parser catch", () => {
     assert.ok(
       error.message.endsWith("an unreadable thrown value"),
       `unexpected detail: ${error.message}`,
+    );
+  });
+});
+
+describe("HXS5 — membership guard and revoked-proxy options", () => {
+  function validRawWithContext(): Record<string, unknown> {
+    const raw = validRaw();
+    const entities = raw["entities"] as Array<Record<string, unknown>>;
+    entities[0]["bounded_context"] = "intake";
+    return raw;
+  }
+
+  it("returns a typed Result when the knownBoundedContexts membership check throws", () => {
+    const hostileKnown = new Set<string>(["intake"]);
+    Object.defineProperty(hostileKnown, "has", {
+      value: () => {
+        throw new Error("membership check exploded");
+      },
+      configurable: true,
+    });
+    const options = {
+      isProxy: () => false,
+      knownBoundedContexts: hostileKnown,
+    } as unknown as OntologyDecodeOptions;
+    expectErr(
+      decodeOntology(validRawWithContext(), options),
+      "HOSTILE_INPUT",
+      "entities[User].bounded_context",
+    );
+  });
+
+  it("returns a typed Result for a revoked Proxy passed as the options bag", () => {
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    expectErr(
+      decodeOntology(
+        validRaw(),
+        revoked.proxy as unknown as OntologyDecodeOptions,
+      ),
+      "HOSTILE_INPUT",
+      "decodeOntology.options",
     );
   });
 });
