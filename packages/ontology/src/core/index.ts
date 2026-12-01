@@ -42,3 +42,4 @@ export * from "./WorkOrderTarget.js";
 export * from "./EntityProposals.js";
 export * from "./SqlDdlReader.js";
 export * from "./OntologyChangePlan.js";
+export * from "./SupabaseSourceReader.js";

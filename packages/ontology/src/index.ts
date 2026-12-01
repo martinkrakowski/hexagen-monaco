@@ -241,3 +241,23 @@ export {
   planOntologyChange,
   serializeOntologyChangePlan,
 } from "./core/OntologyChangePlan.js";
+export {
+  MAX_POLICY_EXPR_BYTES,
+  MAX_READ_DEPTH,
+  MAX_SUPABASE_AUTH_TABLES,
+  MAX_SUPABASE_BUCKETS,
+  MAX_SUPABASE_POLICIES,
+  readSupabaseSource,
+  serializeSupabaseSourceReview,
+} from "./core/SupabaseSourceReader.js";
+export type {
+  ReadSupabaseSourceOptions,
+  SupabaseCatalogColumnRow,
+  SupabasePolicyRow,
+  SupabaseProposalReviewDocument,
+  SupabaseSourceInput,
+  SupabaseSourceReadResult,
+  SupabaseStorageBucketRow,
+  SupabaseTenancyAccessProposal,
+  SupabaseTenancyEvidenceKind,
+} from "./core/SupabaseSourceReader.js";
