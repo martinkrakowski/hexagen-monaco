@@ -48,9 +48,20 @@ import type {
   McpReadToolTargetOptions,
 } from "./McpReadToolTarget.js";
 import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
+import {
+  validateMcpToolOptions,
+  type McpToolProfile,
+} from "./McpToolTarget.js";
 
-/** Alias: kinetic tools use the same injected-detector options shape. */
-export type McpKineticToolTargetOptions = McpReadToolTargetOptions;
+/** Kinetic emitter options: the same injected-detector shape as the read
+ * emitter, plus the composite emission `profile` — which is REFUSED when
+ * `"read-only"`: direct kinetic emitters never run under a read-only
+ * profile (the composite composer suppresses kinetic emission instead). */
+export interface McpKineticToolTargetOptions extends McpReadToolTargetOptions {
+  /** Emission profile; omitted defaults to `"default"`. `"read-only"` is
+   * refused on every direct kinetic emitter entry point. */
+  readonly profile?: McpToolProfile;
+}
 
 /** Human-approval gate for one kinetic tool (fail closed). */
 export interface McpKineticApprovalGate {
@@ -512,15 +523,18 @@ function buildMcpKineticTools(
   doc: Validated<OntologyDocument>,
   options: McpKineticToolTargetOptions,
 ): readonly McpKineticToolDescriptor[] {
-  // 0. Fail closed on a missing / non-function detector.
-  const isProxy = options?.isProxy;
-  if (typeof isProxy !== "function") {
+  // 0. Fail closed on a hostile options bag (descriptor-only reads) and on
+  //    the "read-only" profile — direct kinetic emitters never run under it.
+  const validated = validateMcpToolOptions(options, "options");
+  if (!validated.success) throw validated.error;
+  if (validated.value.profile === "read-only") {
     throw new OntologyCodecError(
-      "HOSTILE_INPUT",
-      "ontology",
-      "no proxy detector supplied; refusing the document",
+      "UNSUPPORTED_TYPE",
+      "options.profile",
+      'kinetic tool emission is refused under the "read-only" profile',
     );
   }
+  const isProxy = validated.value.isProxy;
 
   // 1. Fail-closed Proxy gate over the WHOLE tree BEFORE any reflection.
   const state: WalkState = { nodes: 0 };
@@ -688,17 +702,22 @@ export function deterministicKineticToolJson(
   options: McpKineticToolTargetOptions,
 ): Result<string, OntologyCodecError> {
   try {
-    if (typeof options?.isProxy !== "function") {
+    const validated = validateMcpToolOptions(options, "options");
+    if (!validated.success) return validated;
+    // The "read-only" profile is refused on direct kinetic serialisation too.
+    if (validated.value.profile === "read-only") {
       return err(
         new OntologyCodecError(
-          "HOSTILE_INPUT",
-          "value",
-          "no proxy detector supplied; refusing to serialise",
+          "UNSUPPORTED_TYPE",
+          "options.profile",
+          'kinetic tool JSON serialisation is refused under the "read-only" profile',
         ),
       );
     }
     const state: JsonState = { nodes: 0 };
-    return ok(stringifySorted(value, 0, options.isProxy, state, "value"));
+    return ok(
+      stringifySorted(value, 0, validated.value.isProxy, state, "value"),
+    );
   } catch (cause) {
     if (cause instanceof OntologyCodecError) return err(cause);
     return err(
@@ -949,20 +968,21 @@ function stringifySorted(
 /** MCP kinetic tool target emitter (fail-closed, byte-stable). */
 export class McpKineticToolEmitter implements TargetEmitterPort {
   readonly targetId = "mcp-kinetic-tools";
-  private readonly isProxy: IsProxyDetector;
+  // Stored as-is; NO property of `options` is read here, so a hostile
+  // options bag (Proxy, throwing getters) can never throw at construction.
+  private readonly rawOptions: McpKineticToolTargetOptions;
 
   constructor(options: McpKineticToolTargetOptions) {
-    // Stored as-is; a missing/non-function detector is refused per-emit
-    // (fail closed) rather than at construction time.
-    this.isProxy = options?.isProxy as IsProxyDetector;
+    this.rawOptions = options;
   }
 
   emit(doc: Validated<OntologyDocument>): Result<readonly EmittedFile[]> {
-    const descriptors = compileMcpKineticTools(doc, { isProxy: this.isProxy });
+    const descriptors = compileMcpKineticTools(doc, this.rawOptions);
     if (!descriptors.success) return descriptors;
-    const json = deterministicKineticToolJson(descriptors.value, {
-      isProxy: this.isProxy,
-    });
+    const json = deterministicKineticToolJson(
+      descriptors.value,
+      this.rawOptions,
+    );
     if (!json.success) return json;
     return ok([
       {
