@@ -83,7 +83,22 @@ export async function safeReadBytesNoFollow(
   const clean = normalizeSlicePath(rel);
   if (!clean.ok) return { ok: false, why: "unreadable" };
   const noFollow = constants.O_NOFOLLOW;
-  if (noFollow === undefined) return { ok: false, why: "unreadable" };
+  if (noFollow === undefined) {
+    // No O_NOFOLLOW (Windows): refuse a symlink in any component by lstat,
+    // then read the final file with the same last-component check.
+    try {
+      let current = root;
+      for (const part of rel.split("/")) {
+        current = `${current}/${part}`;
+        if ((await fs.lstat(current)).isSymbolicLink()) {
+          return { ok: false, why: "unreadable" };
+        }
+      }
+    } catch {
+      return { ok: false, why: "unreadable" };
+    }
+    return safeReadBytes(`${root}/${rel}`, maxBytes);
+  }
   const dirFlags: number =
     constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | noFollow;
   const fileFlags: number = constants.O_RDONLY | noFollow;
