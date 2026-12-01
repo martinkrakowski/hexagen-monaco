@@ -219,6 +219,27 @@ export type {
   DiscoveryCommandRunner,
 } from "./core/EntityProposals.js";
 export {
+  decodeTestEvidenceBundle,
+  proposeRulesFromTests,
+  serializeTestRuleProposalReview,
+  MAX_ASSERTIONS_PER_TEST,
+  MAX_RULE_PROPOSALS,
+  MAX_TEST_RECORDS,
+  MAX_TEST_STRING_LENGTH,
+} from "./core/TestEvidenceProposals.js";
+export type {
+  ProposeRulesFromTestsOptions,
+  TestEvidenceBundle,
+  TestEvidenceDecodeOptions,
+  TestEvidenceRecord,
+  TestRuleEvidence,
+  TestRuleProposal,
+  TestRuleProposalReviewDocument,
+  TestRuleProvenance,
+  TestRuleStatus,
+  TestRuleTargetKind,
+} from "./core/TestEvidenceProposals.js";
+export {
   checkSampleShapes,
   deriveOntologyShapes,
   serializeSampleShapeReport,
