@@ -121,6 +121,7 @@ describe("EngagementEnvValidator — deployed engagement files", () => {
     for (const secret of [
       "backup_encryption_key",
       "mcp_auth_token",
+      "postgres_backup_password",
       "postgres_password",
       "ssh_public_key",
     ]) {
@@ -396,5 +397,92 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
       "bootstrap.sh": files["bootstrap.sh"].split("mkdir -p").join("mkdir "),
     }));
     expectErr(validateEngagementEnv(nonIdempotent), "MALFORMED_ONTOLOGY");
+  });
+});
+
+describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
+  it("refuses_required_declarations_present_only_in_comments_with_MALFORMED_ONTOLOGY", () => {
+    // The monitoring resource exists only as a commented-out header.
+    const commentedResource = engagementInput((files) => ({
+      ...files,
+      "main.tf": files["main.tf"].replace(
+        'resource "terraform_data" "monitoring" {',
+        '# resource "terraform_data" "monitoring" {',
+      ),
+    }));
+    const resourceError = expectErr(
+      validateEngagementEnv(commentedResource),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(resourceError.message).toContain("monitoring");
+
+    // The default-deny egress rule and the loopback binding survive only
+    // inside comments in network.tf.
+    const commentedNetwork = engagementInput((files) => ({
+      ...files,
+      "network.tf": files["network.tf"]
+        .replace(
+          '["egress default-deny drop all"],',
+          "# egress default-deny drop all (documentation only)",
+        )
+        .replace('"127.0.0.1"', "# loopback address documented here only"),
+    }));
+    const networkError = expectErr(
+      validateEngagementEnv(commentedNetwork),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(networkError.message).toContain("default-deny");
+  });
+
+  it("applies_only_records_state_and_defers_provisioning_to_the_runbook", () => {
+    const files = readEngagementFiles();
+    expect(files["main.tf"]).not.toContain('provisioner "local-exec"');
+    expect(files["main.tf"]).toContain("does NOT provision");
+    expect(files["README.md"]).toContain("does NOT provision");
+    expect(files["README.md"]).toContain("Running the bootstrap");
+  });
+
+  it("generates_valid_nftables_rules_inside_chains_and_loads_them", () => {
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain("ip saddr ${cidr} accept");
+    expect(bootstrap).toContain("ip daddr ${cidr} accept");
+    expect(bootstrap).toContain("nft -f");
+    expect(bootstrap).not.toMatch(/echo\s+"ingress accept from/);
+    expect(bootstrap).not.toMatch(/echo\s+"egress accept to/);
+  });
+
+  it("feeds_psql_statements_through_variable_interpolating_stdin", () => {
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain(
+      'SELECT 1 FROM pg_database WHERE datname = :"pgdb";',
+    );
+    expect(bootstrap).toContain(
+      "CREATE ROLE :\"pguser\" WITH LOGIN PASSWORD :'pgpass';",
+    );
+    // psql -c never interpolates :vars — such a command is a regression.
+    expect(bootstrap).not.toMatch(/psql[^\n]*-c[^\n]*:'/);
+  });
+
+  it("validates_and_quotes_postgres_identifiers_before_sql_use", () => {
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain("^[a-z_][a-z0-9_]{0,62}$");
+    expect(bootstrap).toContain('CREATE DATABASE :"pgdb";');
+    expect(bootstrap).not.toMatch(/CREATE DATABASE \$\{POSTGRES_DB_NAME\}/);
+    expect(bootstrap).not.toMatch(/CREATE ROLE \$\{POSTGRES_USER_NAME\}/);
+  });
+
+  it("gives_the_backup_job_readable_credentials_and_a_dedicated_dump_role", () => {
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain(
+      'chown root:"${SERVICE_USER}" /etc/engagement/backup.env',
+    );
+    expect(bootstrap).toContain("chmod 0640 /etc/engagement/backup.env");
+    expect(bootstrap).toContain("PGUSER=${BACKUP_ROLE_NAME}");
+    expect(bootstrap).toContain(
+      'pg_dump --format=custom --host="${PGHOST}" --username="${PGUSER}"',
+    );
+    expect(bootstrap).toContain('GRANT :"pgapp" TO :"pguser";');
+    // the old 0600 root-only mode is a regression: the job could not read it
+    expect(bootstrap).not.toContain("chmod 0600 /etc/engagement/backup.env");
   });
 });

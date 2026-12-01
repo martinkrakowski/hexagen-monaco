@@ -12,6 +12,7 @@ ENGAGEMENT_SLUG="${ENGAGEMENT_SLUG:?engagement slug required}"
 POSTGRES_DB_NAME="${POSTGRES_DB_NAME:-engagement_db}"
 POSTGRES_USER_NAME="${POSTGRES_USER_NAME:-engagement_app}"
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:?postgres credential required}"
+POSTGRES_BACKUP_PASSWORD="${POSTGRES_BACKUP_PASSWORD:?backup role credential required}"
 BACKUP_ENCRYPTION_KEY="${BACKUP_ENCRYPTION_KEY:?backup encryption key required}"
 MCP_AUTH_TOKEN="${MCP_AUTH_TOKEN:?mcp auth token required}"
 BACKUP_SCHEDULE="${BACKUP_SCHEDULE:-*-*-* 02:30:00}"
@@ -34,6 +35,26 @@ SERVICE_USER=engagement_run
 umask 077
 
 # ---------------------------------------------------------------------------
+# 0. Postgres identifier validation (fail closed before any SQL is built)
+# ---------------------------------------------------------------------------
+
+# Database and role names are interpolated into SQL identifiers, so every
+# name is validated against a strict format and then quoted as a PostgreSQL
+# identifier — raw values never reach the SQL text unquoted.
+valid_pg_identifier() {
+  printf '%s' "$1" | grep -Eq '^[a-z_][a-z0-9_]{0,62}$'
+}
+
+BACKUP_ROLE_NAME="${POSTGRES_USER_NAME}_backup"
+
+for pg_name in "${POSTGRES_DB_NAME}" "${POSTGRES_USER_NAME}" "${BACKUP_ROLE_NAME}"; do
+  if ! valid_pg_identifier "${pg_name}"; then
+    echo "refusing to continue: postgres identifier fails the strict format check" >&2
+    exit 1
+  fi
+done
+
+# ---------------------------------------------------------------------------
 # 1. Service account and directories (idempotent)
 # ---------------------------------------------------------------------------
 
@@ -43,23 +64,59 @@ mkdir -p /var/backups/engagement "${RESTORE_TARGET_DIR}" "${MCP_ENV_DIR}" /etc/e
 chown "${SERVICE_USER}":"${SERVICE_USER}" /var/backups/engagement "${RESTORE_TARGET_DIR}"
 
 # ---------------------------------------------------------------------------
-# 2. Dedicated Postgres database and least-privilege role (idempotent)
+# 2. Dedicated Postgres database and least-privilege roles (idempotent)
 # ---------------------------------------------------------------------------
+#
+# Every statement is fed to psql through stdin, where psql performs its own
+# :var interpolation (-c does NOT interpolate; it sends the text verbatim).
+# Existence queries are never suppressed with `|| true`: a failing query
+# aborts the run under `set -e` instead of hiding the result. Names reach
+# the SQL as psql `:"var"` quoted identifiers, never as raw interpolation.
 
-DB_EXISTS=$(sudo -u postgres psql -Atc "SELECT 1 FROM pg_database WHERE datname = :'pgdb'" -v pgdb="${POSTGRES_DB_NAME}" || true)
+DB_EXISTS=$(sudo -u postgres psql -X -At -v pgdb="${POSTGRES_DB_NAME}" <<'SQL'
+SELECT 1 FROM pg_database WHERE datname = :"pgdb";
+SQL
+)
 if [ "${DB_EXISTS}" != "1" ]; then
-  sudo -u postgres psql -c "CREATE DATABASE ${POSTGRES_DB_NAME}"
+  sudo -u postgres psql -X -v pgdb="${POSTGRES_DB_NAME}" <<'SQL'
+CREATE DATABASE :"pgdb";
+SQL
 fi
 
-ROLE_EXISTS=$(sudo -u postgres psql -Atc "SELECT 1 FROM pg_roles WHERE rolname = :'pguser'" -v pguser="${POSTGRES_USER_NAME}" || true)
+ROLE_EXISTS=$(sudo -u postgres psql -X -At -v pguser="${POSTGRES_USER_NAME}" <<'SQL'
+SELECT 1 FROM pg_roles WHERE rolname = :"pguser";
+SQL
+)
 if [ "${ROLE_EXISTS}" != "1" ]; then
-  sudo -u postgres psql -v pgpass="${POSTGRES_PASSWORD}" -c "CREATE ROLE ${POSTGRES_USER_NAME} LOGIN PASSWORD :'pgpass'"
+  sudo -u postgres psql -X -v pguser="${POSTGRES_USER_NAME}" -v pgpass="${POSTGRES_PASSWORD}" <<'SQL'
+CREATE ROLE :"pguser" WITH LOGIN PASSWORD :'pgpass';
+SQL
 else
-  sudo -u postgres psql -v pgpass="${POSTGRES_PASSWORD}" -c "ALTER ROLE ${POSTGRES_USER_NAME} LOGIN PASSWORD :'pgpass'"
+  sudo -u postgres psql -X -v pguser="${POSTGRES_USER_NAME}" -v pgpass="${POSTGRES_PASSWORD}" <<'SQL'
+ALTER ROLE :"pguser" WITH LOGIN PASSWORD :'pgpass';
+SQL
 fi
 
-sudo -u postgres psql -d "${POSTGRES_DB_NAME}" -c "GRANT CONNECT ON DATABASE ${POSTGRES_DB_NAME} TO ${POSTGRES_USER_NAME}"
-sudo -u postgres psql -d "${POSTGRES_DB_NAME}" -c "GRANT ALL ON SCHEMA public TO ${POSTGRES_USER_NAME}"
+sudo -u postgres psql -X -v pgdb="${POSTGRES_DB_NAME}" -v pguser="${POSTGRES_USER_NAME}" <<'SQL'
+GRANT CONNECT ON DATABASE :"pgdb" TO :"pguser";
+GRANT ALL ON SCHEMA public TO :"pguser";
+SQL
+
+# Dedicated dump role used by the scheduled backup: it can log in with its
+# own password and inherits the engagement role privileges through
+# membership, which is exactly what pg_dump needs and nothing more.
+BACKUP_ROLE_EXISTS=$(sudo -u postgres psql -X -At -v pguser="${BACKUP_ROLE_NAME}" <<'SQL'
+SELECT 1 FROM pg_roles WHERE rolname = :"pguser";
+SQL
+)
+if [ "${BACKUP_ROLE_EXISTS}" != "1" ]; then
+  sudo -u postgres psql -X -v pguser="${BACKUP_ROLE_NAME}" -v pgpass="${POSTGRES_BACKUP_PASSWORD}" <<'SQL'
+CREATE ROLE :"pguser" WITH LOGIN PASSWORD :'pgpass';
+SQL
+fi
+sudo -u postgres psql -X -v pgapp="${POSTGRES_USER_NAME}" -v pguser="${BACKUP_ROLE_NAME}" <<'SQL'
+GRANT :"pgapp" TO :"pguser";
+SQL
 
 # Postgres stays bound to the loopback interface; remote clients reach it
 # only through the MCP services, never directly.
@@ -111,10 +168,16 @@ mv /etc/systemd/system/${MCP_SERVICE_NAME}.service.tmp /etc/systemd/system/${MCP
 cat > /etc/engagement/backup.env.tmp <<BENV
 RESTORE_TARGET_DIR=${RESTORE_TARGET_DIR}
 POSTGRES_DB_NAME=${POSTGRES_DB_NAME}
+PGHOST=127.0.0.1
+PGUSER=${BACKUP_ROLE_NAME}
+PGPASSWORD=${POSTGRES_BACKUP_PASSWORD}
 BACKUP_KEY_MATERIAL=${BACKUP_ENCRYPTION_KEY}
 BENV
 mv /etc/engagement/backup.env.tmp /etc/engagement/backup.env
-chmod 0600 /etc/engagement/backup.env
+# 0640 root:engagement_run — the backup job runs as engagement_run and must
+# be able to read this file; the group bit keeps it inaccessible to others.
+chown root:"${SERVICE_USER}" /etc/engagement/backup.env
+chmod 0640 /etc/engagement/backup.env
 
 cat > /usr/local/bin/engagement-backup <<'BACKUP'
 #!/usr/bin/env bash
@@ -122,12 +185,14 @@ set -eu
 umask 077
 . /etc/engagement/backup.env
 BACKUP_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-BACKUP_PLAIN=${RESTORE_TARGET_DIR}/${POSTGRES_DB_NAME}-${BACKUP_STAMP}.dump
-pg_dump --format=custom --dbname=${POSTGRES_DB_NAME} --file=${BACKUP_PLAIN}
-openssl enc -aes-256-cbc -pbkdf2 -salt -in ${BACKUP_PLAIN} -out ${BACKUP_PLAIN}.enc -pass env:BACKUP_KEY_MATERIAL
-rm -f ${BACKUP_PLAIN}
-find ${RESTORE_TARGET_DIR} -name '*.dump' -mtime +1 -delete
-find ${RESTORE_TARGET_DIR} -name '*.dump.enc' -mtime +30 -delete
+BACKUP_PLAIN="${RESTORE_TARGET_DIR}/${POSTGRES_DB_NAME}-${BACKUP_STAMP}.dump"
+# pg_dump authenticates as the dedicated dump role over loopback; that role
+# holds the dump privileges through membership of the engagement role.
+pg_dump --format=custom --host="${PGHOST}" --username="${PGUSER}" --dbname="${POSTGRES_DB_NAME}" --file="${BACKUP_PLAIN}"
+openssl enc -aes-256-cbc -pbkdf2 -salt -in "${BACKUP_PLAIN}" -out "${BACKUP_PLAIN}.enc" -pass env:BACKUP_KEY_MATERIAL
+rm -f "${BACKUP_PLAIN}"
+find "${RESTORE_TARGET_DIR}" -name '*.dump' -mtime +1 -delete
+find "${RESTORE_TARGET_DIR}" -name '*.dump.enc' -mtime +30 -delete
 BACKUP
 chmod 0750 /usr/local/bin/engagement-backup
 chown root:"${SERVICE_USER}" /usr/local/bin/engagement-backup
@@ -162,35 +227,81 @@ mv /etc/systemd/system/${BACKUP_SERVICE_NAME}.timer.tmp /etc/systemd/system/${BA
 # ---------------------------------------------------------------------------
 # 5. Default-deny host firewall from the named allowlists (idempotent)
 # ---------------------------------------------------------------------------
+#
+# The ruleset is generated with the allowlist accepts INSIDE the chains, is
+# loaded with `nft -f`, and is registered in the host nftables configuration
+# so a service reload re-applies it. Every CIDR is validated against a
+# strict format before it may appear in a rule.
 
-NFT_TMP=/etc/nftables.d/engagement.nft.tmp
-NFT_FILE=/etc/nftables.d/engagement.nft
-mkdir -p /etc/nftables.d
-cat > "${NFT_TMP}" <<NFT
-table inet engagement_filter {
-  chain ingress {
-    type filter hook input priority 0; policy drop;
-    ct state established,related accept
-    iif lo accept
-  }
-  chain egress {
-    type filter hook output priority 0; policy drop;
-    ct state established,related accept
-  }
+NFT_DIR=/etc/nftables.d
+NFT_TMP="${NFT_DIR}/engagement.nft.tmp"
+NFT_FILE="${NFT_DIR}/engagement.nft"
+mkdir -p "${NFT_DIR}"
+
+cidr_is_safe() {
+  printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$|^[0-9A-Fa-f:]+(/[0-9]{1,3})?$'
 }
-NFT
 
 for cidr in ${INGRESS_ALLOWLIST_CIDRS}; do
-  echo "ingress accept from ${cidr}" >> "${NFT_TMP}"
+  if ! cidr_is_safe "${cidr}"; then
+    echo "refusing to continue: an ingress allowlist entry fails the CIDR format check" >&2
+    exit 1
+  fi
 done
 for cidr in ${EGRESS_ALLOWLIST_CIDRS}; do
-  echo "egress accept to ${cidr}" >> "${NFT_TMP}"
+  if ! cidr_is_safe "${cidr}"; then
+    echo "refusing to continue: an egress allowlist entry fails the CIDR format check" >&2
+    exit 1
+  fi
 done
 for cidr in ${SOURCE_DB_EGRESS_CIDRS}; do
-  echo "db egress accept to ${cidr}" >> "${NFT_TMP}"
+  if ! cidr_is_safe "${cidr}"; then
+    echo "refusing to continue: a database egress entry fails the CIDR format check" >&2
+    exit 1
+  fi
 done
+
+{
+  echo 'table inet engagement_filter {'
+  echo '  chain ingress {'
+  echo '    type filter hook input priority 0; policy drop;'
+  echo '    ct state established,related accept'
+  echo '    iif lo accept'
+  for cidr in ${INGRESS_ALLOWLIST_CIDRS}; do
+    echo "    ip saddr ${cidr} accept"
+  done
+  echo '  }'
+  echo '  chain egress {'
+  echo '    type filter hook output priority 0; policy drop;'
+  echo '    ct state established,related accept'
+  for cidr in ${EGRESS_ALLOWLIST_CIDRS}; do
+    echo "    ip daddr ${cidr} accept"
+  done
+  for cidr in ${SOURCE_DB_EGRESS_CIDRS}; do
+    echo "    ip daddr ${cidr} accept"
+  done
+  echo '  }'
+  echo '}'
+} > "${NFT_TMP}"
 mv "${NFT_TMP}" "${NFT_FILE}"
 chmod 0600 "${NFT_FILE}"
+
+# Apply the ruleset immediately: replace any previous instance of the table
+# (an idempotent delete-then-load) instead of stacking duplicate chains.
+if nft list table inet engagement_filter >/dev/null 2>&1; then
+  nft delete table inet engagement_filter
+fi
+nft -f "${NFT_FILE}"
+
+# Load the generated ruleset through the host nftables configuration so a
+# reboot or `systemctl restart nftables` re-applies it.
+NFT_CONF=/etc/sysconfig/nftables.conf
+if [ ! -f "${NFT_CONF}" ]; then
+  NFT_CONF=/etc/nftables.conf
+fi
+if ! grep -q 'nftables.d/engagement.nft' "${NFT_CONF}" 2>/dev/null; then
+  printf '\n# engagement default-deny ruleset (managed by bootstrap.sh)\ninclude "/etc/nftables.d/engagement.nft"\n' >> "${NFT_CONF}"
+fi
 
 # ---------------------------------------------------------------------------
 # 6. Node and Postgres monitoring (idempotent)

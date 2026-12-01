@@ -86,6 +86,12 @@ variable "backup_encryption_key" {
   sensitive   = true
 }
 
+variable "postgres_backup_password" {
+  description = "Password of the dedicated pg_dump role used by the scheduled backup. Supplied via TF_VAR_postgres_backup_password."
+  type        = string
+  sensitive   = true
+}
+
 variable "ssh_public_key" {
   description = "Public half of the operator key installed on the VPS. Supplied via TF_VAR_ssh_public_key."
   type        = string

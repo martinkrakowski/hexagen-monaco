@@ -86,6 +86,7 @@ const REQUIRED_ENGAGEMENT_FILES: readonly string[] = [
 export const ENGAGEMENT_SECRET_VARIABLES: readonly string[] = [
   "backup_encryption_key",
   "mcp_auth_token",
+  "postgres_backup_password",
   "postgres_password",
   "ssh_public_key",
 ];
@@ -348,6 +349,72 @@ function terraformText(files: readonly CheckedFile[]): string {
     .join("\n");
 }
 
+/**
+ * Strip Terraform comments (hash and double-slash line comments, plus
+ * slash-star block comments) while respecting double-quoted strings and
+ * escape sequences. Required declarations and rules are then checked
+ * against ACTUAL block contents —
+ * a declaration that survives only inside a comment no longer satisfies a
+ * check. Block comments collapse to a single space so surrounding tokens
+ * stay separated.
+ */
+function stripTerraformComments(content: string): string {
+  let out = "";
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    const next = i + 1 < content.length ? content[i + 1] : "";
+    if (inLineComment) {
+      if (ch === "\n") {
+        inLineComment = false;
+        out += ch;
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i += 1;
+        out += " ";
+      } else if (ch === "\n") {
+        out += ch;
+      }
+      continue;
+    }
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && next !== "") {
+        out += next;
+        i += 1;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "#") {
+      inLineComment = true;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 /** Parse top-level `variable "name" { ... }` blocks from variables.tf. */
 function parseVariableBlocks(content: string): ReadonlyMap<string, string> {
   const blocks = new Map<string, string>();
@@ -486,9 +553,11 @@ function validateEngagementEnvInternal(
   checksPassed.push("required-files-present");
 
   const byPath = new Map(files.map((file) => [file.path, file.content]));
-  const tfText = terraformText(files);
-  const networkTf = byPath.get("network.tf") ?? "";
-  const variablesTf = byPath.get("variables.tf") ?? "";
+  // Comments are stripped BEFORE structural checks: a required declaration
+  // or rule that survives only inside a comment is a refusal, not a pass.
+  const tfText = stripTerraformComments(terraformText(files));
+  const networkTf = stripTerraformComments(byPath.get("network.tf") ?? "");
+  const variablesTf = stripTerraformComments(byPath.get("variables.tf") ?? "");
   const bootstrapSh = byPath.get("bootstrap.sh") ?? "";
 
   // --- required resources --------------------------------------------------
