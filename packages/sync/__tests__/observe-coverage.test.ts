@@ -418,7 +418,7 @@ describe("port coverage validation (D15)", () => {
     expect(result.collected).toBe(true);
     if (!result.collected) return;
     expect(result.coverage).toEqual({ py: "covered" });
-    expect((result as Record<string, unknown>).evil).toBeUndefined();
+    expect((result as unknown as Record<string, unknown>).evil).toBeUndefined();
   });
 });
 
@@ -441,7 +441,7 @@ describe("observe coverage merge (D15)", () => {
       readExtensions: new Set<string>(),
       async extract() {
         return {
-          collected: true,
+          collected: true as const,
           readExtensions: new Set(["py"]),
           coverage: {},
           edges: [],
@@ -460,7 +460,7 @@ describe("observe coverage merge (D15)", () => {
 
 describe("edgesComplete with coverage (D15)", () => {
   const collectedEdges = (
-    coverage?: Record<string, string>,
+    coverage?: Record<string, "covered" | "partial" | "none">,
     unreadLanguages: string[] = [],
   ): ObservedReport["edges"] => ({
     collected: true,
