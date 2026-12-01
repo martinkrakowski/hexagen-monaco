@@ -241,10 +241,7 @@ describe("McpToolTarget — options refusals", () => {
         },
       },
     );
-    const result = compileMcpTools(
-      doc,
-      bag as unknown as McpToolTargetOptions,
-    );
+    const result = compileMcpTools(doc, bag as unknown as McpToolTargetOptions);
     expectErr(result, "HOSTILE_INPUT");
   });
 
