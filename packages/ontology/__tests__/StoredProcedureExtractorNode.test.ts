@@ -201,4 +201,69 @@ describe("readStoredProcedureProposalsFromNode", () => {
       expect(result.error.path).toBe("routines");
     }
   });
+
+  it("refuses a revoked Proxy options bag instead of throwing", async () => {
+    const revoked = Proxy.revocable({ files: ["x.sql"] }, {});
+    revoked.revoke();
+    const result = await readStoredProcedureProposalsFromNode(
+      revoked.proxy as never,
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("HOSTILE_INPUT");
+      expect(result.error.path).toBe(
+        "readStoredProcedureProposalsFromNode.options",
+      );
+    }
+  });
+
+  it("refuses proxied files arrays that report a truncated length", async () => {
+    const dir = makeTempDir();
+    const a = join(dir, "a.sql");
+    const b = join(dir, "b.sql");
+    writeFileSync(a, ROUTINE.replace("audit_row", "alpha_routine"));
+    writeFileSync(b, ROUTINE.replace("audit_row", "zeta_routine"));
+    // The proxy traps ordinary `length` reads and reports only one file, so
+    // descriptor-only validation must refuse the array instead of silently
+    // omitting the second path.
+    const truncated = new Proxy([a, b], {
+      get(target, prop, receiver) {
+        if (prop === "length") return 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const result = await readStoredProcedureProposalsFromNode({
+      files: truncated as unknown as string[],
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("HOSTILE_INPUT");
+      expect(result.error.path).toBe("files");
+    }
+  });
+
+  it("enforces one shared parse budget across file reads, per-file parsing, and merging", async () => {
+    const dir = makeTempDir();
+    const a = join(dir, "a.sql");
+    const b = join(dir, "b.sql");
+    writeFileSync(a, ROUTINE.replace("audit_row", "alpha_routine"));
+    writeFileSync(b, ROUTINE.replace("audit_row", "zeta_routine"));
+    // The injected clock advances 150 ms per read. Under one shared deadline
+    // the second file's extraction inherits all elapsed time of the
+    // operation and trips MAX_PARSE_BUDGET_MS; with a per-file clock each
+    // extraction would restart the budget and the operation would succeed.
+    let calls = 0;
+    const result = await readStoredProcedureProposalsFromNode({
+      files: [a, b],
+      now: (): number => calls++ * 150,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("BOUNDS_EXCEEDED");
+      expect(result.error.path).toBe("timeout");
+    }
+  });
 });

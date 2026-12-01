@@ -386,4 +386,115 @@ describe("extractStoredProcedureProposals", () => {
     expect(result.value.map((p) => p.name)).toEqual(["alpha", "zeta"]);
     expect(result.value[1].tables_touched).toEqual(["a", "b"]);
   });
+
+  it("refuses a revoked Proxy instead of throwing", () => {
+    const revoked = Proxy.revocable({ now: (): number => 0 }, {});
+    revoked.revoke();
+    const result = readExtractStoredProcedureOptions(revoked.proxy);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("HOSTILE_INPUT");
+      expect(result.error.path).toBe("options");
+    }
+  });
+
+  it("refuses unbalanced closing parens and trailing tokens after the body", () => {
+    // A stray `)` after the parameter list must be refused by the scanner,
+    // not clamped back to depth zero.
+    const extraClose = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION f()) AS $b$ BEGIN END $b$;",
+    );
+    expect(extraClose.success).toBe(false);
+    if (!extraClose.success) {
+      expect(extraClose.error).toBeInstanceOf(OntologyCodecError);
+      expect(extraClose.error.code).toBe("MALFORMED_ONTOLOGY");
+      expect(extraClose.error.path).toBe("sql");
+    }
+    // A second dollar-quoted block after the body is arbitrary trailing
+    // input, not an ignored extra body.
+    const secondBody = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION f() AS $b$ BEGIN END $b$ $x$ DROP TABLE t $x$;",
+    );
+    expect(secondBody.success).toBe(false);
+    if (!secondBody.success) {
+      expect(secondBody.error).toBeInstanceOf(OntologyCodecError);
+      expect(secondBody.error.code).toBe("MALFORMED_ONTOLOGY");
+      expect(secondBody.error.path).toBe("sql");
+    }
+    // Tokens after the single body are unconsumed input: refused.
+    const trailingTokens = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION f() AS $b$ BEGIN END $b$ LANGUAGE plpgsql;",
+    );
+    expect(trailingTokens.success).toBe(false);
+    if (!trailingTokens.success) {
+      expect(trailingTokens.error).toBeInstanceOf(OntologyCodecError);
+      expect(trailingTokens.error.code).toBe("MALFORMED_ONTOLOGY");
+      expect(trailingTokens.error.path).toBe("sql");
+    }
+  });
+
+  it("does not tokenize body comments as table-touching clauses", () => {
+    const sql = [
+      "CREATE FUNCTION sneaky() AS $b$",
+      "BEGIN",
+      "  -- FROM secret_table",
+      "  /* FROM secret_table2 */",
+      "  UPDATE public.real_table SET x = 1;",
+      "END $b$;",
+    ].join("\n");
+    const result = extractStoredProcedureProposals("test", sql);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.value).toHaveLength(1);
+    expect(result.value[0].tables_touched).toEqual(["real_table"]);
+    const serialized = serializeStoredProcedureProposalReview(result.value);
+    expect(serialized.success).toBe(true);
+    if (!serialized.success) return;
+    expect(serialized.value).not.toContain("secret");
+  });
+
+  it("collects every table in comma-separated table lists", () => {
+    const truncate = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION wiper() AS $b$ BEGIN TRUNCATE TABLE alpha_t, beta_t; END $b$;",
+    );
+    expect(truncate.success).toBe(true);
+    if (!truncate.success) return;
+    expect(truncate.value[0].tables_touched).toEqual(["alpha_t", "beta_t"]);
+
+    const fromList = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION reader() AS $b$ BEGIN SELECT * FROM one_t AS a, two_t AS b; END $b$;",
+    );
+    expect(fromList.success).toBe(true);
+    if (!fromList.success) return;
+    expect(fromList.value[0].tables_touched).toEqual(["one_t", "two_t"]);
+
+    const bareAlias = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION scanner() AS $b$ BEGIN SELECT * FROM orders_t o, customers_t c WHERE o.cid = c.id; END $b$;",
+    );
+    expect(bareAlias.success).toBe(true);
+    if (!bareAlias.success) return;
+    expect(bareAlias.value[0].tables_touched).toEqual([
+      "customers_t",
+      "orders_t",
+    ]);
+
+    // A detected list that cannot be parsed is refused, never truncated.
+    const malformed = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION broken() AS $b$ BEGIN TRUNCATE TABLE alpha_t, 9bad; END $b$;",
+    );
+    expect(malformed.success).toBe(false);
+    if (!malformed.success) {
+      expect(malformed.error).toBeInstanceOf(OntologyCodecError);
+      expect(malformed.error.code).toBe("MALFORMED_ONTOLOGY");
+      expect(malformed.error.path).toBe("sql");
+    }
+  });
 });

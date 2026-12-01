@@ -9,6 +9,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
+import { types as utilTypes } from "node:util";
 import {
   err,
   ok,
@@ -20,6 +21,7 @@ import {
   compareCodePoint,
 } from "../../core/OntologyCodec.js";
 import {
+  MAX_PARSE_BUDGET_MS,
   MAX_PROPOSALS,
   refusePollutingOwnKeys,
 } from "../../core/LinkProposals.js";
@@ -183,18 +185,34 @@ async function readRoutineFilePinned(
 export async function readStoredProcedureProposalsFromNode(
   options: ReadStoredProcedureProposalsOptions,
 ): Promise<Result<readonly StoredProcedureProposal[], OntologyCodecError>> {
+  // `Array.isArray` performs reflection that can THROW (e.g. on a revoked
+  // Proxy): wrap it so a hostile options bag becomes a typed refusal, never
+  // an escaping exception or rejected promise.
+  let optionsIsArray: boolean;
+  try {
+    optionsIsArray = Array.isArray(options);
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "readStoredProcedureProposalsFromNode.options",
+        `Array.isArray(options) threw during reflection: ${detail}`,
+      ),
+    );
+  }
   if (
     options === null ||
     options === undefined ||
     typeof options !== "object" ||
-    Array.isArray(options)
+    optionsIsArray
   ) {
     return hostile(
       "readStoredProcedureProposalsFromNode.options",
       `readStoredProcedureProposalsFromNode.options must be a plain object, not ${
         options === null || options === undefined
           ? "null or undefined"
-          : Array.isArray(options)
+          : optionsIsArray
             ? "an array"
             : typeof options
       }`,
@@ -261,16 +279,74 @@ export async function readStoredProcedureProposalsFromNode(
       ),
     );
   }
-  let fileCount: number;
+  // A Proxy around an array can trap ordinary property reads: reporting a
+  // truncated `length` silently omits paths. Proxied arrays are therefore
+  // refused outright, and `length` is read through its OWN property
+  // descriptor inside try/catch, never by ordinary property access.
+  let filesIsProxy: boolean;
   try {
-    fileCount = (files as unknown[]).length;
+    filesIsProxy = utilTypes.isProxy(files);
   } catch (cause) {
     const detail = cause instanceof Error ? cause.message : String(cause);
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         "files",
-        `reading files.length threw during reflection: ${detail}`,
+        `proxy detection for files threw during reflection: ${detail}`,
+      ),
+    );
+  }
+  if (filesIsProxy) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "files",
+        "files must not be a Proxy (descriptor-only reads are required)",
+      ),
+    );
+  }
+  let lengthDesc: PropertyDescriptor | undefined;
+  try {
+    lengthDesc = Object.getOwnPropertyDescriptor(files, "length");
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "files",
+        `reading the files length descriptor threw during reflection: ${detail}`,
+      ),
+    );
+  }
+  if (lengthDesc === undefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "files",
+        "files must be a dense non-empty array with an own length",
+      ),
+    );
+  }
+  if (lengthDesc.get !== undefined || lengthDesc.set !== undefined) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "files",
+        "files length must be a plain own value, not an accessor",
+      ),
+    );
+  }
+  const fileCount = lengthDesc.value;
+  if (
+    typeof fileCount !== "number" ||
+    !Number.isInteger(fileCount) ||
+    fileCount < 0
+  ) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "files",
+        "files length must be a non-negative integer",
       ),
     );
   }
@@ -402,9 +478,71 @@ export async function readStoredProcedureProposalsFromNode(
   const clockValidation = readExtractStoredProcedureOptions(clockOptions);
   if (!clockValidation.success) return clockValidation;
 
+  // One wall-clock deadline governs the WHOLE adapter operation: file reads,
+  // per-file parsing, and merging all share MAX_PARSE_BUDGET_MS measured
+  // from this moment. (Per-file extractions must NOT each start a fresh
+  // parse clock: that would let a multi-file request spend the full budget
+  // per file and exceed the stated deadline.)
+  const rawClock: () => number =
+    typeof now === "function" ? (now as () => number) : Date.now;
+  let startMs: number;
+  try {
+    startMs = rawClock();
+  } catch {
+    return hostile(
+      "timeout",
+      "the injected clock threw while reading the start time",
+    );
+  }
+  if (!Number.isFinite(startMs)) {
+    return hostile(
+      "timeout",
+      "the injected clock returned a non-finite start time",
+    );
+  }
+  const deadlineCheck = (): Result<null, OntologyCodecError> => {
+    let elapsedAt: number;
+    try {
+      elapsedAt = rawClock();
+    } catch {
+      return hostile(
+        "timeout",
+        "the injected clock threw while reading the time budget",
+      );
+    }
+    if (
+      !Number.isFinite(elapsedAt) ||
+      elapsedAt - startMs > MAX_PARSE_BUDGET_MS
+    ) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "timeout",
+          `the extraction operation exceeded the shared parse budget (${MAX_PARSE_BUDGET_MS} ms)`,
+        ),
+      );
+    }
+    return ok(null);
+  };
+  // Shared extraction clock: the core's `buildClock` calls `now()` once per
+  // extraction to fix the budget origin, so the FIRST call of each
+  // extraction returns the adapter's start time and every later call
+  // returns the live shared time. Elapsed time therefore accumulates across
+  // files instead of restarting per file.
+  let clockPrimed = false;
+  const sharedNow = (): number => {
+    if (!clockPrimed) {
+      clockPrimed = true;
+      return startMs;
+    }
+    return rawClock();
+  };
+
   const contents: string[] = [];
   const budget = { total: 0 };
   for (const filePath of filePaths) {
+    const readDeadline = deadlineCheck();
+    if (!readDeadline.success) return readDeadline;
     const readResult = await readRoutineFilePinned(filePath, budget);
     if (!readResult.success) return readResult;
     contents.push(readResult.value);
@@ -413,11 +551,13 @@ export async function readStoredProcedureProposalsFromNode(
   const proposals: StoredProcedureProposal[] = [];
   const routineNames = new Set<string>();
   for (const content of contents) {
-    const extracted = extractStoredProcedureProposals(
-      resolvedSource,
-      content,
-      clockValidation.value,
-    );
+    const parseDeadline = deadlineCheck();
+    if (!parseDeadline.success) return parseDeadline;
+    clockPrimed = false;
+    const extracted = extractStoredProcedureProposals(resolvedSource, content, {
+      now: sharedNow,
+      useCustomClock: clockValidation.value.useCustomClock,
+    });
     if (!extracted.success) return extracted;
     for (const proposal of extracted.value) {
       if (routineNames.has(proposal.name)) {
@@ -442,6 +582,9 @@ export async function readStoredProcedureProposalsFromNode(
       }
     }
   }
+
+  const finalDeadline = deadlineCheck();
+  if (!finalDeadline.success) return finalDeadline;
 
   return ok([...proposals].sort((a, b) => compareCodePoint(a.name, b.name)));
 }

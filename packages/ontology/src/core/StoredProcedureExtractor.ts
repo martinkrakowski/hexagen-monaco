@@ -58,6 +58,72 @@ const PARAM_MODES: ReadonlySet<string> = new Set([
   "VARIADIC",
 ]);
 
+/**
+ * Words that may legitimately follow a table reference inside a routine body
+ * (clause keywords and common procedural words). A bare word outside this set
+ * is treated as a table alias; a bare word inside it is left for the main
+ * clause scan.
+ */
+const CLAUSE_KEYWORDS: ReadonlySet<string> = new Set([
+  "AND",
+  "AS",
+  "ASC",
+  "BEGIN",
+  "BY",
+  "CASE",
+  "CROSS",
+  "DELETE",
+  "DESC",
+  "ELSE",
+  "END",
+  "EXCEPT",
+  "EXECUTE",
+  "FETCH",
+  "FOR",
+  "FROM",
+  "FULL",
+  "GROUP",
+  "HAVING",
+  "IF",
+  "IN",
+  "INNER",
+  "INSERT",
+  "INTERSECT",
+  "INTO",
+  "IS",
+  "JOIN",
+  "LEFT",
+  "LIMIT",
+  "LOOP",
+  "MERGE",
+  "NATURAL",
+  "NOT",
+  "NULL",
+  "OFFSET",
+  "ON",
+  "OR",
+  "ORDER",
+  "OUTER",
+  "PERFORM",
+  "RAISE",
+  "RETURN",
+  "RETURNING",
+  "RIGHT",
+  "SELECT",
+  "SET",
+  "TABLE",
+  "THEN",
+  "TRUNCATE",
+  "UNION",
+  "UPDATE",
+  "USING",
+  "VALUES",
+  "WHEN",
+  "WHERE",
+  "WHILE",
+  "WITH",
+]);
+
 // ---------------------------------------------------------------------------
 // AST + options
 // ---------------------------------------------------------------------------
@@ -108,20 +174,25 @@ export function readExtractStoredProcedureOptions(
   options: unknown,
 ): Result<ExtractStoredProcedureOptions> {
   if (options === undefined) return ok({});
-  if (
-    options === null ||
-    typeof options !== "object" ||
-    Array.isArray(options)
-  ) {
+  // `Array.isArray` performs reflection that can THROW (e.g. on a revoked
+  // Proxy): wrap it so a hostile bag becomes a typed refusal, never an
+  // escaping exception.
+  let optionsIsArray: boolean;
+  try {
+    optionsIsArray = Array.isArray(options);
+  } catch {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      "reflection threw while inspecting options (hostile or revoked Proxy)",
+    );
+  }
+  if (options === null || typeof options !== "object" || optionsIsArray) {
     return fail(
       "HOSTILE_INPUT",
       "options",
       `options must be a plain object, not ${
-        options === null
-          ? "null"
-          : Array.isArray(options)
-            ? "an array"
-            : typeof options
+        options === null ? "null" : optionsIsArray ? "an array" : typeof options
       }`,
     );
   }
@@ -282,7 +353,16 @@ function stripCommentsAndSplit(sql: string): Result<string[]> {
         );
       }
     } else if (c === ")") {
-      depth = Math.max(0, depth - 1);
+      // An unmatched closing parenthesis is malformed SQL: refuse it instead
+      // of clamping depth back to zero (which would accept unbalanced input).
+      if (depth === 0) {
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "unbalanced closing parenthesis in SQL input",
+        );
+      }
+      depth--;
     } else if (c === ";" && depth === 0) {
       statements.push(current);
       current = "";
@@ -337,10 +417,12 @@ interface Token {
 }
 
 /**
- * Tokenize one SQL statement. Dollar-quoted blocks become a single `dollar`
- * token carrying the raw body text; literal contents are dropped. When
- * `dropDollarBodies` is true (body scanning) the dollar contents are skipped
- * entirely.
+ * Tokenize one SQL statement or routine body. `--` line comments and
+ * `/* ... `*`/` block comments are skipped (outside literals and dollar-quoted
+ * blocks) so a comment can never be tokenized as a table-touching clause.
+ * Dollar-quoted blocks become a single `dollar` token carrying the raw body
+ * text; literal contents are dropped. When `dropDollarBodies` is true (body
+ * scanning) the dollar contents are skipped entirely.
  */
 function tokenize(
   statement: string,
@@ -353,6 +435,24 @@ function tokenize(
     const c = statement[i];
     if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f") {
       i++;
+      continue;
+    }
+    if (c === "-" && statement[i + 1] === "-") {
+      // Line comment: skipped entirely so its text is never tokenized as a
+      // table-touching clause or echoed anywhere.
+      while (i < len && statement[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && statement[i + 1] === "*") {
+      const end = statement.indexOf("*/", i + 2);
+      if (end === -1) {
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "unterminated block comment in SQL statement",
+        );
+      }
+      i = end + 2;
       continue;
     }
     if (c === "'") {
@@ -670,12 +770,30 @@ function parseRoutineHeader(tokens: readonly Token[]): Result<RoutineHeader> {
   const close = expectPunct(")");
   if (!close.success) return close;
 
-  // Routine body: the (single) trailing dollar-quoted block. Its contents are
-  // carried for table scanning only and are never echoed.
+  // Routine body: the parser must consume a complete routine header and
+  // exactly ONE dollar-quoted body, with no tokens after it. Arbitrary
+  // trailing tokens (including a second dollar-quoted block) are refused
+  // rather than ignored. Body contents are carried for table scanning only
+  // and are never echoed.
   let body: string | undefined;
   for (; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t.kind === "dollar" && t.body !== undefined) body = t.body;
+    if (t.kind !== "dollar") continue;
+    if (body !== undefined) {
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        "routine must contain exactly one dollar-quoted body",
+      );
+    }
+    body = t.body;
+    if (i !== tokens.length - 1) {
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        "unexpected tokens after the routine body",
+      );
+    }
   }
   return ok({ name, kind, parameters, body });
 }
@@ -752,6 +870,59 @@ function collectTouchedTables(body: string): Result<readonly string[]> {
       }
       return ok(parts);
     };
+    // Consume an optional table alias (`AS <name>` or a bare non-keyword
+    // word). A malformed `AS` alias is a refusal, never a silent drop.
+    const skipAlias = (): Result<null> => {
+      if (isWord(tokens[i]) && tokens[i].upper === "AS") {
+        if (!isWord(tokens[i + 1])) {
+          return fail(
+            "MALFORMED_ONTOLOGY",
+            "sql",
+            "table alias after AS must be an identifier",
+          );
+        }
+        const aliasCheck = checkIdentifier(tokens[i + 1].text);
+        if (!aliasCheck.success) return aliasCheck;
+        i += 2;
+        return ok(null);
+      }
+      if (isWord(tokens[i]) && !CLAUSE_KEYWORDS.has(tokens[i].upper)) {
+        const aliasCheck = checkIdentifier(tokens[i].text);
+        if (aliasCheck.success) i++;
+        // A bare word that is not a valid identifier is left for the main
+        // clause scan, as before.
+      }
+      return ok(null);
+    };
+    // After a clause's table: consume an optional alias, then every
+    // comma-separated list item as an additional touched table. A detected
+    // list that cannot be parsed is refused rather than silently returning
+    // an incomplete proposal.
+    const readListTail = (): Result<null> => {
+      const alias = skipAlias();
+      if (!alias.success) return alias;
+      while (isPunct(tokens[i], ",")) {
+        i++;
+        if (!isWord(tokens[i])) {
+          return fail(
+            "MALFORMED_ONTOLOGY",
+            "sql",
+            "comma-separated table list item is not a table name",
+          );
+        }
+        const table = readIdentifier();
+        if (!table.success) return table;
+        const pushed = pushTable(table.value);
+        if (!pushed.success) return pushed;
+        const aliasResult = skipAlias();
+        if (!aliasResult.success) return aliasResult;
+      }
+      // Leave `i` on the last consumed token: the main loop's increment
+      // advances past exactly one token per `continue`, so the next
+      // unconsumed token (e.g. JOIN, WHERE) is processed, not skipped.
+      i--;
+      return ok(null);
+    };
     const upper = t.upper;
     if (upper === "FROM") {
       // Handled together with DELETE FROM below; bare FROM is a table source.
@@ -767,6 +938,8 @@ function collectTouchedTables(body: string): Result<readonly string[]> {
       if (!table.success) return table;
       const pushed = pushTable(table.value);
       if (!pushed.success) return pushed;
+      const fromTail = readListTail();
+      if (!fromTail.success) return fromTail;
       continue;
     }
     if (upper === "JOIN") {
@@ -775,6 +948,8 @@ function collectTouchedTables(body: string): Result<readonly string[]> {
       if (!table.success) return table;
       const pushed = pushTable(table.value);
       if (!pushed.success) return pushed;
+      const joinTail = readListTail();
+      if (!joinTail.success) return joinTail;
       continue;
     }
     if (
@@ -810,6 +985,8 @@ function collectTouchedTables(body: string): Result<readonly string[]> {
       if (!table.success) return table;
       const pushed = pushTable(table.value);
       if (!pushed.success) return pushed;
+      const verbTail = readListTail();
+      if (!verbTail.success) return verbTail;
       continue;
     }
     // Any other body word is discarded.
