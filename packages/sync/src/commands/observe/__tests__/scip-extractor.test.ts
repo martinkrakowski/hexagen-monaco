@@ -410,6 +410,33 @@ describe("createScipPythonExtractor hostile input", () => {
     });
     expect(result.collected).toBe(false);
     if (!result.collected) expect(result.code).toBe("BOUNDS_EXCEEDED");
+    // A non-finite budget is refused rather than silently disabling the guard.
+    const nan = extractScipPythonEdges(decoded.index, {
+      now: () => 0,
+      start: 0,
+      maxMs: Number.NaN,
+    });
+    expect(nan.collected).toBe(false);
+    // A deadline that passes only at the very last check (after the sort).
+    let total = 0;
+    extractScipPythonEdges(decoded.index, {
+      now: () => {
+        total += 1;
+        return 0;
+      },
+      start: 0,
+      maxMs: 10,
+    });
+    let seen = 0;
+    const lastMinute = extractScipPythonEdges(decoded.index, {
+      now: () => {
+        seen += 1;
+        return seen === total ? 1_000 : 0;
+      },
+      start: 0,
+      maxMs: 10,
+    });
+    expect(lastMinute.collected).toBe(false);
     // Without a clock the same index extracts normally.
     expect(extractScipPythonEdges(decoded.index).collected).toBe(true);
   });

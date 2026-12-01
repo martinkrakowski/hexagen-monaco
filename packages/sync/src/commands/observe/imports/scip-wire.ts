@@ -786,6 +786,16 @@ export function extractScipPythonEdges(
       "injected clock threw",
     );
   }
+  if (
+    (clockMaxMs !== undefined && !Number.isFinite(clockMaxMs)) ||
+    (clockStart !== undefined && !Number.isFinite(clockStart))
+  ) {
+    return refusal(
+      "HOSTILE_INPUT",
+      "scip-edges-options",
+      "deadline options must be finite numbers",
+    );
+  }
   /** A refusal once the deadline has passed, otherwise undefined. */
   const deadlineRefusal = (): ExtractorRefusal | undefined => {
     if (
@@ -813,6 +823,7 @@ export function extractScipPythonEdges(
     return undefined;
   };
 
+  let occurrenceTicks = 0;
   const indexRecord = checkedIndex.value;
   const metadataRead = readOwnProperty(indexRecord, "metadata", "scip-index");
   if (!metadataRead.ok) return metadataRead;
@@ -928,6 +939,10 @@ export function extractScipPythonEdges(
       }
     }
     for (const occ of occurrencesRead.value) {
+      if ((++occurrenceTicks & 0x3ff) === 0) {
+        const timeUp = deadlineRefusal();
+        if (timeUp !== undefined) return timeUp;
+      }
       if (occ === null || typeof occ !== "object" || Array.isArray(occ)) {
         return refusal(
           "HOSTILE_INPUT",
@@ -992,6 +1007,10 @@ export function extractScipPythonEdges(
     );
     if (!occurrencesRead.ok) return occurrencesRead;
     for (const occ of occurrencesRead.value) {
+      if ((++occurrenceTicks & 0x3ff) === 0) {
+        const timeUp = deadlineRefusal();
+        if (timeUp !== undefined) return timeUp;
+      }
       const occRecord = occ as Record<string, unknown>;
       const symbolRead = readOwnProperty(
         occRecord,
@@ -1056,5 +1075,7 @@ export function extractScipPythonEdges(
       cmp(a.specifier, b.specifier) ||
       cmp(a.reason, b.reason),
   );
+  const sortedRefusal = deadlineRefusal();
+  if (sortedRefusal !== undefined) return sortedRefusal;
   return { collected: true, edges, unresolved };
 }
