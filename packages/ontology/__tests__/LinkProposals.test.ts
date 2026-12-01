@@ -434,12 +434,13 @@ describe("LinkProposals", () => {
     const getterResult = decode(withGetter);
     expectErr(getterResult, "HOSTILE_INPUT", "snapshot.source");
 
-    // Proxy: the fail-closed detector refuses before any reflection.
+    // Proxy: the fail-closed detector refuses before any reflection — the
+    // gate now runs at the root own-key probe, before the first field read.
     const proxied = new Proxy({ source: "s", tables: [] }, {});
     const proxyResult = decodeSchemaSnapshot(proxied, {
       isProxy: (value) => value === proxied,
     });
-    expectErr(proxyResult, "HOSTILE_INPUT", "snapshot.source");
+    expectErr(proxyResult, "HOSTILE_INPUT", "snapshot");
 
     // Missing detector fails closed at the options boundary now.
     const noDetector = decodeSchemaSnapshot({ source: "s", tables: [] }, {});
