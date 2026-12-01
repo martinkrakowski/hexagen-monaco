@@ -11,12 +11,15 @@ import { readFileSync } from "node:fs";
 import { types } from "node:util";
 import {
   MAX_ACTIONS,
+  MAX_ENTITIES,
+  MAX_ENUM_VALUES,
   MAX_OBJECT_FIELDS,
   MAX_SERIALIZE_NODES,
   OntologyCodecError,
   compileMcpKineticTools,
   createMcpKineticToolEmitter,
   decodeOntologySource,
+  type McpKineticToolTargetOptions,
   type OntologyDocument,
   normalizeOntologyAst,
   serializeOntologyAst,
@@ -914,5 +917,220 @@ describe("McpKineticToolTarget — fail-closed refusals", () => {
     expect(
       compileMcpKineticTools(empty, { isProxy: types.isProxy }).success,
     ).toBe(true);
+  });
+
+  it("refuses_non_object_and_revoked_proxy_options_with_HOSTILE_INPUT", () => {
+    const doc = markValidated(kineticDoc([]));
+    for (const bad of [undefined, null, 42, "options", [], [{}]]) {
+      expectErr(
+        compileMcpKineticTools(
+          doc,
+          bad as unknown as McpKineticToolTargetOptions,
+        ),
+        "HOSTILE_INPUT",
+      );
+      // Emitted nothing — the emitter surfaces the same refusal per-emit.
+      expectErr(
+        createMcpKineticToolEmitter(
+          bad as unknown as McpKineticToolTargetOptions,
+        ).emit(doc),
+        "HOSTILE_INPUT",
+      );
+    }
+    // A REVOKED Proxy as the options bag is refused (any probe throws).
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expectErr(
+      compileMcpKineticTools(
+        doc,
+        proxy as unknown as McpKineticToolTargetOptions,
+      ),
+      "HOSTILE_INPUT",
+    );
+  });
+
+  it("refuses_accessor_options_without_invoking_getter_with_HOSTILE_INPUT", () => {
+    const doc = markValidated(kineticDoc([]));
+    let getterInvoked = false;
+    for (const key of ["isProxy", "profile"] as const) {
+      const bag: Record<string, unknown> = {};
+      Object.defineProperty(bag, key, {
+        enumerable: true,
+        get() {
+          getterInvoked = true;
+          throw new Error("getter must never be invoked");
+        },
+      });
+      expectErr(
+        compileMcpKineticTools(
+          doc,
+          bag as unknown as McpKineticToolTargetOptions,
+        ),
+        "HOSTILE_INPUT",
+      );
+      expect(getterInvoked).toBe(false);
+      expectErr(
+        createMcpKineticToolEmitter(
+          bag as unknown as McpKineticToolTargetOptions,
+        ).emit(doc),
+        "HOSTILE_INPUT",
+      );
+      expect(getterInvoked).toBe(false);
+    }
+  });
+
+  it("refuses_throwing_reflection_options_without_echoing_the_trap_error", () => {
+    // A hostile options Proxy whose `getOwnPropertyDescriptor` trap throws
+    // must be refused as HOSTILE_INPUT, and the refusal message must be a
+    // generic reflection-failure message — the thrown value's text (which
+    // the attacker controls) is never echoed back.
+    const doc = markValidated(kineticDoc([]));
+    const SECRET = "SECRET-credential-material-0xDEADBEEF";
+    const bag = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw new Error(`${SECRET} leaked from the descriptor trap`);
+        },
+      },
+    );
+    const direct = expectErr(
+      compileMcpKineticTools(
+        doc,
+        bag as unknown as McpKineticToolTargetOptions,
+      ),
+      "HOSTILE_INPUT",
+    );
+    expect(direct.message).not.toContain(SECRET);
+    expect(direct.message).toContain("reflection threw");
+    const viaEmitter = expectErr(
+      createMcpKineticToolEmitter(
+        bag as unknown as McpKineticToolTargetOptions,
+      ).emit(doc),
+      "HOSTILE_INPUT",
+    );
+    expect(viaEmitter.message).not.toContain(SECRET);
+    expect(viaEmitter.message).toContain("reflection threw");
+  });
+
+  it("refuses_polluting_options_keys_with_PROTOTYPE_POLLUTION", () => {
+    const doc = markValidated(kineticDoc([]));
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      const bag: Record<string, unknown> = { isProxy: types.isProxy };
+      Object.defineProperty(bag, key, {
+        value: {},
+        enumerable: true,
+        writable: true,
+      });
+      const result = compileMcpKineticTools(
+        doc,
+        bag as unknown as McpKineticToolTargetOptions,
+      );
+      expectErr(result, "PROTOTYPE_POLLUTION");
+      if (result.success) return;
+      expect((result.error as OntologyCodecError).path).toBe("options");
+    }
+  });
+
+  it("refuses_unknown_options_keys_with_HOSTILE_INPUT", () => {
+    const doc = markValidated(kineticDoc([]));
+    const stringKey: { isProxy: typeof types.isProxy; extra: string } = {
+      isProxy: types.isProxy,
+      extra: "nope",
+    };
+    expectErr(
+      compileMcpKineticTools(
+        doc,
+        stringKey as unknown as McpKineticToolTargetOptions,
+      ),
+      "HOSTILE_INPUT",
+    );
+    const symbolKey: Record<PropertyKey, unknown> = {
+      isProxy: types.isProxy,
+    };
+    const marker = Symbol("poison");
+    Object.defineProperty(symbolKey, marker, {
+      value: true,
+      enumerable: true,
+      writable: true,
+    });
+    expectErr(
+      compileMcpKineticTools(
+        doc,
+        symbolKey as unknown as McpKineticToolTargetOptions,
+      ),
+      "HOSTILE_INPUT",
+    );
+  });
+
+  it("refuses_unknown_profile_with_HOSTILE_INPUT", () => {
+    const doc = markValidated(kineticDoc([]));
+    const result = compileMcpKineticTools(doc, {
+      isProxy: types.isProxy,
+      profile: "aggressive" as never,
+    });
+    expectErr(result, "HOSTILE_INPUT");
+    if (result.success) return;
+    expect((result.error as OntologyCodecError).path).toBe("options.profile");
+  });
+
+  it("refuses_read_only_profile_on_kinetic_emitters_with_UNSUPPORTED_TYPE", () => {
+    const doc = decodeFixture();
+    const direct = compileMcpKineticTools(doc, {
+      isProxy: types.isProxy,
+      profile: "read-only",
+    });
+    expectErr(direct, "UNSUPPORTED_TYPE");
+    if (direct.success) return;
+    expect((direct.error as OntologyCodecError).path).toBe("options.profile");
+    // Emitting nothing: the emitter surfaces the same refusal per-emit.
+    const viaEmitter = createMcpKineticToolEmitter({
+      isProxy: types.isProxy,
+      profile: "read-only",
+    }).emit(doc);
+    expectErr(viaEmitter, "UNSUPPORTED_TYPE");
+    if (viaEmitter.success) return;
+    expect((viaEmitter.error as OntologyCodecError).path).toBe(
+      "options.profile",
+    );
+  });
+
+  it("refuses_long_leaf_arrays_exhausting_MAX_SERIALIZE_NODES_with_BOUNDS_EXCEEDED", () => {
+    // MAX_ENTITIES entities (64), each carrying ONE enum leaf array of
+    // MAX_ENUM_VALUES - 1 strings — every individual array is inside its
+    // per-array bound, yet the cumulative per-element charges in
+    // copyLeafArray exhaust MAX_SERIALIZE_NODES (2048). The odd length
+    // shifts the alignment so the budget is exhausted on an ELEMENT bump,
+    // not on an array-path bump.
+    const doc = markValidated({
+      schema_version: "1.0",
+      access: { roles: { owner: ["general"] } },
+      entities: Array.from({ length: MAX_ENTITIES }, (_, i) => ({
+        name: `Entity_${i}`,
+        sensitivity_group: "general",
+        identity_keys: [],
+        properties: {
+          status: {
+            type: "enum",
+            enum_values: Array.from(
+              { length: MAX_ENUM_VALUES - 1 },
+              (_, j) => `value_${j}`,
+            ),
+          },
+        },
+      })),
+      links: [],
+      kinetic_actions: [],
+    } as unknown as OntologyDocument);
+    let error: OntologyCodecError | undefined;
+    try {
+      normalizeOntologyAst(doc);
+    } catch (caught) {
+      error = caught as OntologyCodecError;
+    }
+    expect(error).toBeInstanceOf(OntologyCodecError);
+    expect(error?.code).toBe("BOUNDS_EXCEEDED");
+    // The failure is charged against an ELEMENT path, not the array path.
+    expect(error?.path).toContain("enum_values[");
   });
 });

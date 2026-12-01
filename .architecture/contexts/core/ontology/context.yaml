@@ -118,6 +118,20 @@ layers:
       - CertifiedElementBlastEntry
       - ChangeConsequence
       - ChangeConsequenceKind
+      - evaluateBlastRadiusPolicy
+      - serializeBlastRadiusVerdict
+      - MAX_OVERRIDES
+      - MAX_POLICY_BUDGET_MS
+      - BlastRadiusPolicyOptions
+      - SerializeBlastRadiusVerdictOptions
+      - BlastRadiusVerdict
+      - BlastRadiusVerdictStatus
+      - BlastRadiusBlockKind
+      - BlastRadiusOverride
+      - BlastRadiusBlockEntry
+      - BlastRadiusReportedEntry
+      - BlastRadiusAuditEntry
+      - BlastRadiusAuditLogPort
   infrastructure:
     adapters:
       - decodeOntologyFromNode
