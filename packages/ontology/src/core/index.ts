@@ -40,4 +40,5 @@ export * from "./OntologyMigration.js";
 export * from "./SourceChangeDetection.js";
 export * from "./WorkOrderTarget.js";
 export * from "./EntityProposals.js";
+export * from "./SqlDdlReader.js";
 export * from "./OntologyChangePlan.js";
