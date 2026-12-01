@@ -780,3 +780,230 @@ describe("hostile and malformed inputs", () => {
     ]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// D15: explicit unknown-edge semantics
+// ---------------------------------------------------------------------------
+
+describe("evaluateBlastRadiusPolicy coverage (D15)", () => {
+  it("produces no unknown_edge entries and omits requires_human_sign_off for covered-only coverage", () => {
+    const verdict = evaluated(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: { py: "covered", ts: "covered" },
+    });
+    expect(verdict.reported.some((e) => e.category === "unknown_edge")).toBe(
+      false,
+    );
+    expect(verdict.requires_human_sign_off).toBeUndefined();
+    // Byte-stability: the serialized JSON has no sign-off key.
+    expect(serialized(verdict)).not.toContain("requires_human_sign_off");
+  });
+
+  it("emits unknown_edge entries for partial and none coverage, sorted by name, with sign-off", () => {
+    const verdict = evaluated(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: { go: "none", py: "partial", ts: "covered" },
+    });
+    expect(verdict.verdict).toBe("reported");
+    const unknown = verdict.reported.filter(
+      (entry) => entry.category === "unknown_edge",
+    );
+    expect(unknown).toEqual([
+      { category: "unknown_edge", name: "go", change_kind: "none" },
+      { category: "unknown_edge", name: "py", change_kind: "partial" },
+    ]);
+    expect(verdict.requires_human_sign_off).toBe(true);
+    // Deterministic order: unknown_edge entries sort with the rest of
+    // `reported` by (category, name, change_kind).
+    const categories = verdict.reported.map((entry) => entry.category);
+    expect(categories).toEqual([...categories].sort());
+  });
+
+  it("keeps unknown edges out of blocks and round-trips through the serializer", () => {
+    const verdict = evaluated(
+      plan({
+        artefacts: [{ path: "src/api.ts", kind: "modified" }],
+      }),
+      [],
+      { ...EVAL_OPTIONS, coverage: { py: "none" } },
+    );
+    expect(verdict.blocks).toEqual([]);
+    expect(verdict.verdict).toBe("reported");
+    const json = serialized(verdict);
+    expect(json).toContain('"unknown_edge"');
+    expect(JSON.parse(json).requires_human_sign_off).toBe(true);
+    // Round-trip: the serialized verdict re-serialises to identical bytes.
+    const roundTrip = JSON.parse(json) as BlastRadiusVerdict;
+    expect(serialized(roundTrip)).toBe(json);
+  });
+
+  it("refuses hostile or oversized coverage in options", () => {
+    // Null / primitive / array coverage.
+    for (const coverage of [null, "py", 42, [], true]) {
+      const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+        ...EVAL_OPTIONS,
+        coverage,
+      } as never);
+      expect(refused(result)).toBe("HOSTILE_INPUT");
+    }
+    // Proxy coverage.
+    const proxyResult = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: new Proxy({ py: "covered" }, {}),
+    } as never);
+    expect(refused(proxyResult)).toBe("HOSTILE_INPUT");
+    // Accessor property: the getter must never be invoked.
+    const accessor: Record<string, unknown> = {};
+    Object.defineProperty(accessor, "py", {
+      get() {
+        throw new Error("boom");
+      },
+      enumerable: true,
+    });
+    const accessorResult = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: accessor,
+    } as never);
+    expect(refused(accessorResult)).toBe("HOSTILE_INPUT");
+    // Oversized coverage.
+    const big: Record<string, string> = {};
+    for (let i = 0; i < 65; i++) big[`lang${i}`] = "covered";
+    const bigResult = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: big,
+    } as never);
+    expect(refused(bigResult)).toBe("BOUNDS_EXCEEDED");
+  });
+
+  it("refuses a revoked Proxy as coverage instead of throwing", () => {
+    // Regression: Array.isArray ran before proxyGate, so a revoked Proxy
+    // supplied as options.coverage escaped as a TypeError instead of
+    // surfacing as a typed HOSTILE_INPUT refusal.
+    const { proxy, revoke } = Proxy.revocable({ py: "covered" }, {});
+    revoke();
+    const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: proxy,
+    } as never);
+    expect(refused(result)).toBe("HOSTILE_INPUT");
+  });
+
+  it("refuses prototype-pollution keys in coverage", () => {
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      const hostile: Record<string, unknown> = { py: "covered" };
+      Object.defineProperty(hostile, key, {
+        value: "covered",
+        enumerable: true,
+      });
+      const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+        ...EVAL_OPTIONS,
+        coverage: hostile,
+      } as never);
+      expect(refused(result)).toBe("PROTOTYPE_POLLUTION");
+    }
+  });
+
+  it("refuses invalid coverage language key or status", () => {
+    // Empty language key.
+    const emptyKeyResult = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: { "": "covered" },
+    } as never);
+    expect(refused(emptyKeyResult)).toBe("MALFORMED_ONTOLOGY");
+    // Invalid status values.
+    for (const status of ["read", "COVERED", "", 1, true, null]) {
+      const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+        ...EVAL_OPTIONS,
+        coverage: { py: status },
+      } as never);
+      expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
+    }
+  });
+
+  it("never echoes an untrusted coverage status into the refusal message", () => {
+    // Regression: the invalid-status refusal went through `readEnumField`,
+    // whose message includes `safeEcho(value)` — an untrusted value echoed
+    // into CLI-reachable error text. The refusal must name the field and the
+    // allowed statuses only.
+    const hostile = "<script>alert(1)</script>";
+    const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: { py: hostile },
+    } as never);
+    expect(result.success).toBe(false);
+    if (result.success) throw new Error("expected a refusal");
+    expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
+    expect(result.error.message).not.toContain("alert");
+    expect(result.error.message).not.toContain("<script>");
+    expect(result.error.message).toContain("covered, partial, none");
+  });
+
+  it("never echoes an untrusted coverage language key into the refusal path or reason", () => {
+    // Regression: the invalid-status refusal embedded the untrusted language
+    // key in the error path. The path must be fixed and the key must never
+    // reach the message.
+    const hostileKey = "<script>evil</script>";
+    const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: { [hostileKey]: "read" },
+    } as never);
+    expect(result.success).toBe(false);
+    if (result.success) throw new Error("expected a refusal");
+    expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
+    expect(result.error.path).not.toContain("evil");
+    expect(result.error.message).not.toContain("evil");
+    expect(result.error.message).toContain("covered, partial, none");
+  });
+});
+
+describe("serializeBlastRadiusVerdict sign-off (D15)", () => {
+  const verdictWithUnknownEdge = (): BlastRadiusVerdict =>
+    evaluated(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: { py: "partial" },
+    });
+
+  it("refuses inconsistent requires_human_sign_off on verdict", () => {
+    // A verdict carrying unknown_edge entries without sign-off.
+    const missing = verdictWithUnknownEdge() as unknown as Record<
+      string,
+      unknown
+    >;
+    delete missing.requires_human_sign_off;
+    const missingResult = serializeBlastRadiusVerdict(missing, {
+      isProxy: IS_PROXY,
+    });
+    expect(refused(missingResult)).toBe("MALFORMED_ONTOLOGY");
+    // Sign-off present but false / non-boolean.
+    for (const bad of [false, "yes", 1, null]) {
+      const result = serializeBlastRadiusVerdict(
+        { ...verdictWithUnknownEdge(), requires_human_sign_off: bad },
+        { isProxy: IS_PROXY },
+      );
+      expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
+    }
+    // Sign-off true without any unknown_edge entry.
+    const stray = serializeBlastRadiusVerdict(
+      { ...evaluated(REPORTED_ONLY_PLAN), requires_human_sign_off: true },
+      { isProxy: IS_PROXY },
+    );
+    expect(refused(stray)).toBe("MALFORMED_ONTOLOGY");
+  });
+
+  it("refuses an unknown_edge entry whose change_kind is not a coverage status", () => {
+    const result = serializeBlastRadiusVerdict(
+      {
+        ...verdictWithUnknownEdge(),
+        reported: [
+          {
+            category: "unknown_edge",
+            name: "py",
+            change_kind: "covered",
+          },
+        ],
+      },
+      { isProxy: IS_PROXY },
+    );
+    expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
+  });
+});

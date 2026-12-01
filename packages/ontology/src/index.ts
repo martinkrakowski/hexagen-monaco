@@ -377,10 +377,12 @@ export type {
   BlastRadiusReportedEntry,
   BlastRadiusVerdict,
   BlastRadiusVerdictStatus,
+  ExtractorCoverageStatus,
   SerializeBlastRadiusVerdictOptions,
 } from "./core/BlastRadiusPolicy.js";
 export {
   evaluateBlastRadiusPolicy,
+  MAX_COVERAGE_ENTRIES,
   MAX_OVERRIDES,
   MAX_POLICY_BUDGET_MS,
   serializeBlastRadiusVerdict,

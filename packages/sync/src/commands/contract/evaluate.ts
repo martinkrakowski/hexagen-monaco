@@ -98,6 +98,15 @@ export function evaluateContract(input: {
   // `languages[].name` ("Go"): join on the extension.
   if (edges.collected && !edgesComplete(edges)) {
     const unread = new Set(edges.unreadLanguages);
+    // D15: a coverage status other than "covered" preserves the unread state
+    // even when the extension is absent from `unreadLanguages` (e.g. written
+    // by an older writer): "partial" or "none" means the edge list for that
+    // extension cannot be trusted, so its in-slice files stay violations.
+    if (edges.coverage !== undefined) {
+      for (const [ext, status] of Object.entries(edges.coverage)) {
+        if (status !== "covered") unread.add(ext);
+      }
+    }
     for (const f of files) {
       if (!isPathInSlice(slice, f)) continue;
       const ext = extOf(f);
