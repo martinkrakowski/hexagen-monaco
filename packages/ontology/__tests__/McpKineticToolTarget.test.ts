@@ -979,6 +979,40 @@ describe("McpKineticToolTarget — fail-closed refusals", () => {
     }
   });
 
+  it("refuses_throwing_reflection_options_without_echoing_the_trap_error", () => {
+    // A hostile options Proxy whose `getOwnPropertyDescriptor` trap throws
+    // must be refused as HOSTILE_INPUT, and the refusal message must be a
+    // generic reflection-failure message — the thrown value's text (which
+    // the attacker controls) is never echoed back.
+    const doc = markValidated(kineticDoc([]));
+    const SECRET = "SECRET-credential-material-0xDEADBEEF";
+    const bag = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw new Error(`${SECRET} leaked from the descriptor trap`);
+        },
+      },
+    );
+    const direct = expectErr(
+      compileMcpKineticTools(
+        doc,
+        bag as unknown as McpKineticToolTargetOptions,
+      ),
+      "HOSTILE_INPUT",
+    );
+    expect(direct.message).not.toContain(SECRET);
+    expect(direct.message).toContain("reflection threw");
+    const viaEmitter = expectErr(
+      createMcpKineticToolEmitter(
+        bag as unknown as McpKineticToolTargetOptions,
+      ).emit(doc),
+      "HOSTILE_INPUT",
+    );
+    expect(viaEmitter.message).not.toContain(SECRET);
+    expect(viaEmitter.message).toContain("reflection threw");
+  });
+
   it("refuses_polluting_options_keys_with_PROTOTYPE_POLLUTION", () => {
     const doc = markValidated(kineticDoc([]));
     for (const key of ["__proto__", "constructor", "prototype"]) {
