@@ -177,6 +177,13 @@ export {
   type McpKineticToolTargetOptions,
 } from "./core/McpKineticToolTarget.js";
 export {
+  compileMcpTools,
+  createMcpToolEmitter,
+  McpToolEmitter,
+  type McpToolProfile,
+  type McpToolTargetOptions,
+} from "./core/McpToolTarget.js";
+export {
   detectSourceChanges,
   serializeSourceChangeReport,
   MAX_SOURCE_CHANGES,
@@ -212,6 +219,47 @@ export type {
   DiscoveryCommandRunner,
 } from "./core/EntityProposals.js";
 export {
+  checkSampleShapes,
+  deriveOntologyShapes,
+  serializeSampleShapeReport,
+  MAX_RECORDS_PER_FILE,
+  MAX_SHAPE_VIOLATIONS,
+} from "./core/SampleShapeCheck.js";
+export type {
+  CheckSampleShapesOptions,
+  DeriveShapesOptions,
+  EntityShape,
+  EntityShapeCheckSummary,
+  LinkTargetShape,
+  OntologyShapeSet,
+  PropertyShape,
+  SampleShapeReport,
+  SerializeSampleShapeReportOptions,
+  ShapeViolationKind,
+  ShapeViolationSummary,
+} from "./core/SampleShapeCheck.js";
+export {
+  issueCertificate,
+  verifyCertificate,
+  serializeCertificate,
+  serializeCertificateVerification,
+  MAX_CERTIFICATE_CHECKS,
+  MAX_CERTIFICATE_BUDGET_MS,
+  MAX_DIGEST_LENGTH,
+} from "./core/CertificationCertificate.js";
+export type {
+  CertificationCertificate,
+  CertificateCheckName,
+  CertificateCheckRecord,
+  CertificateElementKind,
+  CertificateElementRef,
+  CertificateOptions,
+  CertificateVerificationCheckResult,
+  CertificateVerificationReport,
+  CertificateVerificationStatus,
+  DigestFn,
+} from "./core/CertificationCertificate.js";
+export {
   MAX_DISCOVERY_FILES,
   MAX_DISCOVERY_SOURCE_BYTES,
   parseSqlDdlToSchemaSnapshot,
@@ -222,6 +270,22 @@ export {
 export {
   readSqlDdlSnapshotFromNode,
   type ReadSqlDdlSnapshotOptions,
+} from "./adapters/node/index.js";
+export {
+  extractStoredProcedureProposals,
+  serializeStoredProcedureProposalReview,
+  MAX_NESTING_DEPTH,
+  MAX_ROUTINE_PARAMS,
+  MAX_TOUCHED_TABLES,
+  readExtractStoredProcedureOptions,
+  type ExtractStoredProcedureOptions,
+  type StoredProcedureParameter,
+  type StoredProcedureProposal,
+  type StoredProcedureReviewDocument,
+} from "./core/StoredProcedureExtractor.js";
+export {
+  readStoredProcedureProposalsFromNode,
+  type ReadStoredProcedureProposalsOptions,
 } from "./adapters/node/index.js";
 export type {
   ArtefactBlastEntry,
@@ -261,3 +325,22 @@ export type {
   SupabaseTenancyAccessProposal,
   SupabaseTenancyEvidenceKind,
 } from "./core/SupabaseSourceReader.js";
+export {
+export type {
+  BlastRadiusAuditEntry,
+  BlastRadiusAuditLogPort,
+  BlastRadiusBlockEntry,
+  BlastRadiusBlockKind,
+  BlastRadiusOverride,
+  BlastRadiusPolicyOptions,
+  BlastRadiusReportedEntry,
+  BlastRadiusVerdict,
+  BlastRadiusVerdictStatus,
+  SerializeBlastRadiusVerdictOptions,
+} from "./core/BlastRadiusPolicy.js";
+export {
+  evaluateBlastRadiusPolicy,
+  MAX_OVERRIDES,
+  MAX_POLICY_BUDGET_MS,
+  serializeBlastRadiusVerdict,
+} from "./core/BlastRadiusPolicy.js";
