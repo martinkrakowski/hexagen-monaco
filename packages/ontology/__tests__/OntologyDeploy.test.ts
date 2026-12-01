@@ -2073,7 +2073,10 @@ describe("OntologyDeploy HXO34b", () => {
       );
     assert.ok(dropEntity >= 0 && policyRemovals.length > 0);
     for (const { i } of policyRemovals) {
-      assert.ok(i < dropEntity, "policy removal must run before the table drop");
+      assert.ok(
+        i < dropEntity,
+        "policy removal must run before the table drop",
+      );
     }
     const journal = makeJournal();
     const forward = makeExecutor();
