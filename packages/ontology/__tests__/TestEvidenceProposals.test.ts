@@ -140,6 +140,7 @@ function proposeOk(
 function serializeOk(proposals: readonly unknown[]): string {
   const json = serializeTestRuleProposalReview(
     proposals as Parameters<typeof serializeTestRuleProposalReview>[0],
+    { isProxy },
   );
   assert.equal(json.success, true);
   if (!json.success) throw new Error("unreachable");
@@ -251,6 +252,70 @@ describe("proposeRulesFromTests", () => {
 // ---------------------------------------------------------------------------
 
 describe("literal stripping", () => {
+  it("strips radix, exponent, separator, and BigInt numeric literal forms", () => {
+    const raw = {
+      source: "s",
+      records: [
+        {
+          file: "tests/x.test.ts",
+          title: "tokens survive",
+          assertions: [
+            "hex is 0xDEADBEEF, exp is 1e10, bin is 0b1010, oct is 0o755, big is 1_000n, dec is 1.5e-3",
+          ],
+        },
+      ],
+    };
+    const bundle = decodeOk(raw);
+    const assertion = (
+      bundle.value as unknown as {
+        records: { assertions: string[] }[];
+      }
+    ).records[0]!.assertions[0]!;
+    for (const form of [
+      "0xDEADBEEF",
+      "1e10",
+      "0b1010",
+      "0o755",
+      "1_000n",
+      "1.5e-3",
+    ]) {
+      assert.ok(
+        !assertion.includes(form),
+        `expected ${form} to be stripped, got: ${assertion}`,
+      );
+    }
+    assert.ok(assertion.includes("<number>"));
+  });
+
+  it("never turns a radix literal into a matching identifier token", () => {
+    const doc: OntologyDocument = {
+      schema_version: "1.0",
+      access: { roles: { admin: ["admin"] } },
+      entities: [
+        {
+          name: "xBEEF",
+          sensitivity_group: "internal",
+          identity_keys: [],
+          properties: {},
+        },
+      ],
+      links: [],
+      kinetic_actions: [],
+    };
+    const raw = {
+      source: "s",
+      records: [
+        {
+          file: "tests/x.test.ts",
+          title: "value check",
+          assertions: ["value is 0xBEEF"],
+        },
+      ],
+    };
+    const proposals = proposeOk(doc, raw);
+    assert.equal(proposals.length, 0);
+  });
+
   it("strips quoted strings, numbers, and booleans from assertions", () => {
     const raw = {
       source: "s",
@@ -669,5 +734,157 @@ describe("refusals", () => {
       { now: () => Number.NaN },
     );
     expectErr(nonFiniteProposal, "HOSTILE_INPUT", "now");
+  });
+
+  it("refuses a Proxy-wrapped options object on decode", () => {
+    const detector = (value: unknown): boolean =>
+      typeof value === "object" &&
+      value !== null &&
+      (value as { tagged?: boolean }).tagged === true;
+    const bag = { isProxy: detector, tagged: true };
+    const wrapped = new Proxy(bag as Record<string, unknown>, {});
+    const result = decodeTestEvidenceBundle(bundleRaw(), wrapped as never);
+    expectErr(result, "HOSTILE_INPUT", "decodeTestEvidenceBundle.options");
+  });
+
+  it("refuses colliding NUL-bearing evidence pairs as distinct entries", () => {
+    const raw = {
+      source: "s",
+      records: [
+        {
+          file: "a\u0000b",
+          title: "c UserAccount works",
+          assertions: [],
+        },
+        {
+          file: "a",
+          title: "b\u0000c UserAccount works",
+          assertions: [],
+        },
+      ],
+    };
+    const proposals = proposeOk(sampleDoc(), raw);
+    const entity = proposals.find(
+      (proposal) => proposal.target_name === "UserAccount",
+    );
+    assert.ok(entity);
+    const evidence = entity.evidence as { file: string; title: string }[];
+    assert.equal(evidence.length, 2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Serializer hardening
+// ---------------------------------------------------------------------------
+
+describe("serializeTestRuleProposalReview hardening", () => {
+  function oneProposal(): Record<string, unknown> {
+    return {
+      target_kind: "entity",
+      target_name: "UserAccount",
+      evidence: [{ file: "tests/x.test.ts", title: "UserAccount works" }],
+      status: "pending",
+      provenance: { source: "s", path: "records" },
+    };
+  }
+
+  it("refuses a Proxy-wrapped proposals array", () => {
+    const array = [oneProposal()];
+    const detector = (value: unknown): boolean => value === array;
+    const result = serializeTestRuleProposalReview(array as never, {
+      isProxy: detector,
+    });
+    expectErr(result, "HOSTILE_INPUT", "proposals");
+  });
+
+  it("refuses accessor and throwing properties on proposals without escaping", () => {
+    const accessor = {
+      get target_name() {
+        return "UserAccount";
+      },
+      target_kind: "entity",
+      evidence: [{ file: "f", title: "t" }],
+      status: "pending",
+      provenance: { source: "s", path: "records" },
+    };
+    expectErr(
+      serializeTestRuleProposalReview([accessor] as never, { isProxy }),
+      "HOSTILE_INPUT",
+      "proposals.0.target_name",
+    );
+
+    const throwing = {
+      get target_kind() {
+        throw new Error("boom");
+      },
+      target_name: "UserAccount",
+      evidence: [{ file: "f", title: "t" }],
+      status: "pending",
+      provenance: { source: "s", path: "records" },
+    };
+    const result = serializeTestRuleProposalReview([throwing] as never, {
+      isProxy,
+    });
+    expectErr(result, "HOSTILE_INPUT");
+  });
+
+  it("refuses malformed field types and values in proposals", () => {
+    const badKind = { ...oneProposal(), target_kind: "module" };
+    expectErr(
+      serializeTestRuleProposalReview([badKind] as never, { isProxy }),
+      "MALFORMED_ONTOLOGY",
+      "proposals.0.target_kind",
+    );
+
+    const badStatus = { ...oneProposal(), status: "quantum" };
+    expectErr(
+      serializeTestRuleProposalReview([badStatus] as never, { isProxy }),
+      "MALFORMED_ONTOLOGY",
+      "proposals.0.status",
+    );
+
+    const badEvidence = { ...oneProposal(), evidence: "nope" };
+    expectErr(
+      serializeTestRuleProposalReview([badEvidence] as never, { isProxy }),
+      "MALFORMED_ONTOLOGY",
+      "proposals.0.evidence",
+    );
+
+    const missingProvenance = { ...oneProposal(), provenance: undefined };
+    expectErr(
+      serializeTestRuleProposalReview([missingProvenance] as never, {
+        isProxy,
+      }),
+      "MALFORMED_ONTOLOGY",
+      "proposals.0.provenance",
+    );
+  });
+
+  it("refuses proposals exceeding the proposal bound", () => {
+    const many = Array.from({ length: MAX_PROPOSALS + 1 }, (_, i) => ({
+      ...oneProposal(),
+      target_name: `Entity${i}`,
+    }));
+    expectErr(
+      serializeTestRuleProposalReview(many as never, { isProxy }),
+      "BOUNDS_EXCEEDED",
+      "proposals",
+    );
+  });
+
+  it("refuses missing or hostile serializer options", () => {
+    expectErr(
+      serializeTestRuleProposalReview(
+        [oneProposal()] as never,
+        undefined as never,
+      ),
+      "HOSTILE_INPUT",
+      "serializeTestRuleProposalReview.options",
+    );
+    expectErr(
+      serializeTestRuleProposalReview([oneProposal()] as never, {} as never),
+      "HOSTILE_INPUT",
+      "serializeTestRuleProposalReview.options",
+    );
   });
 });

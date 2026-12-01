@@ -38,6 +38,7 @@ import {
   readBoundedString,
   readDenseArray,
   readOwnDataProperty,
+  proxyGate,
   safeEcho,
 } from "./OntologyCodec.js";
 import {
@@ -145,6 +146,19 @@ export interface ProposeRulesFromTestsOptions {
 // ---------------------------------------------------------------------------
 
 /**
+ * Complete numeric-literal forms: radix prefixes with their digit alphabets
+ * (`0x…`, `0b…`, `0o…`), decimals with optional fraction, exponent, `_`
+ * separators, and the BigInt `n` suffix. The look-around pair keeps the
+ * word-boundary semantics of the previous decimal-only pattern (a digit
+ * embedded in an identifier such as `email2` is NOT a literal) while closing
+ * the gaps a `\b`-anchored pattern cannot cover: there is no word boundary
+ * between the digits of `0xDEADBEEF` and the following `D`, or between `1`
+ * and the exponent letter of `1e10`, so those forms survived the old regex.
+ */
+const NUMERIC_LITERAL_RE =
+  /(?<![A-Za-z0-9_])(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?n?|\.\d[\d_]*(?:[eE][+-]?\d[\d_]*)?n?)(?![A-Za-z0-9_])/g;
+
+/**
  * Drop sample values and literals inside an assertion string BEFORE the value
  * is stored in the decoded AST: quoted strings become `"<string>"`, numbers
  * become `<number>`, booleans become `<boolean>`, nullish literals become
@@ -157,7 +171,7 @@ function stripAssertionLiterals(text: string): string {
     .replace(/`(?:[^`\\]|\\.)*`/g, "`<string>`")
     .replace(/\b(?:true|false)\b/g, "<boolean>")
     .replace(/\b(?:null|undefined)\b/g, "<null>")
-    .replace(/\b\d+(?:\.\d+)?\b/g, "<number>");
+    .replace(NUMERIC_LITERAL_RE, "<number>");
 }
 
 /**
@@ -279,6 +293,17 @@ export function decodeTestEvidenceBundle(
   );
   if (!validatedOptions.success) return validatedOptions;
   const isProxy = validatedOptions.value.isProxy;
+  // The options bag itself is untrusted: `validateOptions` read its fields
+  // through own descriptors, but a TRANSPARENT Proxy around an otherwise
+  // valid bag passes those reads. Now that the detector is safely obtained
+  // from a data descriptor, gate the bag object itself (fail closed: the
+  // refusal contract rejects a Proxy anywhere in `options`).
+  const optionsGate = proxyGate(
+    options,
+    "decodeTestEvidenceBundle.options",
+    isProxy,
+  );
+  if (optionsGate) return err(optionsGate);
   const nowFn = validatedOptions.value.now ?? Date.now;
   const clockResult = buildClock(nowFn);
   if (!clockResult.success) return clockResult;
@@ -478,7 +503,10 @@ interface ProposalAccumulator {
 }
 
 function evidenceKey(evidence: TestRuleEvidence): string {
-  return `${evidence.file}\u0000${evidence.title}`;
+  // Tuple encoding, NOT a NUL join: `readBoundedString` accepts NUL
+  // characters, so `("a\0b", "c")` and `("a", "b\0c")` collide under a NUL
+  // join and one evidence entry would be wrongly deduplicated.
+  return JSON.stringify([evidence.file, evidence.title]);
 }
 
 /**
@@ -676,40 +704,278 @@ function matchToken(
 // serializeTestRuleProposalReview
 // ---------------------------------------------------------------------------
 
+export interface SerializeTestRuleProposalOptions {
+  /** Injected Proxy detector (e.g. `util.types.isProxy`); REQUIRED. */
+  readonly isProxy?: IsProxyDetector;
+}
+
+const TEST_RULE_TARGET_KINDS: ReadonlySet<string> = new Set([
+  "entity",
+  "property",
+  "link",
+  "action",
+]);
+
+const TEST_RULE_STATUSES: ReadonlySet<string> = new Set([
+  "pending",
+  "accepted",
+  "rejected",
+]);
+
 /**
  * Serialise rule proposals into the deterministic, code-point-sorted review
- * JSON at `.architecture/ontology.discovery-review.json`. The output never
- * contains sample values or assertion literals and never mutates
- * `.architecture/ontology.yaml`.
+ * JSON at `.architecture/ontology.discovery-review.json`. The proposals
+ * argument is UNTRUSTED: the array and every nested object are validated with
+ * bounded, descriptor-only reads (Proxy gates, accessor refusals, dense-array
+ * checks, bounds and field-type enforcement) before anything is projected, so
+ * neither a hostile Proxy trap nor a throwing accessor can escape the
+ * `Result` contract, and only allow-listed field values can reach the output.
+ * The output never contains sample values or assertion literals and never
+ * mutates `.architecture/ontology.yaml`.
  */
 export function serializeTestRuleProposalReview(
   proposals: readonly TestRuleProposal[],
+  options: SerializeTestRuleProposalOptions,
 ): Result<string> {
+  const validatedOptions = validateOptions(
+    options,
+    "serializeTestRuleProposalReview.options",
+    true,
+  );
+  if (!validatedOptions.success) return validatedOptions;
+  const isProxy = validatedOptions.value.isProxy;
+  const optionsGate = proxyGate(
+    options,
+    "serializeTestRuleProposalReview.options",
+    isProxy,
+  );
+  if (optionsGate) return err(optionsGate);
+
+  const items = readDenseArray(
+    proposals,
+    MAX_RULE_PROPOSALS,
+    "proposals",
+    isProxy,
+  );
+  if (!items.success) return items;
+
+  const validated: TestRuleProposal[] = [];
+  for (let i = 0; i < items.value.length; i++) {
+    const proposalPath = `proposals.${i}`;
+    const container = readTestObjectContainer(
+      items.value[i],
+      proposalPath,
+      isProxy,
+    );
+    if (!container.success) return container;
+    const read = readValidatedProposal(container.value, proposalPath, isProxy);
+    if (!read.success) return read;
+    validated.push(read.value);
+  }
+
+  // Canonical order independent of the input ordering (final full-form
+  // tie-breaker, mirroring `proposeRulesFromTests`).
+  validated.sort(
+    (a, b) =>
+      compareCodePoint(a.target_kind, b.target_kind) ||
+      compareCodePoint(a.target_name, b.target_name) ||
+      compareCodePoint(a.entity_name ?? "", b.entity_name ?? "") ||
+      compareCodePoint(JSON.stringify(a), JSON.stringify(b)),
+  );
+
   const document: TestRuleProposalReviewDocument = {
     schema_version: "1.0",
     target: LINK_PROPOSAL_REVIEW_TARGET,
     data_only_notice: DISCOVERY_DATA_ONLY_NOTICE,
-    proposals: proposals.map(projectTestRuleProposal),
+    proposals: validated,
   };
   return ok(serializeBriefJson(document));
 }
 
-/** Copy only the declared proposal fields; nothing else passes through. */
-function projectTestRuleProposal(proposal: TestRuleProposal): TestRuleProposal {
-  return {
-    target_kind: proposal.target_kind,
-    target_name: proposal.target_name,
-    ...(proposal.entity_name === undefined
-      ? {}
-      : { entity_name: proposal.entity_name }),
-    evidence: proposal.evidence.map((entry) => ({
-      file: entry.file,
-      title: entry.title,
-    })),
-    status: proposal.status,
-    provenance: {
-      source: proposal.provenance.source,
-      path: proposal.provenance.path,
-    },
-  };
+/** Read one bounded, non-empty string field through its own descriptor. */
+function readSerialisedString(
+  container: object,
+  key: string,
+  path: string,
+  isProxy: IsProxyDetector | undefined,
+): Result<string> {
+  const raw = readOwnDataProperty(container, key, path, isProxy);
+  if (!raw.success) return raw;
+  if (raw.value === undefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `missing required field "${key}" at ${path}`,
+      ),
+    );
+  }
+  return readBoundedString(raw.value, path, isProxy);
+}
+
+/** Read one proposal object with bounded, descriptor-only field reads. */
+function readValidatedProposal(
+  container: object,
+  proposalPath: string,
+  isProxy: IsProxyDetector | undefined,
+): Result<TestRuleProposal> {
+  const kindRaw = readSerialisedString(
+    container,
+    "target_kind",
+    `${proposalPath}.target_kind`,
+    isProxy,
+  );
+  if (!kindRaw.success) return kindRaw;
+  if (!TEST_RULE_TARGET_KINDS.has(kindRaw.value)) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${proposalPath}.target_kind`,
+        `unsupported target_kind ${safeEcho(kindRaw.value)} at ${proposalPath}.target_kind`,
+      ),
+    );
+  }
+
+  const name = readSerialisedString(
+    container,
+    "target_name",
+    `${proposalPath}.target_name`,
+    isProxy,
+  );
+  if (!name.success) return name;
+
+  // Optional field: present means a bounded string, absent means omitted.
+  let entityName: string | undefined;
+  const entityRaw = readOwnDataProperty(
+    container,
+    "entity_name",
+    `${proposalPath}.entity_name`,
+    isProxy,
+  );
+  if (!entityRaw.success) return entityRaw;
+  if (entityRaw.value !== undefined) {
+    const entity = readBoundedString(
+      entityRaw.value,
+      `${proposalPath}.entity_name`,
+      isProxy,
+    );
+    if (!entity.success) return entity;
+    entityName = entity.value;
+  }
+
+  const evidenceRaw = readOwnDataProperty(
+    container,
+    "evidence",
+    `${proposalPath}.evidence`,
+    isProxy,
+  );
+  if (!evidenceRaw.success) return evidenceRaw;
+  if (evidenceRaw.value === undefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${proposalPath}.evidence`,
+        `missing required field "evidence" at ${proposalPath}.evidence`,
+      ),
+    );
+  }
+  const evidenceArray = readDenseArray(
+    evidenceRaw.value,
+    MAX_EVIDENCE_PER_PROPOSAL,
+    `${proposalPath}.evidence`,
+    isProxy,
+  );
+  if (!evidenceArray.success) return evidenceArray;
+  const evidence: TestRuleEvidence[] = [];
+  for (let e = 0; e < evidenceArray.value.length; e++) {
+    const entryPath = `${proposalPath}.evidence.${e}`;
+    const entry = readTestObjectContainer(
+      evidenceArray.value[e],
+      entryPath,
+      isProxy,
+    );
+    if (!entry.success) return entry;
+    const file = readSerialisedString(
+      entry.value,
+      "file",
+      `${entryPath}.file`,
+      isProxy,
+    );
+    if (!file.success) return file;
+    const title = readSerialisedString(
+      entry.value,
+      "title",
+      `${entryPath}.title`,
+      isProxy,
+    );
+    if (!title.success) return title;
+    evidence.push({ file: file.value, title: title.value });
+  }
+  evidence.sort(
+    (a, b) =>
+      compareCodePoint(a.file, b.file) || compareCodePoint(a.title, b.title),
+  );
+
+  const statusRaw = readSerialisedString(
+    container,
+    "status",
+    `${proposalPath}.status`,
+    isProxy,
+  );
+  if (!statusRaw.success) return statusRaw;
+  if (!TEST_RULE_STATUSES.has(statusRaw.value)) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${proposalPath}.status`,
+        `unsupported status ${safeEcho(statusRaw.value)} at ${proposalPath}.status`,
+      ),
+    );
+  }
+
+  const provenanceRaw = readOwnDataProperty(
+    container,
+    "provenance",
+    `${proposalPath}.provenance`,
+    isProxy,
+  );
+  if (!provenanceRaw.success) return provenanceRaw;
+  if (provenanceRaw.value === undefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        `${proposalPath}.provenance`,
+        `missing required field "provenance" at ${proposalPath}.provenance`,
+      ),
+    );
+  }
+  const provenance = readTestObjectContainer(
+    provenanceRaw.value,
+    `${proposalPath}.provenance`,
+    isProxy,
+  );
+  if (!provenance.success) return provenance;
+  const source = readSerialisedString(
+    provenance.value,
+    "source",
+    `${proposalPath}.provenance.source`,
+    isProxy,
+  );
+  if (!source.success) return source;
+  const path = readSerialisedString(
+    provenance.value,
+    "path",
+    `${proposalPath}.provenance.path`,
+    isProxy,
+  );
+  if (!path.success) return path;
+
+  return ok({
+    target_kind: kindRaw.value as TestRuleTargetKind,
+    target_name: name.value,
+    ...(entityName === undefined ? {} : { entity_name: entityName }),
+    evidence,
+    status: statusRaw.value as TestRuleProposal["status"],
+    provenance: { source: source.value, path: path.value },
+  });
 }
