@@ -14,7 +14,6 @@
 locals {
   restore_target_dir = "/var/backups/engagement/restore-target"
   mcp_profile        = var.mcp_read_only ? "read-only" : "full"
-}
 
   # Environment for the remote bootstrap session. Values travel in a file
   # (mode 0600, removed after the run) and every value is stored

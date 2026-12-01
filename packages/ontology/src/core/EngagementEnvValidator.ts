@@ -1160,13 +1160,12 @@ function checkBootstrapSyntax(content: string): BootstrapSyntaxResult {
  * or bash, and never echoes secret or sample values: every failure is a
  * typed `err(OntologyCodecError)`.
  *
- * `trustedIsProxy` is the OUT-OF-BAND Proxy detector: when supplied, the
- * root is gated with it BEFORE any reflection, so a hostile Proxy input can
- * never fire its own `getOwnPropertyDescriptor`/`getPrototypeOf` traps
- * first. When it is omitted, the detector is recovered from the untrusted
- * `input.options` through guarded descriptor reads (the legacy in-band
- * path, retained for compatibility); supply the detector out of band for
- * fully trap-free gating.
+ * `trustedIsProxy` is the REQUIRED OUT-OF-BAND Proxy detector: the root is
+ * gated with it BEFORE any reflection, so a hostile Proxy input can never
+ * fire its own `getOwnPropertyDescriptor`/`getPrototypeOf` traps first.
+ * Calling without it is a refusal (`HOSTILE_INPUT`) — the detector is never
+ * recovered from the untrusted `input.options`, because reading those
+ * descriptors would itself run hostile traps before any gate.
  */
 export function validateEngagementEnv(
   input: unknown,
@@ -1183,19 +1182,18 @@ export function validateEngagementEnv(
         "refusing a non-object input",
       );
     }
-    if (trustedIsProxy !== undefined) {
-      if (typeof trustedIsProxy !== "function") {
-        throw new OntologyCodecError(
-          "HOSTILE_INPUT",
-          "engagement.options.isProxy",
-          "the out-of-band isProxy detector must be a function",
-        );
-      }
-      // Gate the ROOT before ANY reflection: no descriptor read ever runs
-      // against the input before the trusted detector has refused Proxies.
-      gateWithDetector(input, "engagement", trustedIsProxy);
-      return ok(validateEngagementEnvTrusted(input, trustedIsProxy));
+    if (trustedIsProxy === undefined || typeof trustedIsProxy !== "function") {
+      // REQUIRED before ANY reflection: recovering a detector from the
+      // untrusted input would run hostile getOwnPropertyDescriptor traps.
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "engagement",
+        "an out-of-band isProxy detector is required before any reflection",
+      );
     }
+    // Gate the ROOT before ANY reflection: no descriptor read ever runs
+    // against the input before the trusted detector has refused Proxies.
+    gateWithDetector(input, "engagement", trustedIsProxy);
     return ok(validateEngagementEnvInternal(input));
   } catch (error) {
     if (error instanceof OntologyCodecError) return err(error);
@@ -1210,9 +1208,9 @@ export function validateEngagementEnv(
 function validateEngagementEnvInternal(
   input: unknown,
 ): EngagementEnvValidationReport {
-  // Legacy in-band detector recovery: the only reflection that runs before
-  // the gate is the guarded descriptor read that OBTAINS the detector.
-  // Callers who need trap-free gating pass `trustedIsProxy` out of band.
+  // The root is ALREADY gated with the trusted out-of-band detector (the
+  // public entry point refuses Proxies before calling here), so the
+  // descriptor reads below can no longer fire a hostile root trap.
   const options = readDescriptorValue(input, "options", "engagement.options");
   const detector = readDescriptorValue(
     options,
@@ -1226,7 +1224,7 @@ function validateEngagementEnvInternal(
       "isProxy must be a function",
     );
   }
-  // Gate every object with the trusted detector BEFORE any further
+  // Gate every object with the detector BEFORE any further
   // reflection: a Proxy (or a hostile trap that fires during reflection on
   // it) is refused before getPrototypeOf or any other descriptor read.
   gateWithDetector(input, "engagement", detector);
@@ -1242,15 +1240,6 @@ function validateEngagementEnvInternal(
 }
 
 /** Out-of-band path: the root was already gated by the caller. */
-function validateEngagementEnvTrusted(
-  input: unknown,
-  detector: IsProxyDetector,
-): EngagementEnvValidationReport {
-  const filesRaw = readDescriptorValue(input, "files", "engagement.files");
-  gateWithDetector(filesRaw, "engagement.files", detector);
-  return validateEngagementEnvPayload(input, filesRaw, detector);
-}
-
 function validateEngagementEnvPayload(
   input: unknown,
   filesRaw: unknown,
@@ -1431,6 +1420,26 @@ function validateEngagementEnvPayload(
       "postgres must be bound to the loopback interface",
     );
   }
+  // --- Terraform structural sanity ----------------------------------------
+  // A `locals` block that closes early (or any unmatched brace) leaves the
+  // remaining assignments as invalid top-level syntax that Terraform cannot
+  // parse. Heredoc bodies and comments are stripped first: their braces are
+  // data, not block structure. A static brace-balance check catches that
+  // class of malformation without a Terraform binary.
+  for (const file of files) {
+    if (!file.path.endsWith(".tf")) continue;
+    const stripped = stripTerraformNoise(file.content);
+    const opens = (stripped.match(/\{/g) ?? []).length;
+    const closes = (stripped.match(/\}/g) ?? []).length;
+    if (opens !== closes) {
+      fail(
+        "MALFORMED_ONTOLOGY",
+        `engagement.files.${file.path}`,
+        `unbalanced Terraform block structure (${opens} '{' vs ${closes} '}')`,
+      );
+    }
+  }
+  checksPassed.push("terraform-structural-balance");
   checksPassed.push("default-deny-egress-with-allowlist");
   checksPassed.push("default-deny-ingress-with-allowlist");
   checksPassed.push("postgres-loopback-binding");

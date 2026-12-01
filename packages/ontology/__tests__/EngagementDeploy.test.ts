@@ -75,10 +75,21 @@ function expectOk<T>(result: {
   return result.value as T;
 }
 
+/**
+ * Every call supplies the TRUSTED out-of-band Proxy detector: the validator
+ * requires it before any reflection on the input.
+ */
+function validateWithTrustedDetector(
+  input: unknown,
+  trustedIsProxy: (value: unknown) => boolean = types.isProxy,
+): ReturnType<typeof validateEngagementEnv> {
+  return validateEngagementEnv(input, trustedIsProxy);
+}
+
 describe("EngagementEnvValidator — deployed engagement files", () => {
   it("validates_the_deployed_engagement_files_and_reports_every_check", () => {
     const report = expectOk<EngagementEnvValidationReport>(
-      validateEngagementEnv(engagementInput()),
+      validateWithTrustedDetector(engagementInput()),
     );
     expect(report.filesValidated).toEqual([...REQUIRED_FILES].sort());
     expect(report.checksPassed).toEqual(
@@ -94,19 +105,20 @@ describe("EngagementEnvValidator — deployed engagement files", () => {
         "required-resources-present",
         "secret-variables-sensitive-without-default",
         "terraform-provisioning-path",
+        "terraform-structural-balance",
       ].sort(),
     );
   });
 
   it("serialized_report_is_byte_stable_across_input_ordering", () => {
     const first = expectOk<EngagementEnvValidationReport>(
-      validateEngagementEnv(engagementInput()),
+      validateWithTrustedDetector(engagementInput()),
     );
     const reversed = engagementInput((files) =>
       Object.fromEntries(Object.entries(files).reverse()),
     );
     const second = expectOk<EngagementEnvValidationReport>(
-      validateEngagementEnv(reversed),
+      validateWithTrustedDetector(reversed),
     );
     const a = expectOk<string>(serializeEngagementValidationReport(first));
     const b = expectOk<string>(serializeEngagementValidationReport(second));
@@ -148,21 +160,21 @@ describe("EngagementEnvValidator — deployed engagement files", () => {
 describe("EngagementEnvValidator — hostile input refusals", () => {
   it("refuses_missing_or_proxy_input_with_HOSTILE_INPUT", () => {
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: readEngagementFiles(),
         options: {},
       }),
       "HOSTILE_INPUT",
     );
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: readEngagementFiles(),
         options: { isProxy: "not-a-function" },
       }),
       "HOSTILE_INPUT",
     );
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: readEngagementFiles(),
         options: {
           isProxy: () => {
@@ -173,11 +185,11 @@ describe("EngagementEnvValidator — hostile input refusals", () => {
       "HOSTILE_INPUT",
     );
     expectErr(
-      validateEngagementEnv(new Proxy(engagementInput() as object, {})),
+      validateWithTrustedDetector(new Proxy(engagementInput() as object, {})),
       "HOSTILE_INPUT",
     );
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: readEngagementFiles(),
         options: new Proxy({ isProxy: types.isProxy }, {}),
       }),
@@ -194,7 +206,10 @@ describe("EngagementEnvValidator — hostile input refusals", () => {
       enumerable: true,
     });
     const error = expectErr(
-      validateEngagementEnv({ files, options: { isProxy: types.isProxy } }),
+      validateWithTrustedDetector({
+        files,
+        options: { isProxy: types.isProxy },
+      }),
       "HOSTILE_INPUT",
     );
     expect(error.message).toContain("accessor");
@@ -207,7 +222,10 @@ describe("EngagementEnvValidator — hostile input refusals", () => {
       enumerable: true,
     });
     expectErr(
-      validateEngagementEnv({ files, options: { isProxy: types.isProxy } }),
+      validateWithTrustedDetector({
+        files,
+        options: { isProxy: types.isProxy },
+      }),
       "PROTOTYPE_POLLUTION",
     );
   });
@@ -216,7 +234,7 @@ describe("EngagementEnvValidator — hostile input refusals", () => {
     const sparse = new Array(3);
     sparse[0] = "a";
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: { ...readEngagementFiles(), extra: sparse },
         options: { isProxy: types.isProxy },
       }),
@@ -225,14 +243,14 @@ describe("EngagementEnvValidator — hostile input refusals", () => {
     const dense = ["a"];
     (dense as unknown as Record<string, unknown>).extra = "x";
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: { ...readEngagementFiles(), extra: dense },
         options: { isProxy: types.isProxy },
       }),
       "HOSTILE_INPUT",
     );
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: { ...readEngagementFiles(), "main.tf": null },
         options: { isProxy: types.isProxy },
       }),
@@ -246,7 +264,7 @@ describe("EngagementEnvValidator — hostile input refusals", () => {
       tooManyFiles[`extra-${String(i).padStart(2, "0")}.txt`] = "x";
     }
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: tooManyFiles,
         options: { isProxy: types.isProxy },
       }),
@@ -257,14 +275,14 @@ describe("EngagementEnvValidator — hostile input refusals", () => {
       deep = { nested: deep };
     }
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: { ...readEngagementFiles(), deep: deep as unknown as string },
         options: { isProxy: types.isProxy },
       }),
       "BOUNDS_EXCEEDED",
     );
     expectErr(
-      validateEngagementEnv({
+      validateWithTrustedDetector({
         files: {
           ...readEngagementFiles(),
           huge: "x".repeat(MAX_ENGAGEMENT_FILE_BYTES + 1),
@@ -279,7 +297,7 @@ describe("EngagementEnvValidator — hostile input refusals", () => {
 describe("EngagementEnvValidator — deployment contract refusals", () => {
   it("refuses_missing_required_engagement_resources_with_MALFORMED_ONTOLOGY", () => {
     expectErr(
-      validateEngagementEnv(
+      validateWithTrustedDetector(
         engagementInput((files) => {
           delete files["README.md"];
           return files;
@@ -295,7 +313,7 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
       ),
     }));
     const error = expectErr(
-      validateEngagementEnv(withoutBackups),
+      validateWithTrustedDetector(withoutBackups),
       "MALFORMED_ONTOLOGY",
     );
     expect(error.message).toContain("backup");
@@ -306,7 +324,7 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
         "ingress rule",
       ),
     }));
-    expectErr(validateEngagementEnv(withoutDeny), "MALFORMED_ONTOLOGY");
+    expectErr(validateWithTrustedDetector(withoutDeny), "MALFORMED_ONTOLOGY");
   });
 
   it("refuses_unmarked_or_defaulted_secret_variable_with_MALFORMED_ONTOLOGY", () => {
@@ -318,7 +336,7 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
       ),
     }));
     const unmarkedError = expectErr(
-      validateEngagementEnv(unmarked),
+      validateWithTrustedDetector(unmarked),
       "MALFORMED_ONTOLOGY",
     );
     expect(unmarkedError.message).toContain("postgres_password");
@@ -329,7 +347,7 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
         'sensitive   = true\n  default     = "operator-supplied"\n}\n\nvariable "backup_encryption_key"',
       ),
     }));
-    expectErr(validateEngagementEnv(defaulted), "MALFORMED_ONTOLOGY");
+    expectErr(validateWithTrustedDetector(defaulted), "MALFORMED_ONTOLOGY");
   });
 
   it("refuses_credential_shaped_literal_without_echoing_value", () => {
@@ -339,7 +357,7 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
       "main.tf": `${files["main.tf"]}\n# local_test_token = "${token}"\n`,
     }));
     const error = expectErr(
-      validateEngagementEnv(poisoned),
+      validateWithTrustedDetector(poisoned),
       "MALFORMED_ONTOLOGY",
     );
     expect(error.message).toContain("credential-shaped");
@@ -356,7 +374,7 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
       ),
     }));
     const error = expectErr(
-      validateEngagementEnv(flipped),
+      validateWithTrustedDetector(flipped),
       "MALFORMED_ONTOLOGY",
     );
     expect(error.message).toContain("mcp_read_only");
@@ -367,7 +385,7 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
         "MCP_KINETIC_TOOLS=enabled",
       ),
     }));
-    expectErr(validateEngagementEnv(kinetic), "MALFORMED_ONTOLOGY");
+    expectErr(validateWithTrustedDetector(kinetic), "MALFORMED_ONTOLOGY");
   });
 
   it("refuses_invalid_or_non_idempotent_bootstrap_script_with_MALFORMED_ONTOLOGY", () => {
@@ -379,7 +397,7 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
       ),
     }));
     const flagsError = expectErr(
-      validateEngagementEnv(withoutFlags),
+      validateWithTrustedDetector(withoutFlags),
       "MALFORMED_ONTOLOGY",
     );
     expect(flagsError.message).toContain("set -euo pipefail");
@@ -387,17 +405,17 @@ describe("EngagementEnvValidator — deployment contract refusals", () => {
       ...files,
       "bootstrap.sh": `${files["bootstrap.sh"]}\nif true; then\n  echo dangling block\n`,
     }));
-    expectErr(validateEngagementEnv(unbalanced), "MALFORMED_ONTOLOGY");
+    expectErr(validateWithTrustedDetector(unbalanced), "MALFORMED_ONTOLOGY");
     const unquoted = engagementInput((files) => ({
       ...files,
       "bootstrap.sh": `${files["bootstrap.sh"]}\necho "unbalanced\n`,
     }));
-    expectErr(validateEngagementEnv(unquoted), "MALFORMED_ONTOLOGY");
+    expectErr(validateWithTrustedDetector(unquoted), "MALFORMED_ONTOLOGY");
     const nonIdempotent = engagementInput((files) => ({
       ...files,
       "bootstrap.sh": files["bootstrap.sh"].split("mkdir -p").join("mkdir "),
     }));
-    expectErr(validateEngagementEnv(nonIdempotent), "MALFORMED_ONTOLOGY");
+    expectErr(validateWithTrustedDetector(nonIdempotent), "MALFORMED_ONTOLOGY");
   });
 });
 
@@ -410,7 +428,7 @@ describe("EngagementEnvValidator — reviewer round 2 fixes", () => {
       "bootstrap.sh": `${files["bootstrap.sh"]}\nif true; fi\n`,
     }));
     const error = expectErr(
-      validateEngagementEnv(balancedButInvalid),
+      validateWithTrustedDetector(balancedButInvalid),
       "MALFORMED_ONTOLOGY",
     );
     expect(error.message).toContain("basic structural shell check");
@@ -418,7 +436,10 @@ describe("EngagementEnvValidator — reviewer round 2 fixes", () => {
       ...files,
       "bootstrap.sh": `${files["bootstrap.sh"]}\ncase value in pattern) echo item esac\n`,
     }));
-    expectErr(validateEngagementEnv(unterminatedCase), "MALFORMED_ONTOLOGY");
+    expectErr(
+      validateWithTrustedDetector(unterminatedCase),
+      "MALFORMED_ONTOLOGY",
+    );
   });
 
   it("gates_every_object_behind_the_proxy_detector_before_reflection", () => {
@@ -436,7 +457,7 @@ describe("EngagementEnvValidator — reviewer round 2 fixes", () => {
       },
     );
     const error = expectErr(
-      validateEngagementEnv(hostileRoot),
+      validateWithTrustedDetector(hostileRoot),
       "HOSTILE_INPUT",
     );
     expect(error.message).toContain("Proxy");
@@ -453,7 +474,7 @@ describe("EngagementEnvValidator — reviewer round 3 fixes", () => {
       "main.tf": `${files["main.tf"]}\nmodule "engagement_vps" {\n  source = var.vps_module_source\n}\n`,
     }));
     const moduleError = expectErr(
-      validateEngagementEnv(withModule),
+      validateWithTrustedDetector(withModule),
       "MALFORMED_ONTOLOGY",
     );
     expect(moduleError.message).toContain("module");
@@ -461,7 +482,10 @@ describe("EngagementEnvValidator — reviewer round 3 fixes", () => {
       ...files,
       "main.tf": `${files["main.tf"]}\nsource = var.vps_module_source\n`,
     }));
-    expectErr(validateEngagementEnv(withVariableSource), "MALFORMED_ONTOLOGY");
+    expectErr(
+      validateWithTrustedDetector(withVariableSource),
+      "MALFORMED_ONTOLOGY",
+    );
     // The deployed stack itself is clean.
     const files = readEngagementFiles();
     expect(files["main.tf"]).not.toMatch(/module\s+"/);
@@ -496,7 +520,7 @@ describe("EngagementEnvValidator — reviewer round 3 fixes", () => {
       "main.tf": `${files["main.tf"]}\nsudo bash -c 'set -a; . /root/.engagement.env'\n`,
     }));
     const sourcingError = expectErr(
-      validateEngagementEnv(sourcing),
+      validateWithTrustedDetector(sourcing),
       "MALFORMED_ONTOLOGY",
     );
     expect(sourcingError.message).toContain("sourced");
@@ -548,7 +572,7 @@ describe("EngagementEnvValidator — reviewer round 3 fixes", () => {
       },
     );
     const error = expectErr(
-      validateEngagementEnv(hostileRoot, types.isProxy),
+      validateWithTrustedDetector(hostileRoot, types.isProxy),
       "HOSTILE_INPUT",
     );
     expect(error.message).toContain("Proxy");
@@ -567,7 +591,7 @@ describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
       ),
     }));
     const resourceError = expectErr(
-      validateEngagementEnv(commentedResource),
+      validateWithTrustedDetector(commentedResource),
       "MALFORMED_ONTOLOGY",
     );
     expect(resourceError.message).toContain("remote-exec");
@@ -584,7 +608,7 @@ describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
         .replace('"127.0.0.1"', "# loopback address documented here only"),
     }));
     const networkError = expectErr(
-      validateEngagementEnv(commentedNetwork),
+      validateWithTrustedDetector(commentedNetwork),
       "MALFORMED_ONTOLOGY",
     );
     expect(networkError.message).toContain("default-deny");
@@ -846,7 +870,7 @@ describe("EngagementEnvValidator — reviewer round 4 fixes", () => {
         ) + forgedHeredoc,
     }));
     const error = expectErr(
-      validateEngagementEnv(forged),
+      validateWithTrustedDetector(forged),
       "MALFORMED_ONTOLOGY",
     );
     expect(error.message).toContain("postgres_password");
@@ -859,7 +883,7 @@ describe("EngagementEnvValidator — reviewer round 4 fixes", () => {
       "variables.tf": `${files["variables.tf"]}\nvariable "postgres_password" {\n  sensitive = true\n}\n`,
     }));
     const error = expectErr(
-      validateEngagementEnv(duplicated),
+      validateWithTrustedDetector(duplicated),
       "MALFORMED_ONTOLOGY",
     );
     expect(error.message).toContain("duplicate variable declaration");
@@ -873,7 +897,7 @@ describe("EngagementEnvValidator — reviewer round 4 fixes", () => {
       "bootstrap.sh": `${files["bootstrap.sh"]}\necho >\n`,
     }));
     const error = expectErr(
-      validateEngagementEnv(danglingRedirect),
+      validateWithTrustedDetector(danglingRedirect),
       "MALFORMED_ONTOLOGY",
     );
     expect(error.message).toContain("basic structural shell check");
@@ -881,8 +905,86 @@ describe("EngagementEnvValidator — reviewer round 4 fixes", () => {
     const bootstrap = readEngagementFiles()["bootstrap.sh"];
     expect(bootstrap).toContain("set -euo pipefail");
     const report = expectOk<EngagementEnvValidationReport>(
-      validateEngagementEnv(engagementInput()),
+      validateWithTrustedDetector(engagementInput()),
     );
     expect(report.checksPassed).toContain("bootstrap-basic-structural-check");
+  });
+});
+
+describe("EngagementEnvValidator — reviewer round 5 fixes", () => {
+  it("refuses_unbalanced_terraform_block_structure_with_MALFORMED_ONTOLOGY", () => {
+    // Finding 1: a `locals` block that closes early leaves the remaining
+    // assignments as invalid top-level syntax — the static validator must
+    // refuse that malformation instead of matching text patterns only.
+    const brokenLocals = engagementInput((files) => ({
+      ...files,
+      "main.tf": files["main.tf"].replace(
+        "  ENV\n}",
+        '  ENV\n}\n\n  bootstrap_env = "orphaned"\n}',
+      ),
+    }));
+    const error = expectErr(
+      validateWithTrustedDetector(brokenLocals),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(error.message).toContain("unbalanced Terraform block structure");
+    // the deployed stack itself is structurally balanced
+    const report = expectOk<EngagementEnvValidationReport>(
+      validateWithTrustedDetector(engagementInput()),
+    );
+    expect(report.checksPassed).toContain("terraform-structural-balance");
+  });
+
+  it("permits_loopback_output_in_the_egress_chain", () => {
+    // Finding 2: with a drop egress policy and empty default allowlists,
+    // the 127.0.0.1 database connect check and the MCP service's Postgres
+    // connection are dropped unless loopback output is accepted first.
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    const egressAt = bootstrap.indexOf("chain egress {");
+    expect(egressAt).toBeGreaterThanOrEqual(0);
+    const loopbackAt = bootstrap.indexOf("oif lo accept", egressAt);
+    const allowlistAt = bootstrap.indexOf("ip daddr ${cidr} accept", egressAt);
+    expect(loopbackAt).toBeGreaterThanOrEqual(0);
+    expect(loopbackAt).toBeLessThan(allowlistAt);
+    // the connections that depend on it remain in place
+    expect(bootstrap).toContain("PGHOST=127.0.0.1");
+  });
+
+  it("grants_schema_privileges_in_the_engagement_database", () => {
+    // Finding 3: the schema GRANT must run connected to POSTGRES_DB_NAME,
+    // not to the default postgres database.
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    const grantAt = bootstrap.indexOf(
+      'GRANT ALL ON SCHEMA public TO :"pguser";',
+    );
+    expect(grantAt).toBeGreaterThanOrEqual(0);
+    const invocationStart = bootstrap.lastIndexOf(
+      "sudo -u postgres psql",
+      grantAt,
+    );
+    const invocation = bootstrap.slice(invocationStart, grantAt);
+    expect(invocation).toContain('-d "${POSTGRES_DB_NAME}"');
+  });
+
+  it("requires_the_out_of_band_detector_before_any_reflection_on_the_default_call", () => {
+    // Finding 4: the public call without a trusted detector must refuse
+    // BEFORE any reflection — a hostile root Proxy must never fire its
+    // getOwnPropertyDescriptor trap, not even to recover a detector.
+    let descriptorTrapRan = false;
+    const hostileRoot = new Proxy(
+      { files: readEngagementFiles(), options: { isProxy: types.isProxy } },
+      {
+        getOwnPropertyDescriptor(): PropertyDescriptor | undefined {
+          descriptorTrapRan = true;
+          throw new Error("hostile descriptor trap");
+        },
+      },
+    );
+    const error = expectErr(
+      validateEngagementEnv(hostileRoot),
+      "HOSTILE_INPUT",
+    );
+    expect(error.message).toContain("out-of-band isProxy detector");
+    expect(descriptorTrapRan).toBe(false);
   });
 });

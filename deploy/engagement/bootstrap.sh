@@ -167,7 +167,7 @@ ALTER ROLE :"pguser" WITH LOGIN PASSWORD $(pg_quote_literal "${POSTGRES_PASSWORD
 SQL
 fi
 
-sudo -u postgres psql -X -v pgdb="${POSTGRES_DB_NAME}" -v pguser="${POSTGRES_USER_NAME}" <<'SQL'
+sudo -u postgres psql -X -d "${POSTGRES_DB_NAME}" -v pgdb="${POSTGRES_DB_NAME}" -v pguser="${POSTGRES_USER_NAME}" <<'SQL'
 GRANT CONNECT ON DATABASE :"pgdb" TO :"pguser";
 GRANT ALL ON SCHEMA public TO :"pguser";
 SQL
@@ -459,6 +459,11 @@ done
   echo '  chain egress {'
   echo '    type filter hook output priority 0; policy drop;'
   echo '    ct state established,related accept'
+  # Loopback output FIRST: the bootstrap connect check and the MCP service
+  # reach Postgres over 127.0.0.1, and with the documented empty default
+  # egress allowlists a drop policy without a loopback accept would drop
+  # those connections.
+  echo '    oif lo accept'
   for cidr in ${EGRESS_ALLOWLIST_CIDRS}; do
     echo "    ip daddr ${cidr} accept"
   done
