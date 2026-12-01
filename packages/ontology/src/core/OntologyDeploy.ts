@@ -72,13 +72,14 @@ export const MAX_DEPLOY_STEPS = 128;
 
 /**
  * Hard cap on the number of journal entries a journal may carry. It must
- * support a COMPLETE apply-and-rollback lifecycle: a full forward apply
- * appends `started` + `completed` per step (2 x MAX_DEPLOY_STEPS entries)
- * and a subsequent rollback appends another 2 x MAX_DEPLOY_STEPS entries.
+ * support a COMPLETE apply-and-rollback lifecycle with one retry per step on
+ * each side: a forward apply appends `started` + `completed` per step (2 x
+ * MAX_DEPLOY_STEPS entries), a retried step adds `started` + `failed` (2 more
+ * per step), and a rollback needs the same again.
  * The core enforces this bound BEFORE every append, so a journal can never
  * grow past the bound and become unreadable for the next invocation.
  */
-export const MAX_JOURNAL_ENTRIES = MAX_DEPLOY_STEPS * 4;
+export const MAX_JOURNAL_ENTRIES = MAX_DEPLOY_STEPS * 8;
 
 /** Wall-clock budget for a deploy operation (plan, apply, or rollback). */
 export const MAX_DEPLOY_BUDGET_MS = 2_000;
@@ -169,6 +170,13 @@ export interface DeployJournalPort {
  * given direction. The core never applies SQL, RLS, or tool changes itself.
  */
 export interface DeployStepExecutorPort {
+  /**
+   * Contract: `execute` MUST be idempotent per (step_id, direction). A step
+   * whose outcome was never recorded (the journal keeps only `started`) is
+   * executed again on resume and, in the reverse direction, on rollback, so
+   * an executor must treat an already-applied forward step (or an
+   * already-reversed one) as success.
+   */
   readonly execute: (
     step: OntologyDeployStep,
     direction: "forward" | "reverse",
@@ -1160,7 +1168,12 @@ function analyzeJournal(
       if (previousReverseStatus === undefined) {
         let highestCompleted = -1;
         for (let i = 0; i < plan.steps.length; i++) {
-          if (forwardLatest.get(i) === "completed") highestCompleted = i;
+          const latest = forwardLatest.get(i);
+          // A forward step left at `started` has an unknown outcome and is
+          // rolled back too (its reverse execution is idempotent).
+          if (latest === "completed" || latest === "started") {
+            highestCompleted = i;
+          }
         }
         if (highestCompleted < 0) {
           return err(
@@ -1200,7 +1213,8 @@ function analyzeJournal(
         );
       }
       // A step may only be rolled back after its forward execution completed.
-      if (forwardLatest.get(entry.step_index) !== "completed") {
+      const forwardOfStep = forwardLatest.get(entry.step_index);
+      if (forwardOfStep !== "completed" && forwardOfStep !== "started") {
         return err(
           new OntologyCodecError(
             "MALFORMED_ONTOLOGY",
@@ -1880,6 +1894,38 @@ function deploySnakeCase(name: string): string {
     .toLowerCase();
 }
 
+/**
+ * Dependency phase of a step, prefixed to its `step_id` so the plan's
+ * code-point sort IS the dependency order: removals run top-down (MCP tools,
+ * RLS policies, then links, fields, entities) and additions bottom-up
+ * (entities, fields, enum values, links, then RLS policies and MCP tools).
+ * Rollback walks the plan in reverse, so it recreates a table before the
+ * policies that reference it.
+ */
+function deployPhase(kind: OntologyDeployStepKind, change: string): string {
+  const phase = (n: number): string => `p${String(n).padStart(2, "0")}`;
+  if (kind === "mcp_tool") return phase(change === "removed" ? 10 : 60);
+  if (kind === "rls_policy") return phase(change === "removed" ? 20 : 50);
+  switch (change) {
+    case "drop_link":
+      return phase(30);
+    case "drop_field":
+      return phase(31);
+    case "drop_entity":
+      return phase(32);
+    case "add_entity":
+      return phase(40);
+    case "add_field":
+      return phase(41);
+    case "add_enum_value":
+      return phase(42);
+    case "add_link":
+      return phase(43);
+    default:
+      return phase(45);
+  }
+}
+
 /** The inverse migration kind and its destructiveness, per forward kind. */
 const INVERSE_MIGRATION_KIND: Record<
   string,
@@ -1891,7 +1937,7 @@ const INVERSE_MIGRATION_KIND: Record<
   drop_field: { kind: "add_field", destructive: false },
   add_link: { kind: "drop_link", destructive: true },
   drop_link: { kind: "add_link", destructive: false },
-  add_enum_value: { kind: "add_enum_value", destructive: false },
+  add_enum_value: { kind: "restore_enum_values", destructive: true },
 };
 
 /**
@@ -2320,7 +2366,7 @@ export function planOntologyDeploy(
   for (const change of migration.value.changes) {
     const pushed = pushStep(
       "migration",
-      `migration:${change.kind}:${change.entity}:${change.tableId}${change.field !== undefined ? `:${change.field}` : ""}`,
+      `${deployPhase("migration", change.kind)}:migration:${change.kind}:${change.entity}:${change.tableId}${change.field !== undefined ? `:${change.field}` : ""}`,
       migrationForwardPayload(change, afterDoc.value.value),
       migrationReversePayload(change, beforeDoc.value.value),
     );
@@ -2337,7 +2383,7 @@ export function planOntologyDeploy(
     if (!reverse.success) return reverse;
     const pushed = pushStep(
       "rls_policy",
-      `rls_policy:${policy.policy_name}:${policy.table}:${policy.kind}`,
+      `${deployPhase("rls_policy", policy.kind)}:rls_policy:${policy.policy_name}:${policy.table}:${policy.kind}`,
       forward.value,
       reverse.value,
     );
@@ -2359,7 +2405,7 @@ export function planOntologyDeploy(
     if (!reverse.success) return reverse;
     const pushed = pushStep(
       "mcp_tool",
-      `mcp_tool:${tool.name}:${tool.tool_kind}:${tool.kind}`,
+      `${deployPhase("mcp_tool", tool.kind)}:mcp_tool:${tool.name}:${tool.tool_kind}:${tool.kind}`,
       forward.value,
       reverse.value,
     );
@@ -2483,6 +2529,15 @@ export function applyOntologyDeploy(
   }
   const analysis = analyzeJournal(entries, decodedPlan);
   if (!analysis.success) return analysis;
+  if (analysis.value.reverseLatest.size > 0) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        "journal",
+        "journal already carries rollback entries; a rolled-back deployment is not re-applied through the same journal",
+      ),
+    );
+  }
   if (clock !== undefined) {
     const budget = checkBudget(
       clock,
@@ -2511,6 +2566,19 @@ export function applyOntologyDeploy(
     const step = decodedPlan.steps[i];
     // The in-flight `started` from the interrupted apply already covers this
     // step; appending another would be a duplicate journal entry.
+    // Reserve room for BOTH the `started` entry (when one is appended) and
+    // this step's terminal entry BEFORE any append or effect, so a journal at
+    // the bound never records a `started` it cannot close.
+    const needed = analysis.value.forwardLatest.get(i) === "started" ? 1 : 2;
+    if (journalCount + needed > MAX_JOURNAL_ENTRIES) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "journal.append",
+          `journal has no room to record step ${i}; MAX_JOURNAL_ENTRIES (${MAX_JOURNAL_ENTRIES}) would be exceeded`,
+        ),
+      );
+    }
     if (analysis.value.forwardLatest.get(i) !== "started") {
       const started = appendJournalEntry(
         journal,
@@ -2666,7 +2734,8 @@ export function rollbackOntologyDeploy(
   const completedIndexes: number[] = [];
   for (let i = 0; i < decodedPlan.steps.length; i++) {
     if (
-      analysis.value.forwardLatest.get(i) === "completed" &&
+      (analysis.value.forwardLatest.get(i) === "completed" ||
+        analysis.value.forwardLatest.get(i) === "started") &&
       analysis.value.reverseLatest.get(i) !== "completed"
     ) {
       completedIndexes.push(i);
@@ -2690,6 +2759,20 @@ export function rollbackOntologyDeploy(
     const step = decodedPlan.steps[index];
     // The in-flight `started` from the interrupted rollback already covers
     // this step; appending another would be a duplicate journal entry.
+    // Reserve room for BOTH the `started` entry (when one is appended) and
+    // this step's terminal entry BEFORE any append or effect, so a journal at
+    // the bound never records a `started` it cannot close.
+    const needed =
+      analysis.value.reverseLatest.get(index) === "started" ? 1 : 2;
+    if (journalCount + needed > MAX_JOURNAL_ENTRIES) {
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "journal.append",
+          `journal has no room to record step ${index}; MAX_JOURNAL_ENTRIES (${MAX_JOURNAL_ENTRIES}) would be exceeded`,
+        ),
+      );
+    }
     if (analysis.value.reverseLatest.get(index) !== "started") {
       const started = appendJournalEntry(
         journal,

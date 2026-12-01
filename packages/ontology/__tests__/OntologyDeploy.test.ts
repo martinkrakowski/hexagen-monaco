@@ -2039,3 +2039,182 @@ describe("OntologyDeploy fix round 3", () => {
     assert.equal(executor.calls.length, 0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// HXO34b: dependency order, rolled-back journals, bounds, enum inverse
+// ---------------------------------------------------------------------------
+
+describe("OntologyDeploy HXO34b", () => {
+  const opts = (
+    journal: DeployJournalPort,
+    executor: DeployStepExecutorPort,
+  ): Record<string, unknown> => ({
+    isProxy,
+    digest: sha256,
+    journal,
+    executor,
+  });
+
+  it("orders a prune so policy removals precede the table drop and rollback recreates the table before its policy", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(twoEntityOntology()),
+        decodeDoc(prunedOntology()),
+        planOptions(),
+      ),
+    );
+    const dropEntity = plan.steps.findIndex(
+      (s) => s.forward.change_kind === "drop_entity",
+    );
+    const policyRemovals = plan.steps
+      .map((s, i) => ({ s, i }))
+      .filter(
+        ({ s }) => s.kind === "rls_policy" && /:removed$/.test(s.step_id),
+      );
+    assert.ok(dropEntity >= 0 && policyRemovals.length > 0);
+    for (const { i } of policyRemovals) {
+      assert.ok(
+        i < dropEntity,
+        "policy removal must run before the table drop",
+      );
+    }
+    const journal = makeJournal();
+    const forward = makeExecutor();
+    expectOk(applyCall(plan, opts(journal.port, forward.port)));
+    const back = makeExecutor();
+    expectOk(rollbackCall(plan, opts(journal.port, back.port)));
+    const order = back.calls.map((c) => c.step_id);
+    const recreate = order.indexOf(plan.steps[dropEntity].step_id);
+    for (const { s } of policyRemovals) {
+      assert.ok(
+        recreate < order.indexOf(s.step_id),
+        "rollback must recreate the table before restoring its policies",
+      );
+    }
+  });
+
+  it("refuses apply once rollback entries exist and executes nothing", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const journal = makeJournal();
+    expectOk(applyCall(plan, opts(journal.port, makeExecutor().port)));
+    expectOk(rollbackCall(plan, opts(journal.port, makeExecutor().port)));
+    const length = journal.entries.length;
+    const again = makeExecutor();
+    const result = applyCall(plan, opts(journal.port, again.port));
+    const error = expectErr(result, "MALFORMED_ONTOLOGY");
+    assert.match(error.message, /rollback entries/);
+    assert.equal(again.calls.length, 0);
+    assert.equal(journal.entries.length, length);
+  });
+
+  it("rolls back a step left at started, in reverse, and does not skip it", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const journal = makeJournal();
+    const entry = (
+      i: number,
+      status: "started" | "completed",
+    ): DeployJournalEntry => ({
+      deployment_id: plan.deployment_id,
+      plan_digest: plan.plan_digest,
+      step_index: i,
+      step_id: plan.steps[i].step_id,
+      status,
+      phase: "forward",
+    });
+    journal.entries.push(entry(0, "started"));
+    const back = makeExecutor();
+    const report = expectOk<Record<string, unknown>>(
+      rollbackCall(plan, opts(journal.port, back.port)),
+    );
+    assert.deepEqual(report.rolled_back, [plan.steps[0].step_id]);
+    assert.deepEqual(back.calls, [
+      { step_id: plan.steps[0].step_id, direction: "reverse" },
+    ]);
+  });
+
+  it("accepts a journal longer than 512 entries when a step was retried many times", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const journal = makeJournal();
+    for (let n = 0; n < 300; n++) {
+      for (const status of ["started", "failed"] as const) {
+        journal.entries.push({
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: 0,
+          step_id: plan.steps[0].step_id,
+          status,
+          phase: "forward",
+        });
+      }
+    }
+    assert.ok(journal.entries.length > 512);
+    assert.ok(journal.entries.length < MAX_JOURNAL_ENTRIES);
+    const exec = makeExecutor();
+    expectOk(applyCall(plan, opts(journal.port, exec.port)));
+    assert.equal(exec.calls.length, plan.steps.length);
+    assert.ok(journal.entries.length <= MAX_JOURNAL_ENTRIES);
+  });
+
+  it("refuses rollback before appending when the journal cannot hold the step's started and terminal entries", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const journal = makeJournal();
+    const forward = (status: "started" | "failed"): DeployJournalEntry => ({
+      deployment_id: plan.deployment_id,
+      plan_digest: plan.plan_digest,
+      step_index: 0,
+      step_id: plan.steps[0].step_id,
+      status,
+      phase: "forward",
+    });
+    for (let n = 0; n < (MAX_JOURNAL_ENTRIES - 2) / 2; n++) {
+      journal.entries.push(forward("started"), forward("failed"));
+    }
+    journal.entries.push(forward("started"));
+    assert.equal(journal.entries.length, MAX_JOURNAL_ENTRIES - 1);
+    const back = makeExecutor();
+    const result = rollbackCall(plan, opts(journal.port, back.port));
+    expectErr(result, "BOUNDS_EXCEEDED");
+    assert.equal(back.calls.length, 0);
+    assert.equal(journal.entries.length, MAX_JOURNAL_ENTRIES - 1);
+  });
+
+  it("inverts add_enum_value as restore_enum_values carrying the prior values", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(enumOntology(["draft"])),
+        decodeDoc(enumOntology(["draft", "live"])),
+        planOptions(),
+      ),
+    );
+    const step = plan.steps.find(
+      (s) => s.forward.change_kind === "add_enum_value",
+    );
+    assert.ok(step !== undefined);
+    assert.equal(step.reverse.change_kind, "restore_enum_values");
+    assert.deepEqual(step.reverse.prior_enum_values, ["draft"]);
+  });
+});
