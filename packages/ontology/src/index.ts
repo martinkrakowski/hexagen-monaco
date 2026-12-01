@@ -307,3 +307,22 @@ export {
   MAX_POLICY_BUDGET_MS,
   serializeBlastRadiusVerdict,
 } from "./core/BlastRadiusPolicy.js";
+export type {
+  ProposalBranchDescriptor,
+  ProposalBranchOptions,
+  ProposalBranchTablePlan,
+  ProposalCell,
+  ProposalColumnChange,
+  ProposalRowChange,
+  ProposalRowDiff,
+  ProposalRowDiffEntry,
+} from "./core/ProposalBranch.js";
+export {
+  compileProposalBranch,
+  diffProposalRows,
+  MAX_BRANCH_BUDGET_MS,
+  MAX_BRANCH_COLUMNS,
+  MAX_BRANCH_ROWS,
+  serializeProposalBranchDescriptor,
+  serializeProposalRowDiff,
+} from "./core/ProposalBranch.js";
