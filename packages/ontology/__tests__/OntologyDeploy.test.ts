@@ -20,6 +20,7 @@ import {
 import {
   applyOntologyDeploy,
   MAX_DEPLOY_BUDGET_MS,
+  MAX_JOURNAL_ENTRIES,
   planOntologyDeploy,
   rollbackOntologyDeploy,
   serializeOntologyDeployPlan,
@@ -1502,5 +1503,214 @@ describe("rollbackOntologyDeploy", () => {
     } as unknown as Record<string, unknown>);
     expectErr(result, "MALFORMED_ONTOLOGY");
     assert.equal(executor.calls.length, 0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 2 regressions (HXO34 reviewer findings)
+// ---------------------------------------------------------------------------
+
+describe("OntologyDeploy fix round 2", () => {
+  it("carries the normalised target definitions in migration forward payloads", () => {
+    // add_entity: the forward payload must carry the target entity.
+    const addEntityPlan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const addEntity = addEntityPlan.steps.find(
+      (step) =>
+        step.kind === "migration" && step.forward.change_kind === "add_entity",
+    );
+    assert.ok(addEntity !== undefined, "expected an add_entity step");
+    assert.deepEqual(
+      addEntity.forward.target_entity,
+      (grownOntology().entities as Record<string, unknown>[])[1],
+      "the add_entity forward payload must carry the target entity definition",
+    );
+    // add_field: the forward payload must carry the target property.
+    const withoutNickname = twoEntityOntology();
+    const alphaProperties = (
+      withoutNickname.entities as Record<string, unknown>[]
+    )[0].properties as Record<string, unknown>;
+    delete alphaProperties.nickname;
+    const addFieldPlan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(withoutNickname),
+        decodeDoc(twoEntityOntology()),
+        planOptions(),
+      ),
+    );
+    const addField = addFieldPlan.steps.find(
+      (step) =>
+        step.kind === "migration" && step.forward.change_kind === "add_field",
+    );
+    assert.ok(addField !== undefined, "expected an add_field step");
+    assert.deepEqual(
+      addField.forward.target_field,
+      { type: "string" },
+      "the add_field forward payload must carry the target field definition",
+    );
+    // add_enum_value: the forward payload must carry the target enum values.
+    const enumPlan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(enumOntology(["draft"])),
+        decodeDoc(enumOntology(["draft", "live"])),
+        planOptions(),
+      ),
+    );
+    const addEnumValue = enumPlan.steps.find(
+      (step) =>
+        step.kind === "migration" &&
+        step.forward.change_kind === "add_enum_value",
+    );
+    assert.ok(addEnumValue !== undefined, "expected an add_enum_value step");
+    assert.deepEqual(
+      addEnumValue.forward.target_enum_values,
+      ["draft", "live"],
+      "the add_enum_value forward payload must carry the target enum values",
+    );
+  });
+
+  it("refuses a forward started entry for an already completed step", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(grownOntology()),
+        planOptions(),
+      ),
+    );
+    const executor = makeExecutor();
+    const result = applyCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: makeJournal([
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: 0,
+          step_id: plan.steps[0].step_id,
+          status: "started",
+          phase: "forward",
+        },
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: 0,
+          step_id: plan.steps[0].step_id,
+          status: "completed",
+          phase: "forward",
+        },
+        {
+          deployment_id: plan.deployment_id,
+          plan_digest: plan.plan_digest,
+          step_index: 0,
+          step_id: plan.steps[0].step_id,
+          status: "started",
+          phase: "forward",
+        },
+      ]).port,
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    const error = expectErr(result, "MALFORMED_ONTOLOGY", "journal[2].status");
+    assert.match(error.message, /already completed/);
+    assert.equal(executor.calls.length, 0, "step 0 must not re-execute");
+  });
+
+  it("refuses journals that skip indexes or advance past an incomplete step", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(manyEntityOntology(4)),
+        planOptions(),
+      ),
+    );
+    assert.ok(plan.steps.length > 2, "fixture must have at least 3 steps");
+    const entry = (index: number, status: DeployJournalEntry["status"]) => ({
+      deployment_id: plan.deployment_id,
+      plan_digest: plan.plan_digest,
+      step_index: index,
+      step_id: plan.steps[index].step_id,
+      status,
+      phase: "forward" as const,
+    });
+    const executor = makeExecutor();
+    // Skipped index: entries for steps 0 and 2 with no step-1 entries.
+    const skipped = applyCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: makeJournal([
+        entry(0, "started"),
+        entry(0, "completed"),
+        entry(2, "started"),
+      ] as DeployJournalEntry[]).port,
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    expectErr(skipped, "MALFORMED_ONTOLOGY", "journal[2].step_index");
+    // Premature advance: step 1 entries while step 0 is only `started`.
+    const premature = applyCall(plan, {
+      isProxy,
+      digest: sha256,
+      journal: makeJournal([
+        entry(0, "started"),
+        entry(1, "started"),
+      ] as DeployJournalEntry[]).port,
+      executor: executor.port,
+    } as unknown as Record<string, unknown>);
+    expectErr(premature, "MALFORMED_ONTOLOGY", "journal[1].step_index");
+    assert.equal(executor.calls.length, 0);
+  });
+
+  it("supports a complete apply-and-rollback lifecycle within the journal bound", () => {
+    // A plan whose complete lifecycle (2 entries per step on apply plus 2
+    // per step on rollback) exceeds the OLD 256-entry bound must still leave
+    // the journal READABLE afterwards; the bound is now 4 entries per step
+    // and enforced before every append.
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(manyEntityOntology(30)),
+        planOptions(),
+      ),
+    );
+    assert.ok(
+      plan.steps.length * 4 > 256,
+      "fixture must exceed the old 256-entry bound",
+    );
+    const journal = makeJournal();
+    const applyReport = expectOk<Record<string, unknown>>(
+      applyCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: makeExecutor().port,
+      } as unknown as Record<string, unknown>),
+    );
+    assert.equal(applyReport.status, "applied");
+    const rollbackReport = expectOk<Record<string, unknown>>(
+      rollbackCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: makeExecutor().port,
+      } as unknown as Record<string, unknown>),
+    );
+    assert.equal(rollbackReport.status, "rolled_back");
+    assert.equal(journal.entries.length, plan.steps.length * 4);
+    assert.ok(journal.entries.length <= MAX_JOURNAL_ENTRIES);
+    // The journal must still be readable: a further rollback is a clean
+    // no-op (this refused with a BOUNDS_EXCEEDED read failure before the
+    // bound was resized and enforced).
+    const again = expectOk<Record<string, unknown>>(
+      rollbackCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: makeExecutor().port,
+      } as unknown as Record<string, unknown>),
+    );
+    assert.deepEqual(again.rolled_back, []);
   });
 });

@@ -61,8 +61,15 @@ import { planOntologyChange } from "./OntologyChangePlan.js";
 /** Hard cap on the number of steps a deploy plan may carry. */
 export const MAX_DEPLOY_STEPS = 128;
 
-/** Hard cap on the number of journal entries a journal may carry. */
-export const MAX_JOURNAL_ENTRIES = 256;
+/**
+ * Hard cap on the number of journal entries a journal may carry. It must
+ * support a COMPLETE apply-and-rollback lifecycle: a full forward apply
+ * appends `started` + `completed` per step (2 x MAX_DEPLOY_STEPS entries)
+ * and a subsequent rollback appends another 2 x MAX_DEPLOY_STEPS entries.
+ * The core enforces this bound BEFORE every append, so a journal can never
+ * grow past the bound and become unreadable for the next invocation.
+ */
+export const MAX_JOURNAL_ENTRIES = MAX_DEPLOY_STEPS * 4;
 
 /** Wall-clock budget for a deploy operation (plan, apply, or rollback). */
 export const MAX_DEPLOY_BUDGET_MS = 2_000;
@@ -1043,14 +1050,48 @@ function analyzeJournal(
           ),
         );
       }
+      if (entry.step_index > previousForwardIndex) {
+        // Contiguous forward progression: a step's entries may only arrive
+        // at the NEXT index after the previous step COMPLETED. Skipped or
+        // prematurely advanced indexes are refused BEFORE execution — a
+        // journal that skipped an index would leave firstIncompleteStep
+        // pointing at the gap, letting apply append step 1 after step 2 and
+        // leave a journal the next invocation rejects as out of order.
+        if (entry.step_index !== previousForwardIndex + 1) {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.step_index`,
+              `refuses out-of-sequence journal entries (step index ${entry.step_index} skips index ${previousForwardIndex + 1}; forward progression must be contiguous)`,
+            ),
+          );
+        }
+        if (
+          previousForwardIndex >= 0 &&
+          forwardLatest.get(previousForwardIndex) !== "completed"
+        ) {
+          return err(
+            new OntologyCodecError(
+              "MALFORMED_ONTOLOGY",
+              `${path}.step_index`,
+              `refuses out-of-sequence journal entries (step index ${entry.step_index} advances past step ${previousForwardIndex}, whose latest status is ${forwardLatest.get(previousForwardIndex)}; a step must be completed before the next starts)`,
+            ),
+          );
+        }
+      }
       const prior = forwardLatest.get(entry.step_index);
       if (entry.status === "started") {
-        if (prior === "started") {
+        // A new `started` is legal only for an UNRECORDED step or one whose
+        // latest status is `failed` (a retry). A start after `completed`
+        // would re-execute an already completed (non-idempotent) action.
+        if (prior === "started" || prior === "completed") {
           return err(
             new OntologyCodecError(
               "MALFORMED_ONTOLOGY",
               `${path}.status`,
-              `refuses duplicate journal entries (repeated started for step index ${entry.step_index})`,
+              prior === "started"
+                ? `refuses duplicate journal entries (repeated started for step index ${entry.step_index})`
+                : `refuses duplicate journal entries (started for already completed step index ${entry.step_index})`,
             ),
           );
         }
@@ -1213,12 +1254,28 @@ function runPort(
   return ok(out);
 }
 
-/** Append one journal entry safely, unwrapping the port's Result shape. */
+/**
+ * Append one journal entry safely, unwrapping the port's Result shape, and
+ * ENFORCE the journal bound BEFORE appending: a journal that grew past
+ * MAX_JOURNAL_ENTRIES could never be read again (readDenseArray refuses it),
+ * so the capacity check happens here — before every append — and refuses
+ * with BOUNDS_EXCEEDED instead of letting the journal become unreadable.
+ */
 function appendJournalEntry(
   journal: DeployJournalPort,
   entry: DeployJournalEntry,
   isProxy: IsProxyDetector,
+  recordedCount: number,
 ): Result<null> {
+  if (recordedCount >= MAX_JOURNAL_ENTRIES) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        "journal.append",
+        `journal already carries ${recordedCount} entries; appending would exceed MAX_JOURNAL_ENTRIES (${MAX_JOURNAL_ENTRIES}) and make the journal unreadable`,
+      ),
+    );
+  }
   const appended = runPort(
     () => journal.append(entry),
     "journal append",
@@ -1676,6 +1733,61 @@ const INVERSE_MIGRATION_KIND: Record<
 };
 
 /**
+ * Build the FORWARD payload for one schema-migration change: the kind and
+ * identity keys PLUS the NORMALISED TARGET definitions the executor needs to
+ * actually perform the change (the target entity / property / link
+ * definition, or the target enum values, taken from the AFTER document).
+ * Without them the executor receives only the step and direction and could
+ * not perform an `add_entity` / `add_field` / `add_link` / `add_enum_value`.
+ */
+function migrationForwardPayload(
+  change: {
+    kind: string;
+    entity: string;
+    tableId: string;
+    field?: string;
+    destructive: boolean;
+  },
+  afterDoc: OntologyDocument,
+): Record<string, unknown> {
+  const forward: Record<string, unknown> = {
+    change_kind: change.kind,
+    destructive: change.destructive,
+    entity: change.entity,
+    table_id: change.tableId,
+  };
+  if (change.field !== undefined) {
+    forward.field = change.field;
+  }
+  const afterEntity = afterDoc.entities.find((e) => e.name === change.entity);
+  if (change.kind === "add_entity" && afterEntity !== undefined) {
+    forward.target_entity = structuredClone(afterEntity);
+  }
+  if (
+    (change.kind === "add_field" || change.kind === "add_enum_value") &&
+    change.field !== undefined
+  ) {
+    const targetField = afterEntity?.properties[change.field];
+    if (targetField !== undefined) {
+      if (change.kind === "add_field") {
+        forward.target_field = structuredClone(targetField);
+      } else {
+        forward.target_enum_values = structuredClone(
+          targetField.enum_values as unknown,
+        );
+      }
+    }
+  }
+  if (change.kind === "add_link") {
+    const target = afterDoc.links.find(
+      (l: OntologyLink) => l.name === change.entity,
+    );
+    if (target !== undefined) forward.target_link = structuredClone(target);
+  }
+  return forward;
+}
+
+/**
  * Build the REVERSE payload for one schema-migration change: a kind-specific
  * inverse carrying the PRIOR values needed to restore removed or modified
  * state (a dropped field's prior definition, a dropped entity's prior
@@ -1905,19 +2017,10 @@ export function planOntologyDeploy(
     return ok(null);
   };
   for (const change of migration.value.changes) {
-    const payload: Record<string, unknown> = {
-      change_kind: change.kind,
-      destructive: change.destructive,
-      entity: change.entity,
-      table_id: change.tableId,
-    };
-    if (change.field !== undefined) {
-      payload.field = change.field;
-    }
     const pushed = pushStep(
       "migration",
       `migration:${change.kind}:${change.entity}:${change.tableId}${change.field !== undefined ? `:${change.field}` : ""}`,
-      payload,
+      migrationForwardPayload(change, afterDoc.value.value),
       migrationReversePayload(change, beforeDoc.value.value),
     );
     if (!pushed.success) return pushed;
@@ -2080,6 +2183,9 @@ export function applyOntologyDeploy(
     decodedPlan.steps.length,
   );
   const completed: string[] = [];
+  // Journal capacity tracking: the bound is enforced BEFORE every append
+  // (see appendJournalEntry) so the journal can never become unreadable.
+  let journalCount = entries.length;
   for (let i = resumedFrom; i < decodedPlan.steps.length; i++) {
     if (clock !== undefined) {
       const budget = checkBudget(
@@ -2104,8 +2210,10 @@ export function applyOntologyDeploy(
           phase: "forward",
         },
         isProxy,
+        journalCount,
       );
       if (!started.success) return started;
+      journalCount += 1;
     }
     const executed = runPort(
       () => executor.execute(step, "forward"),
@@ -2125,6 +2233,7 @@ export function applyOntologyDeploy(
           phase: "forward",
         },
         isProxy,
+        journalCount,
       );
       if (!failed.success) return failed;
       return executed;
@@ -2140,8 +2249,10 @@ export function applyOntologyDeploy(
         phase: "forward",
       },
       isProxy,
+      journalCount,
     );
     if (!completedEntry.success) return completedEntry;
+    journalCount += 1;
     completed.push(step.step_id);
   }
   return ok(
@@ -2244,6 +2355,10 @@ export function rollbackOntologyDeploy(
     }
   }
   const rolledBack: string[] = [];
+  // Journal capacity tracking: the bound is enforced BEFORE every append
+  // (see appendJournalEntry) so a rollback can never push the journal past
+  // MAX_JOURNAL_ENTRIES and make it unreadable for the next invocation.
+  let journalCount = entries.length;
   for (let position = completedIndexes.length - 1; position >= 0; position--) {
     if (clock !== undefined) {
       const budget = checkBudget(
@@ -2269,8 +2384,10 @@ export function rollbackOntologyDeploy(
           phase: "reverse",
         },
         isProxy,
+        journalCount,
       );
       if (!started.success) return started;
+      journalCount += 1;
     }
     const executed = runPort(
       () => executor.execute(step, "reverse"),
@@ -2290,6 +2407,7 @@ export function rollbackOntologyDeploy(
           phase: "reverse",
         },
         isProxy,
+        journalCount,
       );
       if (!failed.success) return failed;
       return executed;
@@ -2305,8 +2423,10 @@ export function rollbackOntologyDeploy(
         phase: "reverse",
       },
       isProxy,
+      journalCount,
     );
     if (!completedEntry.success) return completedEntry;
+    journalCount += 1;
     rolledBack.push(step.step_id);
   }
   return ok(
