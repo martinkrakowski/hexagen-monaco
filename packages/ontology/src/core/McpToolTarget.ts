@@ -46,6 +46,8 @@ function describeCause(cause: unknown): string {
 }
 
 const POLLUTING_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+/** The only own keys an options bag may carry; anything else is refused. */
+const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set(["isProxy", "profile"]);
 
 /**
  * Validate the injected `options` bag of the composite entry point: the bag
@@ -175,9 +177,9 @@ export function validateMcpToolOptions(
       ),
     );
   }
-  let ownKeys: string[];
+  let ownKeys: (string | symbol)[];
   try {
-    ownKeys = Object.getOwnPropertyNames(bag);
+    ownKeys = Reflect.ownKeys(bag);
   } catch (cause) {
     return err(
       new OntologyCodecErrorCtor(
@@ -188,12 +190,23 @@ export function validateMcpToolOptions(
     );
   }
   for (const key of ownKeys) {
-    if (POLLUTING_KEYS.has(key)) {
+    if (typeof key === "string" && POLLUTING_KEYS.has(key)) {
       return err(
         new OntologyCodecErrorCtor(
           "PROTOTYPE_POLLUTION",
           path,
           `${path} has a prototype-polluting own key "${key}"`,
+        ),
+      );
+    }
+  }
+  for (const key of ownKeys) {
+    if (typeof key !== "string" || !KNOWN_OPTION_KEYS.has(key)) {
+      return err(
+        new OntologyCodecErrorCtor(
+          "HOSTILE_INPUT",
+          path,
+          `${path} has an unknown own key; only "isProxy" and "profile" are accepted`,
         ),
       );
     }

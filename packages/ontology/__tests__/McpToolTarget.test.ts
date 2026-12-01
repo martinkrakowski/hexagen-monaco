@@ -346,6 +346,30 @@ describe("McpToolTarget — options refusals", () => {
     expect((viaEmitter.error as OntologyCodecError).path).toBe("options");
   });
 
+  it("refuses_unknown_options_keys_with_HOSTILE_INPUT", () => {
+    const doc = decodeFixture();
+    const bags: Record<string, unknown>[] = [
+      { isProxy: types.isProxy, profle: "read-only" },
+      { isProxy: types.isProxy, profile: "read-only", extra: true },
+      { isProxy: types.isProxy, [Symbol("k")]: "read-only" },
+    ];
+    for (const options of bags) {
+      const direct = compileMcpTools(
+        doc,
+        options as unknown as McpToolTargetOptions,
+      );
+      expectErr(direct, "HOSTILE_INPUT");
+      if (direct.success) return;
+      expect((direct.error as OntologyCodecError).path).toBe("options");
+      const viaEmitter = createMcpToolEmitter(
+        options as unknown as McpToolTargetOptions,
+      ).emit(doc);
+      expectErr(viaEmitter, "HOSTILE_INPUT");
+      if (viaEmitter.success) return;
+      expect((viaEmitter.error as OntologyCodecError).path).toBe("options");
+    }
+  });
+
   it("refuses_unknown_profile_with_HOSTILE_INPUT", () => {
     const doc = decodeFixture();
     for (const profile of ["admin", 123, true, null]) {
