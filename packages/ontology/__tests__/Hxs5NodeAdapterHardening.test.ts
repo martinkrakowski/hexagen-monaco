@@ -1,0 +1,95 @@
+// packages/ontology/__tests__/Hxs5NodeAdapterHardening.test.ts
+//
+// Boundary-hardening contract tests for the Node adapter: the caller's
+// `options` bag is read through own descriptors only (the bag is never
+// spread and getters are never invoked), and the 256 KiB source cap holds.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { OntologyCodecError } from "../src/core/OntologyAst.js";
+import { decodeOntologyFromNode } from "../src/adapters/node/index.js";
+import { MAX_ONTOLOGY_SOURCE_BYTES } from "../src/core/OntologyCodec.js";
+
+type Result_like =
+  | { success: true; value: unknown }
+  | { success: false; error: OntologyCodecError };
+
+function expectErr(
+  result: Result_like,
+  code: string,
+  path?: string,
+): OntologyCodecError {
+  assert.equal(
+    result.success,
+    false,
+    `expected err, got ${JSON.stringify(result)}`,
+  );
+  const error = (result as { error: OntologyCodecError }).error;
+  assert.equal(error.code, code);
+  if (path !== undefined) assert.equal(error.path, path);
+  return error;
+}
+
+const VALID_RAW = {
+  schema_version: "1.0",
+  access: { roles: { admin: ["admin"] } },
+  entities: [
+    {
+      name: "User",
+      sensitivity_group: "admin",
+      identity_keys: ["uid"],
+      properties: { uid: { type: "uuid" } },
+    },
+  ],
+  links: [],
+  kinetic_actions: [],
+};
+
+function nodeOptions(
+  overrides: Record<string, unknown> = {},
+): Omit<Parameters<typeof decodeOntologyFromNode>[1], "isProxy"> {
+  return {
+    knownBoundedContexts: new Set<string>(["intake", "billing"]),
+    ...overrides,
+  } as Omit<Parameters<typeof decodeOntologyFromNode>[1], "isProxy">;
+}
+
+describe("HXS5 — decodeOntologyFromNode options validation", () => {
+  it("refuses accessor options without invoking getters", () => {
+    let getterCalls = 0;
+    const accessorOptions = {
+      get knownBoundedContexts() {
+        getterCalls += 1;
+        return new Set<string>(["intake"]);
+      },
+    };
+    const result = decodeOntologyFromNode(
+      VALID_RAW,
+      accessorOptions as ReturnType<typeof nodeOptions>,
+    );
+    expectErr(result, "HOSTILE_INPUT", "decodeOntologyFromNode.options");
+    assert.equal(getterCalls, 0);
+  });
+
+  it("refuses a missing knownBoundedContexts own property with a typed Result", () => {
+    const result = decodeOntologyFromNode(
+      VALID_RAW,
+      {} as ReturnType<typeof nodeOptions>,
+    );
+    expectErr(result, "HOSTILE_INPUT", "decodeOntologyFromNode.options");
+  });
+
+  it("still decodes a plain options bag through util.types.isProxy", () => {
+    const result = decodeOntologyFromNode(VALID_RAW, nodeOptions());
+    assert.equal(result.success, true);
+  });
+
+  it("enforces the 256 KiB cap on oversized string input", () => {
+    const result = decodeOntologyFromNode(
+      "a".repeat(MAX_ONTOLOGY_SOURCE_BYTES + 1),
+      nodeOptions(),
+    );
+    expectErr(result, "BOUNDS_EXCEEDED", "ontology");
+  });
+});
