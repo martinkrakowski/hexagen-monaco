@@ -83,6 +83,23 @@ layers:
       - serializeEntityProposalReview
       - EntityProposal
       - EntityProposalReviewDocument
+      - CertificationCertificate
+      - issueCertificate
+      - verifyCertificate
+      - serializeCertificate
+      - serializeCertificateVerification
+      - CertificateElementKind
+      - CertificateElementRef
+      - CertificateCheckName
+      - CertificateCheckRecord
+      - CertificateOptions
+      - CertificateVerificationStatus
+      - CertificateVerificationCheckResult
+      - CertificateVerificationReport
+      - DigestFn
+      - MAX_CERTIFICATE_CHECKS
+      - MAX_CERTIFICATE_BUDGET_MS
+      - MAX_DIGEST_LENGTH
       - MAX_DISCOVERY_FILES
       - MAX_DISCOVERY_SOURCE_BYTES
       - ParseSqlDdlOptions
