@@ -61,6 +61,13 @@ function validCatalog(): Record<string, unknown> {
         cmd: "SELECT",
         qual: `auth.uid() = user_id AND tenant_id = current_setting('app.tenant_id') ${SECRET_MARKER}`,
       },
+      {
+        schemaname: "auth",
+        tablename: "orders",
+        policyname: "orders_owner_access",
+        cmd: "SELECT",
+        qual: "auth.uid() = user_id",
+      },
     ],
     buckets: [{ id: "docs_bucket", name: "docs_bucket", public: false }],
   };
@@ -111,6 +118,10 @@ describe("readSupabaseSource", () => {
     const reversed = validCatalog();
     const columns = reversed.auth_columns as unknown[];
     reversed.auth_columns = [...columns].reverse();
+    const policies = reversed.policies as unknown[];
+    reversed.policies = [...policies].reverse();
+    const buckets = reversed.buckets as unknown[];
+    reversed.buckets = [...buckets].reverse();
     const a = readSupabaseSource(catalog, OPTIONS);
     const b = readSupabaseSource(reversed, OPTIONS);
     expect(a.success && b.success).toBe(true);
@@ -121,6 +132,84 @@ describe("readSupabaseSource", () => {
     expect(serializeSupabaseSourceReview(a.value.review)).toBe(
       serializeSupabaseSourceReview(b.value.review),
     );
+  });
+
+  it("uses order-independent provenance for policy proposals", () => {
+    const mkCatalog = (names: [string, string]): Record<string, unknown> => {
+      const catalog = validCatalog();
+      catalog.policies = names.map((policyname) => ({
+        schemaname: "auth",
+        tablename: "orders",
+        policyname,
+        cmd: "SELECT",
+        qual: "auth.uid() = user_id",
+      }));
+      return catalog;
+    };
+    const a = readSupabaseSource(
+      mkCatalog(["zzz_policy", "aaa_policy"]),
+      OPTIONS,
+    );
+    const b = readSupabaseSource(
+      mkCatalog(["aaa_policy", "zzz_policy"]),
+      OPTIONS,
+    );
+    expect(a.success && b.success).toBe(true);
+    if (!a.success || !b.success) return;
+    // Duplicate proposals (same evidence for the same table) must resolve to
+    // the same provenance regardless of the policy row order.
+    const serializedA = serializeSupabaseSourceReview(a.value.review);
+    const serializedB = serializeSupabaseSourceReview(b.value.review);
+    expect(serializedA).toBe(serializedB);
+    const access = a.value.review.proposals.find(
+      (p) => p.evidence_kind === "auth_uid_in_policy",
+    );
+    expect(access?.provenance.path).toBe("supabaseSource.policies.aaa_policy");
+  });
+
+  it("accepts NULL policy expressions as absent", () => {
+    const nullWithCheck = validCatalog();
+    (nullWithCheck.policies as Record<string, unknown>[])[0].with_check = null;
+    const withCheckResult = readSupabaseSource(nullWithCheck, OPTIONS);
+    expect(withCheckResult.success).toBe(true);
+    if (!withCheckResult.success) return;
+    expect(
+      withCheckResult.value.review.proposals.some(
+        (p) => p.evidence_kind === "tenant_claim_in_policy",
+      ),
+    ).toBe(true);
+
+    const allNull = validCatalog();
+    const policy = (allNull.policies as Record<string, unknown>[])[0];
+    policy.qual = null;
+    policy.with_check = null;
+    allNull.policies = [policy];
+    const allNullResult = readSupabaseSource(allNull, OPTIONS);
+    expect(allNullResult.success).toBe(true);
+    if (!allNullResult.success) return;
+    expect(
+      allNullResult.value.review.proposals.filter(
+        (p) => p.target_table === "auth.orders",
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses oversized preflight traversal beyond the shared node budget", () => {
+    const catalog = validCatalog();
+    const rows: Record<string, unknown>[] = [];
+    for (let r = 0; r < 16; r++) {
+      const row = validColumn(`t${r}`, "id");
+      const filler: unknown[] = [];
+      for (let i = 0; i < 4000; i++) filler.push({ k: 1 });
+      row.extra_key = filler;
+      rows.push(row);
+    }
+    catalog.auth_columns = rows;
+    // Each array and each row is within its per-collection bound, but the
+    // aggregate traversal work exceeds the shared node budget.
+    const error = refused(readSupabaseSource(catalog, OPTIONS));
+    expect(error.code).toBe("BOUNDS_EXCEEDED");
+    expect(error.message).toContain("MAX_PREFLIGHT_NODES");
   });
 
   it("matches the golden snapshot exactly", () => {

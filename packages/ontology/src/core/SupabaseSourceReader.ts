@@ -82,6 +82,13 @@ export const MAX_READ_DEPTH = 6;
 const MAX_PREFLIGHT_ROW_ITEMS =
   MAX_SUPABASE_AUTH_TABLES * MAX_COLUMNS_PER_TABLE;
 
+/**
+ * Aggregate work cap shared across the WHOLE preflight scan: per-object and
+ * per-array bounds still allow large repeated subtrees to be traversed many
+ * times, so the total number of scanned nodes is bounded as well.
+ */
+export const MAX_PREFLIGHT_NODES = MAX_PREFLIGHT_ROW_ITEMS * 16;
+
 /** Keys that must never appear on untrusted objects. */
 const POLLUTING_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
@@ -210,19 +217,40 @@ function fail(
 // ---------------------------------------------------------------------------
 
 /**
+ * Mutable, scan-shared work counter threaded through the recursive preflight.
+ */
+interface PreflightWork {
+  count: number;
+}
+
+/**
  * Recursively scan an untrusted value up to MAX_READ_DEPTH WITHOUT recording
  * any value: every level is gated through `proxyGate`, its prototype must be
  * plain, its own-key list is bounded, and every own key is refused when it is
  * prototype-polluting or credential-shaped. Accessor descriptors are refused
  * without invoking the getter; reflection throws are HOSTILE_INPUT refusals,
- * never escaping exceptions.
+ * never escaping exceptions. A shared node counter and the parse-time budget
+ * bound the total traversal work, so repeated subtrees cannot be walked
+ * indefinitely before the budget is consulted.
  */
 function preflightScan(
   value: unknown,
   path: string,
   depth: number,
   isProxy: IsProxyDetector,
+  clock: DecodeClock,
+  work: PreflightWork,
 ): Result<null> {
+  work.count += 1;
+  if (work.count > MAX_PREFLIGHT_NODES) {
+    return fail(
+      "BOUNDS_EXCEEDED",
+      path,
+      `preflight scan exceeds MAX_PREFLIGHT_NODES (${MAX_PREFLIGHT_NODES}) nodes at ${path}`,
+    );
+  }
+  const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "supabaseSource");
+  if (!budget.success) return budget;
   if (depth > MAX_READ_DEPTH) {
     return fail(
       "BOUNDS_EXCEEDED",
@@ -263,6 +291,8 @@ function preflightScan(
         `${path}[${i}]`,
         depth + 1,
         isProxy,
+        clock,
+        work,
       );
       if (!scanned.success) return scanned;
     }
@@ -336,6 +366,8 @@ function preflightScan(
       `${path}.${key}`,
       depth + 1,
       isProxy,
+      clock,
+      work,
     );
     if (!scanned.success) return scanned;
   }
@@ -594,6 +626,7 @@ function readColumnRowFields(
 
 interface PolicyRowFields {
   readonly targetTable: string;
+  readonly policyName: string;
   readonly matchedTenantClaim: boolean;
   readonly matchedAuthUid: boolean;
 }
@@ -637,7 +670,10 @@ function readPolicyRowFields(
   for (const key of ["qual", "with_check"] as const) {
     const exprRaw = readOptionalField(row, key, path, isProxy);
     if (!exprRaw.success) return exprRaw;
-    if (exprRaw.value === undefined) continue;
+    // A policy with no `qual` / `with_check` serializes the column as SQL
+    // NULL: treat `null` exactly like an absent expression, otherwise a valid
+    // catalog export is refused as an unsupported type.
+    if (exprRaw.value === undefined || exprRaw.value === null) continue;
     const expr = readPolicyExpression(exprRaw.value, `${path}.${key}`, isProxy);
     if (!expr.success) return expr;
     if (TENANT_CLAIM_RE.test(expr.value)) matchedTenantClaim = true;
@@ -647,6 +683,7 @@ function readPolicyRowFields(
 
   return ok({
     targetTable: `${schema.value}.${table.value}`,
+    policyName: policyName.value,
     matchedTenantClaim,
     matchedAuthUid,
   });
@@ -749,8 +786,17 @@ export function readSupabaseSource(
   if (!initialBudget.success) return initialBudget;
 
   // Root preflight: gate, plainness, own-key, credential, and depth scan
-  // across the WHOLE payload before any allowlisted field is read.
-  const rootScan = preflightScan(input, "supabaseSource", 1, isProxy);
+  // across the WHOLE payload before any allowlisted field is read, under a
+  // shared node/work counter and the parse-time budget.
+  const work: PreflightWork = { count: 0 };
+  const rootScan = preflightScan(
+    input,
+    "supabaseSource",
+    1,
+    isProxy,
+    clock,
+    work,
+  );
   if (!rootScan.success) return rootScan;
   const polluting = refusePollutingOwnKeys(input, "supabaseSource");
   if (!polluting.success) return polluting;
@@ -870,13 +916,22 @@ export function readSupabaseSource(
       kind: proposal.kind,
       target_table: proposal.target_table,
     });
-  const seenProposals = new Set<string>();
+  const seenProposals = new Map<string, number>();
   const proposals: SupabaseTenancyAccessProposal[] = [];
   const pushProposal = (
     proposal: SupabaseTenancyAccessProposal,
   ): Result<null> => {
     const key = proposalKey(proposal);
-    if (seenProposals.has(key)) return ok(null);
+    const existingIndex = seenProposals.get(key);
+    if (existingIndex !== undefined) {
+      // Duplicate proposal: resolve deterministically by keeping the
+      // lexicographically smallest provenance, so that row order never
+      // changes the serialized review.
+      const candidate = serializeBriefJson(proposal.provenance);
+      const existing = serializeBriefJson(proposals[existingIndex].provenance);
+      if (candidate < existing) proposals[existingIndex] = proposal;
+      return ok(null);
+    }
     if (proposals.length >= MAX_PROPOSALS) {
       return fail(
         "BOUNDS_EXCEEDED",
@@ -884,7 +939,7 @@ export function readSupabaseSource(
         `catalog exceeds MAX_PROPOSALS (${MAX_PROPOSALS})`,
       );
     }
-    seenProposals.add(key);
+    seenProposals.set(key, proposals.length);
     proposals.push(proposal);
     return ok(null);
   };
@@ -896,6 +951,10 @@ export function readSupabaseSource(
     const mapped = readPolicyRowFields(policyRows[i], path, isProxy);
     if (!mapped.success) return mapped;
     const fields = mapped.value;
+    // Provenance must be order-independent: the row array index would make
+    // the serialized review change when policy rows are reordered. The
+    // validated policy identifier is a stable, structural locator instead.
+    const provenancePath = `supabaseSource.policies.${fields.policyName}`;
     if (fields.matchedTenantClaim) {
       const pushed = pushProposal({
         kind: "tenancy",
@@ -903,7 +962,7 @@ export function readSupabaseSource(
         target_table: fields.targetTable,
         claim: DEFAULT_TENANT_CLAIM,
         evidence_kind: "tenant_claim_in_policy",
-        provenance: { source: source.value, path },
+        provenance: { source: source.value, path: provenancePath },
       });
       if (!pushed.success) return pushed;
     }
@@ -913,7 +972,7 @@ export function readSupabaseSource(
         status: "pending",
         target_table: fields.targetTable,
         evidence_kind: "auth_uid_in_policy",
-        provenance: { source: source.value, path },
+        provenance: { source: source.value, path: provenancePath },
       });
       if (!pushed.success) return pushed;
     }
