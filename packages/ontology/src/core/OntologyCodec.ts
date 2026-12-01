@@ -2151,6 +2151,15 @@ export function validateDecodeOptions(
     }
     values[key] = desc.value;
   }
+  // With no trusted detector supplied out of band, the detector carried in
+  // the bag itself gates the bag before any further reflection on it: a
+  // transparent Proxy options bag (an ordinary-looking prototype and
+  // ordinary-looking descriptors) is refused before the
+  // `knownBoundedContexts` walk and any other nested read.
+  if (trustedIsProxy === undefined && typeof values["isProxy"] === "function") {
+    const bagGate = proxyGate(bag, path, values["isProxy"] as IsProxyDetector);
+    if (bagGate) return err(bagGate);
+  }
   if (
     values["isProxy"] !== undefined &&
     typeof values["isProxy"] !== "function"
@@ -2183,28 +2192,49 @@ export function validateDecodeOptions(
     );
   }
   // A trusted Proxy gate (when a detector was supplied out of band) runs
-  // BEFORE the set is inspected at all. `has` is then resolved through DATA
+  // BEFORE the set is inspected at all. Without a trusted detector, the
+  // detector carried in the bag itself — read above through its own data
+  // descriptor — gates the set instead. `has` is then resolved through DATA
   // descriptors along the WHOLE lookup chain — own first, then every
   // prototype level: an accessor at any level is refused without invoking
   // the getter (an inherited getter returning a permissive function must not
   // satisfy the check), and the resolved function value is captured once so
-  // the membership check never re-reads the property.
-  if (trustedIsProxy !== undefined) {
+  // the membership check never re-reads the property. The walk is bounded: a
+  // chain that repeats a level or exceeds the depth limit is refused instead
+  // of never terminating.
+  const knownDetector: IsProxyDetector | undefined =
+    trustedIsProxy ??
+    (typeof values["isProxy"] === "function"
+      ? (values["isProxy"] as IsProxyDetector)
+      : undefined);
+  if (knownDetector !== undefined) {
     const knownGate = proxyGate(
       known,
       `${path}.knownBoundedContexts`,
-      trustedIsProxy,
+      knownDetector,
     );
     if (knownGate) return err(knownGate);
   }
   let has: unknown;
   try {
     let resolved: PropertyDescriptor | undefined;
+    const seenLevels = new Set<object>();
+    let depth = 0;
     for (
       let level: object | null = known as object;
       level !== null;
       level = Object.getPrototypeOf(level)
     ) {
+      if (seenLevels.has(level) || ++depth > 32) {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            path,
+            `${path}.knownBoundedContexts prototype chain is cyclic or exceeds the depth limit`,
+          ),
+        );
+      }
+      seenLevels.add(level);
       const desc = Object.getOwnPropertyDescriptor(level, "has");
       if (desc === undefined) continue;
       if ("get" in desc || "set" in desc) {
@@ -2903,6 +2933,44 @@ function assertPlainData(
     return;
   }
   seen.add(value);
+  // Array `length` is validated by descriptor BEFORE the own-key enumeration
+  // below: the enumeration materialises the full key list, so a forged
+  // length (missing, accessor, non-safe-integer, or one that would exceed
+  // the remaining node budget) is refused first.
+  if (Array.isArray(value)) {
+    let lenDesc: PropertyDescriptor | undefined;
+    try {
+      lenDesc = Reflect.getOwnPropertyDescriptor(value, "length");
+    } catch {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+    if (lenDesc === undefined || "get" in lenDesc || "set" in lenDesc) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+    const len = lenDesc.value;
+    if (typeof len !== "number" || !Number.isSafeInteger(len) || len < 0) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+    if (counts.nodes + len > MAX_CLONE_NODES) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+  }
   for (const key of Reflect.ownKeys(value)) {
     // Array `length` is a non-enumerable own key BY DESIGN; skipping the
     // generic handling below does not weaken the refusal — the length itself
