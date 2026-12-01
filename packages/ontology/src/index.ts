@@ -289,3 +289,21 @@ export {
   planOntologyChange,
   serializeOntologyChangePlan,
 } from "./core/OntologyChangePlan.js";
+export type {
+  BlastRadiusAuditEntry,
+  BlastRadiusAuditLogPort,
+  BlastRadiusBlockEntry,
+  BlastRadiusBlockKind,
+  BlastRadiusOverride,
+  BlastRadiusPolicyOptions,
+  BlastRadiusReportedEntry,
+  BlastRadiusVerdict,
+  BlastRadiusVerdictStatus,
+  SerializeBlastRadiusVerdictOptions,
+} from "./core/BlastRadiusPolicy.js";
+export {
+  evaluateBlastRadiusPolicy,
+  MAX_OVERRIDES,
+  MAX_POLICY_BUDGET_MS,
+  serializeBlastRadiusVerdict,
+} from "./core/BlastRadiusPolicy.js";
