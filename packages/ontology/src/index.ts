@@ -344,3 +344,25 @@ export {
   MAX_POLICY_BUDGET_MS,
   serializeBlastRadiusVerdict,
 } from "./core/BlastRadiusPolicy.js";
+export {
+  buildHandoverPack,
+  verifyHandoverRestore,
+  serializeHandoverPack,
+  serializeHandoverRestoreReport,
+  MAX_HANDOVER_FILES,
+  MAX_HANDOVER_CERTIFICATES,
+  MAX_RUNBOOK_BYTES,
+  MAX_HANDOVER_BUDGET_MS,
+  MAX_HANDOVER_CONTENT_BYTES,
+} from "./core/HandoverPack.js";
+export type {
+  HandoverFileEntry,
+  HandoverPack,
+  RestoredFileDigest,
+  RestoreCheckPort,
+  HandoverRestoreMismatch,
+  HandoverRestoreReport,
+  BuildHandoverPackOptions,
+  VerifyHandoverRestoreOptions,
+  SerializeHandoverOptions,
+} from "./core/HandoverPack.js";
