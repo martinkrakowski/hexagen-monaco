@@ -398,9 +398,18 @@ function validatePortResult(
     }
     coverage[name] = statusRead.value;
   }
+  // Reassemble the result explicitly from only the fields validated above:
+  // object spread would invoke getters on any unvalidated extra property,
+  // so hostile accessors must never be copied through.
   return {
     ok: true,
-    value: { ...(result as object), coverage } as unknown as ExtractorSuccess,
+    value: {
+      collected: collectedRead.value,
+      readExtensions: extensionsRead.value,
+      edges: edgesRead.value,
+      unresolved: unresolvedRead.value,
+      coverage,
+    } as unknown as ExtractorSuccess,
   };
 }
 

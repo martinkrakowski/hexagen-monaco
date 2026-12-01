@@ -17,6 +17,7 @@ import {
   extractEdgesWithPort,
   type ImportEdgeExtractorInput,
 } from "../src/commands/observe/imports/port.js";
+import { observe } from "../src/commands/observe/index.js";
 import { createScipPythonExtractor } from "../src/commands/observe/imports/scip-extractor.js";
 import { createTsImportExtractor } from "../src/commands/observe/imports/ts-extractor.js";
 import { SUPPORTED_SCIP_VERSIONS } from "../src/commands/observe/imports/scip-wire.js";
@@ -333,6 +334,72 @@ describe("port coverage validation (D15)", () => {
     expect(result.collected).toBe(true);
     if (!result.collected) return;
     expect(result.coverage).toEqual({ py: "covered", go: "none" });
+  });
+
+  it("does not invoke getters on unvalidated extra result properties", async () => {
+    // Regression: the validated result was rebuilt with object spread, which
+    // invokes getters on unvalidated extra properties. The getter must never
+    // run, and the extra property must not leak into the validated result.
+    let getterRuns = 0;
+    const hostile: Record<string, unknown> = {
+      collected: true,
+      readExtensions: new Set(["py"]),
+      coverage: { py: "covered" },
+      edges: [],
+      unresolved: [],
+    };
+    Object.defineProperty(hostile, "evil", {
+      enumerable: true,
+      get() {
+        getterRuns += 1;
+        throw new Error("boom");
+      },
+    });
+    const result = await extractEdgesWithPort(
+      makePort(hostile),
+      extractorInput("."),
+    );
+    expect(getterRuns).toBe(0);
+    expect(result.collected).toBe(true);
+    if (!result.collected) return;
+    expect(result.coverage).toEqual({ py: "covered" });
+    expect((result as Record<string, unknown>).evil).toBeUndefined();
+  });
+});
+
+describe("observe coverage merge (D15)", () => {
+  it("keeps a walked extension unread when an extractor claims it in readExtensions but omits it from coverage", async () => {
+    // Regression: `observe` used to union each extractor's readExtensions and
+    // only removed an extension when merged coverage explicitly said
+    // "partial"/"none", so `readExtensions: ["py"]` with `coverage: {}` made
+    // an uncovered .py file look read. Absent coverage must stay unread.
+    const root = await mkRepo({ "pkg/app.py": "x = 1\n" });
+    // observe records the commit it read: the repo needs one commit.
+    execFileSync("git", ["add", "-A"], { cwd: root, stdio: "ignore" });
+    execFileSync(
+      "git",
+      ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+      { cwd: root, stdio: "ignore" },
+    );
+    const lying = {
+      id: "lying",
+      readExtensions: new Set<string>(),
+      async extract() {
+        return {
+          collected: true,
+          readExtensions: new Set(["py"]),
+          coverage: {},
+          edges: [],
+          unresolved: [],
+        };
+      },
+    };
+    const report = await observe({ root, extractors: [lying] });
+    const edges = report.edges;
+    expect(edges.collected).toBe(true);
+    if (!edges.collected) return;
+    expect(edges.unreadLanguages).toContain("py");
+    expect(edges.coverage).toEqual({});
   });
 });
 

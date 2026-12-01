@@ -760,14 +760,13 @@ export async function observe(
       }
     }
     if (allCollected) {
+      // Only an explicit merged "covered" status counts as read: a
+      // "partial" or "none" status — or absent coverage entirely — keeps
+      // the extension unread even if an extractor listed it in
+      // readExtensions.
       const readExtensions = new Set<string>();
-      for (const resultExtensions of succeeded) {
-        for (const ext of resultExtensions) readExtensions.add(ext);
-      }
-      // Only "covered" extensions count as read: a "partial" or "none"
-      // extension keeps its unread status even if an extractor listed it.
       for (const [ext, status] of mergedCoverage) {
-        if (status !== "covered") readExtensions.delete(ext);
+        if (status === "covered") readExtensions.add(ext);
       }
       const coverageEntries = [...mergedCoverage.entries()].sort(([a], [b]) =>
         cmp(a, b),
