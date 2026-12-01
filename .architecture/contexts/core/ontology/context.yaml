@@ -100,6 +100,10 @@ layers:
       - MAX_CERTIFICATE_CHECKS
       - MAX_CERTIFICATE_BUDGET_MS
       - MAX_DIGEST_LENGTH
+      - MAX_DISCOVERY_FILES
+      - MAX_DISCOVERY_SOURCE_BYTES
+      - ParseSqlDdlOptions
+      - parseSqlDdlToSchemaSnapshot
       - planOntologyChange
       - serializeOntologyChangePlan
       - MAX_CHANGE_PLAN_BUDGET_MS
@@ -121,5 +125,7 @@ layers:
       - toEditorPreviewFiles
       - checkOntologyDiskDrift
       - OntologyDiskDriftOptions
+      - readSqlDdlSnapshotFromNode
+      - ReadSqlDdlSnapshotOptions
 depends_on: []
 plane: core

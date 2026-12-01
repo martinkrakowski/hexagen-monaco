@@ -232,6 +232,18 @@ export type {
   CertificateVerificationStatus,
   DigestFn,
 } from "./core/CertificationCertificate.js";
+export {
+  MAX_DISCOVERY_FILES,
+  MAX_DISCOVERY_SOURCE_BYTES,
+  parseSqlDdlToSchemaSnapshot,
+  readParseSqlDdlOptions,
+  utf8ByteLengthBounded,
+  type ParseSqlDdlOptions,
+} from "./core/SqlDdlReader.js";
+export {
+  readSqlDdlSnapshotFromNode,
+  type ReadSqlDdlSnapshotOptions,
+} from "./adapters/node/index.js";
 export type {
   ArtefactBlastEntry,
   CertifiedElementBlastEntry,
