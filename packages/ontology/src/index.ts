@@ -219,6 +219,27 @@ export type {
   DiscoveryCommandRunner,
 } from "./core/EntityProposals.js";
 export {
+  decodeTestEvidenceBundle,
+  proposeRulesFromTests,
+  serializeTestRuleProposalReview,
+  MAX_ASSERTIONS_PER_TEST,
+  MAX_RULE_PROPOSALS,
+  MAX_TEST_RECORDS,
+  MAX_TEST_STRING_LENGTH,
+} from "./core/TestEvidenceProposals.js";
+export type {
+  ProposeRulesFromTestsOptions,
+  TestEvidenceBundle,
+  TestEvidenceDecodeOptions,
+  TestEvidenceRecord,
+  TestRuleEvidence,
+  TestRuleProposal,
+  TestRuleProposalReviewDocument,
+  TestRuleProvenance,
+  TestRuleStatus,
+  TestRuleTargetKind,
+} from "./core/TestEvidenceProposals.js";
+export {
   checkSampleShapes,
   deriveOntologyShapes,
   serializeSampleShapeReport,
@@ -271,6 +292,22 @@ export {
   readSqlDdlSnapshotFromNode,
   type ReadSqlDdlSnapshotOptions,
 } from "./adapters/node/index.js";
+export {
+  extractStoredProcedureProposals,
+  serializeStoredProcedureProposalReview,
+  MAX_NESTING_DEPTH,
+  MAX_ROUTINE_PARAMS,
+  MAX_TOUCHED_TABLES,
+  readExtractStoredProcedureOptions,
+  type ExtractStoredProcedureOptions,
+  type StoredProcedureParameter,
+  type StoredProcedureProposal,
+  type StoredProcedureReviewDocument,
+} from "./core/StoredProcedureExtractor.js";
+export {
+  readStoredProcedureProposalsFromNode,
+  type ReadStoredProcedureProposalsOptions,
+} from "./adapters/node/index.js";
 export type {
   ArtefactBlastEntry,
   CertifiedElementBlastEntry,
@@ -289,6 +326,47 @@ export {
   planOntologyChange,
   serializeOntologyChangePlan,
 } from "./core/OntologyChangePlan.js";
+export {
+  MAX_POLICY_EXPR_BYTES,
+  MAX_READ_DEPTH,
+  MAX_SUPABASE_AUTH_TABLES,
+  MAX_SUPABASE_BUCKETS,
+  MAX_SUPABASE_POLICIES,
+  readSupabaseSource,
+  serializeSupabaseSourceReview,
+} from "./core/SupabaseSourceReader.js";
+export type {
+  ReadSupabaseSourceOptions,
+  SupabaseCatalogColumnRow,
+  SupabasePolicyRow,
+  SupabaseProposalReviewDocument,
+  SupabaseSourceInput,
+  SupabaseSourceReadResult,
+  SupabaseStorageBucketRow,
+  SupabaseTenancyAccessProposal,
+  SupabaseTenancyEvidenceKind,
+} from "./core/SupabaseSourceReader.js";
+export type {
+  AgentAccessIntrospectionOptions,
+  OperatorSkillAction,
+  OperatorSkillEntity,
+  OperatorSkillExport,
+  OperatorSkillRole,
+  WhoamiAccessIdentityInput,
+  WhoamiAccessInputSchema,
+  WhoamiAccessResult,
+  WhoamiAccessToolDescriptor,
+} from "./core/AgentAccessIntrospection.js";
+export {
+  AgentAccessIntrospectionEmitter,
+  compileAgentAccessIntrospection,
+  compileOperatorSkillExport,
+  compileWhoamiAccessTool,
+  createAgentAccessIntrospectionEmitter,
+  formatOperatorSkillMarkdown,
+  resolveWhoamiAccess,
+  validateIntrospectionOptions,
+} from "./core/AgentAccessIntrospection.js";
 export type {
   BlastRadiusAuditEntry,
   BlastRadiusAuditLogPort,
@@ -309,3 +387,44 @@ export {
   MAX_POLICY_BUDGET_MS,
   serializeBlastRadiusVerdict,
 } from "./core/BlastRadiusPolicy.js";
+export type {
+  ProposalBranchDescriptor,
+  ProposalBranchOptions,
+  ProposalBranchTablePlan,
+  ProposalCell,
+  ProposalColumnChange,
+  ProposalRowChange,
+  ProposalRowDiff,
+  ProposalRowDiffEntry,
+} from "./core/ProposalBranch.js";
+export {
+  compileProposalBranch,
+  diffProposalRows,
+  MAX_BRANCH_BUDGET_MS,
+  MAX_BRANCH_COLUMNS,
+  MAX_BRANCH_ROWS,
+  serializeProposalBranchDescriptor,
+  serializeProposalRowDiff,
+} from "./core/ProposalBranch.js";
+export {
+  buildHandoverPack,
+  verifyHandoverRestore,
+  serializeHandoverPack,
+  serializeHandoverRestoreReport,
+  MAX_HANDOVER_FILES,
+  MAX_HANDOVER_CERTIFICATES,
+  MAX_RUNBOOK_BYTES,
+  MAX_HANDOVER_BUDGET_MS,
+  MAX_HANDOVER_CONTENT_BYTES,
+} from "./core/HandoverPack.js";
+export type {
+  HandoverFileEntry,
+  HandoverPack,
+  RestoredFileDigest,
+  RestoreCheckPort,
+  HandoverRestoreMismatch,
+  HandoverRestoreReport,
+  BuildHandoverPackOptions,
+  VerifyHandoverRestoreOptions,
+  SerializeHandoverOptions,
+} from "./core/HandoverPack.js";

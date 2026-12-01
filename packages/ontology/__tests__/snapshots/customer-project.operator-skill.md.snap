@@ -1,0 +1,49 @@
+# Operator Skill
+
+## Claim Mapping
+
+- tenantClaim: app.tenant_id
+- roleClaim: app.role
+- profile: default
+
+## Roles
+
+### finance_clerk
+
+- sensitivityGroups: general
+- readableEntities: Customer
+- proposableActions: stage_invoice_entry
+- executableActions: (none)
+
+### owner
+
+- sensitivityGroups: general, restricted
+- readableEntities: Customer, Project
+- proposableActions: stage_invoice_entry
+- executableActions: (none)
+
+## Entities
+
+### Customer
+
+- boundedContext: intake
+- sensitivityGroup: general
+- identityKeys: email
+- propertyNames: display_name, email, id, is_active
+
+### Project
+
+- boundedContext: projects
+- sensitivityGroup: restricted
+- identityKeys: project_code
+- propertyNames: budget, id, project_code, status, title
+
+## Kinetic Actions
+
+### stage_invoice_entry
+
+- boundedContext: billing
+- target: Project
+- allowedRoles: finance_clerk, owner
+- approvalRequired: true
+
