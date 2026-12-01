@@ -46,3 +46,4 @@ export * from "./CertificationCertificate.js";
 export * from "./SqlDdlReader.js";
 export * from "./OntologyChangePlan.js";
 export * from "./BlastRadiusPolicy.js";
+export * from "./AgentAccessIntrospection.js";

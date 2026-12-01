@@ -1,0 +1,82 @@
+{
+  "claimMapping": {
+    "roleClaim": "app.role",
+    "tenantClaim": "app.tenant_id"
+  },
+  "entities": [
+    {
+      "boundedContext": "intake",
+      "identityKeys": [
+        "email"
+      ],
+      "name": "Customer",
+      "propertyNames": [
+        "display_name",
+        "email",
+        "id",
+        "is_active"
+      ],
+      "sensitivityGroup": "general"
+    },
+    {
+      "boundedContext": "projects",
+      "identityKeys": [
+        "project_code"
+      ],
+      "name": "Project",
+      "propertyNames": [
+        "budget",
+        "id",
+        "project_code",
+        "status",
+        "title"
+      ],
+      "sensitivityGroup": "restricted"
+    }
+  ],
+  "kineticActions": [
+    {
+      "allowedRoles": [
+        "finance_clerk",
+        "owner"
+      ],
+      "approvalRequired": true,
+      "boundedContext": "billing",
+      "name": "stage_invoice_entry",
+      "target": "Project"
+    }
+  ],
+  "ontologySchemaVersion": "1.0",
+  "profile": "default",
+  "roles": [
+    {
+      "executableActions": [],
+      "proposableActions": [
+        "stage_invoice_entry"
+      ],
+      "readableEntities": [
+        "Customer"
+      ],
+      "role": "finance_clerk",
+      "sensitivityGroups": [
+        "general"
+      ]
+    },
+    {
+      "executableActions": [],
+      "proposableActions": [
+        "stage_invoice_entry"
+      ],
+      "readableEntities": [
+        "Customer",
+        "Project"
+      ],
+      "role": "owner",
+      "sensitivityGroups": [
+        "general",
+        "restricted"
+      ]
+    }
+  ],
+  "schemaVersion": "1.0"
+}

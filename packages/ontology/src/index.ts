@@ -290,6 +290,27 @@ export {
   serializeOntologyChangePlan,
 } from "./core/OntologyChangePlan.js";
 export type {
+  AgentAccessIntrospectionOptions,
+  OperatorSkillAction,
+  OperatorSkillEntity,
+  OperatorSkillExport,
+  OperatorSkillRole,
+  WhoamiAccessIdentityInput,
+  WhoamiAccessInputSchema,
+  WhoamiAccessResult,
+  WhoamiAccessToolDescriptor,
+} from "./core/AgentAccessIntrospection.js";
+export {
+  AgentAccessIntrospectionEmitter,
+  compileAgentAccessIntrospection,
+  compileOperatorSkillExport,
+  compileWhoamiAccessTool,
+  createAgentAccessIntrospectionEmitter,
+  formatOperatorSkillMarkdown,
+  resolveWhoamiAccess,
+  validateIntrospectionOptions,
+} from "./core/AgentAccessIntrospection.js";
+export type {
   BlastRadiusAuditEntry,
   BlastRadiusAuditLogPort,
   BlastRadiusBlockEntry,
