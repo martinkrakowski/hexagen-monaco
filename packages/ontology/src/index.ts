@@ -177,6 +177,13 @@ export {
   type McpKineticToolTargetOptions,
 } from "./core/McpKineticToolTarget.js";
 export {
+  compileMcpTools,
+  createMcpToolEmitter,
+  McpToolEmitter,
+  type McpToolProfile,
+  type McpToolTargetOptions,
+} from "./core/McpToolTarget.js";
+export {
   detectSourceChanges,
   serializeSourceChangeReport,
   MAX_SOURCE_CHANGES,
@@ -282,3 +289,21 @@ export {
   planOntologyChange,
   serializeOntologyChangePlan,
 } from "./core/OntologyChangePlan.js";
+export type {
+  BlastRadiusAuditEntry,
+  BlastRadiusAuditLogPort,
+  BlastRadiusBlockEntry,
+  BlastRadiusBlockKind,
+  BlastRadiusOverride,
+  BlastRadiusPolicyOptions,
+  BlastRadiusReportedEntry,
+  BlastRadiusVerdict,
+  BlastRadiusVerdictStatus,
+  SerializeBlastRadiusVerdictOptions,
+} from "./core/BlastRadiusPolicy.js";
+export {
+  evaluateBlastRadiusPolicy,
+  MAX_OVERRIDES,
+  MAX_POLICY_BUDGET_MS,
+  serializeBlastRadiusVerdict,
+} from "./core/BlastRadiusPolicy.js";
