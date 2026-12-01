@@ -488,6 +488,18 @@ function assertNotHostile(
         `refusing a null node at ${path}.${key}`,
       );
     }
+    if (typeof child === "string") {
+      // Bound string values BEFORE the normalizer clones the tree: an
+      // unbounded string on an unknown (omitted) field would still be cloned.
+      if (child.length > MAX_STRING_LENGTH) {
+        throw new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          `${path}.${key}`,
+          `string value at ${path}.${key} exceeds MAX_STRING_LENGTH (${MAX_STRING_LENGTH})`,
+        );
+      }
+      continue;
+    }
     if (typeof child === "object" || typeof child === "function") {
       assertNotHostile(child, `${path}.${key}`, isProxy, state, depth + 1);
     }
@@ -1304,12 +1316,14 @@ export function compileOperatorSkillExport(
           return Object.freeze({
             role,
             sensitivityGroups: caps.sensitivityGroups,
-            readableEntities: [...caps.readableEntities].sort(compareCodePoint),
-            proposableActions: [...caps.proposableActions].sort(
-              compareCodePoint,
+            readableEntities: Object.freeze(
+              [...caps.readableEntities].sort(compareCodePoint),
             ),
-            executableActions: [...caps.executableActions].sort(
-              compareCodePoint,
+            proposableActions: Object.freeze(
+              [...caps.proposableActions].sort(compareCodePoint),
+            ),
+            executableActions: Object.freeze(
+              [...caps.executableActions].sort(compareCodePoint),
             ),
           });
         }),
@@ -1328,7 +1342,12 @@ export function compileOperatorSkillExport(
       kineticActions: Object.freeze(
         [...plan.actions]
           .sort((a, b) => compareCodePoint(a.name, b.name))
-          .map((action) => Object.freeze({ ...action })),
+          .map((action) =>
+            Object.freeze({
+              ...action,
+              allowedRoles: Object.freeze([...action.allowedRoles]),
+            }),
+          ),
       ),
     });
     return ok(skill);

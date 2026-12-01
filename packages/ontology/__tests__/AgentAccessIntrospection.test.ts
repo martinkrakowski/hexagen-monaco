@@ -555,6 +555,28 @@ describe("AgentAccessIntrospection — document refusals", () => {
     expect(decoded.success).toBe(false);
   });
 
+  it("refuses_oversized_string_value_in_doc_with_BOUNDS_EXCEEDED", () => {
+    // A registered Validated wrapper carrying an unknown extra property with
+    // an oversized string must be refused BEFORE normalization clones the
+    // tree (the unknown field is omitted from the export, but not from the
+    // clone).
+    const doc = decodeFixture();
+    const hostile = markValidated(
+      structuredClone(doc.value),
+    ) as Validated<OntologyDocument>;
+    // An unknown top-level field on the AST carrying an oversized string:
+    // omitted from the projection, but cloned by the normalizer before the
+    // omission happens unless the pre-normalization walk bounds it.
+    (hostile.value as unknown as Record<string, unknown>).bomb = "x".repeat(
+      257,
+    );
+    expectErr(
+      compileOperatorSkillExport(hostile, options()),
+      "BOUNDS_EXCEEDED",
+    );
+    expectErr(compileWhoamiAccessTool(hostile, options()), "BOUNDS_EXCEEDED");
+  });
+
   it("refuses_invalid_claim_or_identifier_with_INVALID_IDENTIFIER", () => {
     const raw = JSON.parse(readFileSync(FIXTURE_URL, "utf8")) as Record<
       string,
@@ -609,6 +631,23 @@ describe("AgentAccessIntrospection — document refusals", () => {
       expectErr(result, "UNKNOWN_ROLE");
     } else {
       expect(decodedB.error).toBeInstanceOf(OntologyCodecError);
+    }
+  });
+  it("freezes_nested_capability_arrays_in_the_skill_export", () => {
+    const result = compileOperatorSkillExport(decodeFixture(), options());
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const skill = result.value;
+    expect(skill.roles.length).toBeGreaterThan(0);
+    for (const role of skill.roles) {
+      expect(Object.isFrozen(role.sensitivityGroups)).toBe(true);
+      expect(Object.isFrozen(role.readableEntities)).toBe(true);
+      expect(Object.isFrozen(role.proposableActions)).toBe(true);
+      expect(Object.isFrozen(role.executableActions)).toBe(true);
+    }
+    expect(skill.kineticActions.length).toBeGreaterThan(0);
+    for (const action of skill.kineticActions) {
+      expect(Object.isFrozen(action.allowedRoles)).toBe(true);
     }
   });
 });
