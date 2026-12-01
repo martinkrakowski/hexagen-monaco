@@ -84,7 +84,7 @@ describe("EngagementEnvValidator — deployed engagement files", () => {
     expect(report.checksPassed).toEqual(
       [
         "bootstrap-idempotent-guarded-steps",
-        "bootstrap-static-syntax",
+        "bootstrap-basic-structural-check",
         "credential-shaped-literals-absent",
         "default-deny-egress-with-allowlist",
         "default-deny-ingress-with-allowlist",
@@ -138,7 +138,7 @@ describe("EngagementEnvValidator — deployed engagement files", () => {
     const bootstrap = readEngagementFiles()["bootstrap.sh"];
     expect(bootstrap.startsWith("#!/usr/bin/env bash\n")).toBe(true);
     expect(bootstrap).toContain("set -euo pipefail");
-    expect(bootstrap).toContain("MCP_PROFILE=read-only");
+    expect(bootstrap).toContain('MCP_PROFILE="${MCP_PROFILE:-read-only}"');
     expect(bootstrap).toContain("MCP_KINETIC_TOOLS=disabled");
     expect(bootstrap).toContain("pg_dump --format=custom");
     expect(bootstrap).toContain("restore-target");
@@ -413,7 +413,7 @@ describe("EngagementEnvValidator — reviewer round 2 fixes", () => {
       validateEngagementEnv(balancedButInvalid),
       "MALFORMED_ONTOLOGY",
     );
-    expect(error.message).toContain("static bash syntax");
+    expect(error.message).toContain("basic structural shell check");
     const unterminatedCase = engagementInput((files) => ({
       ...files,
       "bootstrap.sh": `${files["bootstrap.sh"]}\ncase value in pattern) echo item esac\n`,
@@ -717,5 +717,172 @@ describe("EngagementEnvValidator — reviewer round 1 fixes", () => {
     const deleteIndex = bootstrap.indexOf("nft delete table");
     expect(checkIndex).toBeGreaterThanOrEqual(0);
     expect(deleteIndex).toBeGreaterThan(checkIndex);
+  });
+});
+
+describe("EngagementEnvValidator — reviewer round 4 fixes", () => {
+  it("replaces_the_bootstrap_on_every_effective_configuration_change", () => {
+    // Finding 1: triggers_replace must track the effective non-secret
+    // configuration, and secret rotation must go through an explicit
+    // revision input instead of exposing raw values in the triggers.
+    const main = readEngagementFiles()["main.tf"];
+    const triggers = main.slice(
+      main.indexOf("triggers_replace = {"),
+      main.indexOf("connection {"),
+    );
+    for (const key of [
+      "slug",
+      "host",
+      "ssh_user",
+      "script_hash",
+      "db_name",
+      "db_user",
+      "backup_schedule",
+      "mcp_profile",
+      "ingress_cidrs",
+      "egress_cidrs",
+      "db_egress_cidrs",
+    ]) {
+      expect(triggers).toContain(key);
+    }
+    expect(triggers).toContain("config_revision");
+    // raw secret values never appear as trigger keys
+    expect(triggers).not.toMatch(/postgres_password|auth_token|encryption_key/);
+    expect(main).toMatch(
+      /config_revision\s*=\s*var\.bootstrap_config_revision/,
+    );
+    const variables = readEngagementFiles()["variables.tf"];
+    expect(variables).toContain('variable "bootstrap_config_revision"');
+  });
+
+  it("cleans_up_the_staged_secret_files_on_success_and_failure", () => {
+    // Finding 2: the shred of the staged secret files must run from an EXIT
+    // trap (success AND failure) and must never mask the bootstrap result.
+    const main = readEngagementFiles()["main.tf"];
+    const trapAt = main.indexOf("trap ");
+    const shredAt = main.indexOf("shred -u /root/.engagement.env");
+    const exitAt = main.indexOf("EXIT", trapAt);
+    expect(trapAt).toBeGreaterThanOrEqual(0);
+    expect(shredAt).toBeGreaterThan(trapAt);
+    expect(exitAt).toBeGreaterThan(trapAt);
+    expect(exitAt).toBeLessThan(shredAt);
+    // a cleanup failure must not abort the trap or change the exit status
+    expect(main).toMatch(/\|\| true\\?" EXIT/);
+  });
+
+  it("configures_the_active_postgres_path_and_verifies_loopback", () => {
+    // Finding 3: the conf.d file must land in the directory the RUNNING
+    // server includes, the server must be reloaded (restarted when a
+    // reload cannot apply listen_addresses), and the effective value
+    // checked before the run continues.
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain("SHOW config_file;");
+    expect(bootstrap).toMatch(/POSTGRES_CONF_DIR=.*dirname/);
+    expect(bootstrap).toContain("include_dir");
+    expect(bootstrap).toContain("SELECT pg_reload_conf();");
+    expect(bootstrap).toContain("SHOW listen_addresses;");
+    expect(bootstrap).toContain("systemctl restart postgresql");
+    expect(bootstrap).toContain(
+      "postgres is not bound to the loopback interface",
+    );
+  });
+
+  it("gives_the_mcp_service_the_provisioned_database_credentials", () => {
+    // Finding 4: the MCP service environment must carry the database name,
+    // host, user and password, and the bootstrap must verify connectivity.
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    const envStart = bootstrap.indexOf('service.env.tmp" <<ENV');
+    const envEnd = bootstrap.indexOf("\nENV\n", envStart);
+    const envBlock = bootstrap.slice(envStart, envEnd);
+    expect(envBlock).toContain("POSTGRES_DB_NAME=");
+    expect(envBlock).toContain("PGHOST=127.0.0.1");
+    expect(envBlock).toContain("POSTGRES_USER=");
+    expect(envBlock).toContain("POSTGRES_PASSWORD=");
+    expect(bootstrap).toContain('PGPASSWORD="${POSTGRES_PASSWORD}"');
+    expect(bootstrap).toContain("cannot reach the provisioned database");
+  });
+
+  it("wires_the_mcp_read_only_override_through_to_the_bootstrap", () => {
+    // Finding 5: mcp_read_only = false must produce the full profile on
+    // the VPS, not a hard-coded read-only bootstrap.
+    const files = readEngagementFiles();
+    expect(files["main.tf"]).toContain(
+      'mcp_profile        = var.mcp_read_only ? "read-only" : "full"',
+    );
+    expect(files["main.tf"]).toContain(
+      "MCP_PROFILE=${base64encode(local.mcp_profile)}",
+    );
+    expect(files["bootstrap.sh"]).toContain(
+      'MCP_PROFILE="${MCP_PROFILE:-read-only}"',
+    );
+    expect(files["bootstrap.sh"]).toMatch(/full\) MCP_KINETIC_TOOLS=enabled/);
+    // the read-only hard default remains the fallback
+    expect(files["bootstrap.sh"]).toMatch(
+      /read-only\) MCP_KINETIC_TOOLS=disabled/,
+    );
+  });
+
+  it("refuses_forged_variable_declarations_inside_heredocs_with_MALFORMED_ONTOLOGY", () => {
+    // Finding 6: a heredoc body is data, not Terraform syntax — a forged
+    // `variable "postgres_password" { sensitive = true }` inside it must
+    // not conceal a real non-sensitive declaration.
+    const forgedHeredoc = [
+      "",
+      'variable "documentation_note" {',
+      "  description = <<-DOC",
+      '  variable "postgres_password" {',
+      "    sensitive = true",
+      "  }",
+      "  DOC",
+      "}",
+      "",
+    ].join("\n");
+    const forged = engagementInput((files) => ({
+      ...files,
+      "variables.tf":
+        files["variables.tf"].replace(
+          '  type        = string\n  sensitive   = true\n}\n\nvariable "backup_encryption_key"',
+          '  type        = string\n}\n\nvariable "backup_encryption_key"',
+        ) + forgedHeredoc,
+    }));
+    const error = expectErr(
+      validateEngagementEnv(forged),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(error.message).toContain("postgres_password");
+  });
+
+  it("refuses_duplicate_variable_declarations_with_MALFORMED_ONTOLOGY", () => {
+    // Finding 6: duplicate declarations make which body applies ambiguous.
+    const duplicated = engagementInput((files) => ({
+      ...files,
+      "variables.tf": `${files["variables.tf"]}\nvariable "postgres_password" {\n  sensitive = true\n}\n`,
+    }));
+    const error = expectErr(
+      validateEngagementEnv(duplicated),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(error.message).toContain("duplicate variable declaration");
+  });
+
+  it("refuses_missing_redirection_targets_with_MALFORMED_ONTOLOGY", () => {
+    // Finding 7: `echo >` (no target) is invalid shell syntax; the
+    // structural check must refuse it instead of tokenizing it as words.
+    const danglingRedirect = engagementInput((files) => ({
+      ...files,
+      "bootstrap.sh": `${files["bootstrap.sh"]}\necho >\n`,
+    }));
+    const error = expectErr(
+      validateEngagementEnv(danglingRedirect),
+      "MALFORMED_ONTOLOGY",
+    );
+    expect(error.message).toContain("basic structural shell check");
+    // the check is honestly named — never claimed bash -n equivalent
+    const bootstrap = readEngagementFiles()["bootstrap.sh"];
+    expect(bootstrap).toContain("set -euo pipefail");
+    const report = expectOk<EngagementEnvValidationReport>(
+      validateEngagementEnv(engagementInput()),
+    );
+    expect(report.checksPassed).toContain("bootstrap-basic-structural-check");
   });
 });

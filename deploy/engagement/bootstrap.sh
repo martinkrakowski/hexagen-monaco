@@ -39,6 +39,7 @@ load_engagement_env() {
       POSTGRES_BACKUP_PASSWORD) ;;
       BACKUP_ENCRYPTION_KEY) ;;
       MCP_AUTH_TOKEN) ;;
+      MCP_PROFILE) ;;
       BACKUP_SCHEDULE) ;;
       INGRESS_ALLOWLIST_CIDRS) ;;
       EGRESS_ALLOWLIST_CIDRS) ;;
@@ -55,6 +56,7 @@ if [ -f "${ENGAGEMENT_ENV_FILE}" ]; then
   # (and nothing else) sees them.
   export ENGAGEMENT_SLUG POSTGRES_DB_NAME POSTGRES_USER_NAME POSTGRES_PASSWORD
   export POSTGRES_BACKUP_PASSWORD BACKUP_ENCRYPTION_KEY MCP_AUTH_TOKEN
+  export MCP_PROFILE
   export BACKUP_SCHEDULE INGRESS_ALLOWLIST_CIDRS EGRESS_ALLOWLIST_CIDRS
   export SOURCE_DB_EGRESS_CIDRS
 fi
@@ -71,10 +73,20 @@ INGRESS_ALLOWLIST_CIDRS="${INGRESS_ALLOWLIST_CIDRS:-}"
 EGRESS_ALLOWLIST_CIDRS="${EGRESS_ALLOWLIST_CIDRS:-}"
 SOURCE_DB_EGRESS_CIDRS="${SOURCE_DB_EGRESS_CIDRS:-}"
 
-# HXO28: the MCP profile is read-only and kinetic tools stay disabled; this
-# is a hard default in the bootstrap, not a tunable.
-MCP_PROFILE=read-only
-MCP_KINETIC_TOOLS=disabled
+# HXO28: the MCP profile arrives from terraform (mcp_read_only defaults to
+# true, producing the read-only profile). An unset or empty value falls
+# back to the read-only hard default, and anything other than read-only or
+# full is refused — the kinetic-tools setting always derives from the
+# profile, so the terraform override takes effect consistently.
+MCP_PROFILE="${MCP_PROFILE:-read-only}"
+case ${MCP_PROFILE} in
+  read-only) MCP_KINETIC_TOOLS=disabled ;;
+  full) MCP_KINETIC_TOOLS=enabled ;;
+  *)
+    echo "refusing to continue: unknown MCP profile" >&2
+    exit 1
+    ;;
+esac
 
 RESTORE_TARGET_DIR=/var/backups/engagement/restore-target
 MCP_ENV_DIR=/etc/engagement/mcp
@@ -183,22 +195,68 @@ GRANT :"pgapp" TO :"pguser";
 SQL
 
 # Postgres stays bound to the loopback interface; remote clients reach it
-# only through the MCP services, never directly.
-POSTGRES_CONF_DIR=/etc/postgresql/conf.d
+# only through the MCP services, never directly. The configuration is
+# written into the directory the RUNNING server actually includes, the
+# include directive is verified against the active main config, and the
+# effective listen_addresses is checked before the run continues.
+PG_MAIN_CONFIG=$(sudo -u postgres psql -X -At <<'SQL'
+SHOW config_file;
+SQL
+)
+if [ -z "${PG_MAIN_CONFIG}" ] || [ ! -f "${PG_MAIN_CONFIG}" ]; then
+  echo "refusing to continue: the active postgresql config_file could not be determined" >&2
+  exit 1
+fi
+POSTGRES_CONF_DIR="$(dirname "${PG_MAIN_CONFIG}")/conf.d"
 mkdir -p "${POSTGRES_CONF_DIR}"
 cat > "${POSTGRES_CONF_DIR}/engagement.conf.tmp" <<CONF
 listen_addresses = '127.0.0.1'
 CONF
 mv "${POSTGRES_CONF_DIR}/engagement.conf.tmp" "${POSTGRES_CONF_DIR}/engagement.conf"
+# A conf.d file the server never includes would silently change nothing:
+# make sure the ACTIVE main config carries an include_dir covering conf.d.
+if ! grep -Eq "^[[:space:]]*include_dir[[:space:]]*=[[:space:]]*'.*conf.d'" "${PG_MAIN_CONFIG}"; then
+  printf "include_dir = '%s'\n" "${POSTGRES_CONF_DIR}" >> "${PG_MAIN_CONFIG}"
+fi
+sudo -u postgres psql -X -At <<'SQL'
+SELECT pg_reload_conf();
+SQL
+LISTEN_ADDRESSES=$(sudo -u postgres psql -X -At <<'SQL'
+SHOW listen_addresses;
+SQL
+)
+if [ "${LISTEN_ADDRESSES}" != "127.0.0.1" ]; then
+  # listen_addresses is a postmaster setting: a reload cannot apply it,
+  # so the server is restarted and the effective value re-read.
+  systemctl restart postgresql
+  LISTEN_ADDRESSES=$(sudo -u postgres psql -X -At <<'SQL'
+SHOW listen_addresses;
+SQL
+)
+fi
+if [ "${LISTEN_ADDRESSES}" != "127.0.0.1" ]; then
+  echo "refusing to continue: postgres is not bound to the loopback interface" >&2
+  exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # 3. MCP service with the read-only profile (HXO28, idempotent)
 # ---------------------------------------------------------------------------
 
+# The service receives the full database connection configuration: the MCP
+# services are the ONLY remote clients and reach the provisioned database
+# over loopback with the least-privilege engagement role. The file is
+# root-owned and readable only by the service group (0640 below), and the
+# values are written here — never echoed — by the bootstrap.
 cat > "${MCP_ENV_DIR}/service.env.tmp" <<ENV
 MCP_PROFILE=${MCP_PROFILE}
 MCP_KINETIC_TOOLS=${MCP_KINETIC_TOOLS}
 MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
+POSTGRES_DB_NAME=${POSTGRES_DB_NAME}
+PGHOST=127.0.0.1
+PGPORT=5432
+POSTGRES_USER=${POSTGRES_USER_NAME}
+POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
 ENV
 mv "${MCP_ENV_DIR}/service.env.tmp" "${MCP_ENV_DIR}/service.env"
 chown root:"${SERVICE_USER}" "${MCP_ENV_DIR}/service.env"
@@ -482,5 +540,27 @@ systemctl enable --now nftables.service
 systemctl enable --now ${MCP_SERVICE_NAME}.service
 systemctl enable --now ${BACKUP_SERVICE_NAME}.timer
 systemctl enable --now ${MONITOR_SERVICE_NAME}.timer
+
+# ---------------------------------------------------------------------------
+# 8. Verify the service can reach the provisioned database (fail closed)
+# ---------------------------------------------------------------------------
+#
+# The MCP service runs as the service account with the credentials written
+# above: the same identity is used here to prove the loopback connection
+# works with the least-privilege role before the bootstrap declares success.
+
+DB_CONNECT_CHECK=$(sudo -u "${SERVICE_USER}" env \
+  PGHOST=127.0.0.1 \
+  PGDATABASE="${POSTGRES_DB_NAME}" \
+  PGUSER="${POSTGRES_USER_NAME}" \
+  PGPASSWORD="${POSTGRES_PASSWORD}" \
+  psql -X -At <<'SQL'
+SELECT 1;
+SQL
+)
+if [ "${DB_CONNECT_CHECK}" != "1" ]; then
+  echo "refusing to continue: the MCP service account cannot reach the provisioned database" >&2
+  exit 1
+fi
 
 echo bootstrap complete: engagement ${ENGAGEMENT_SLUG}

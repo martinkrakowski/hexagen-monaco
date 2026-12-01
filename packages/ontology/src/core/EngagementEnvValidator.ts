@@ -365,11 +365,93 @@ function fail(
   throw new OntologyCodecError(code, path, message);
 }
 
+/**
+ * Strip Terraform heredoc bodies (`<<DELIM ... DELIM`, `<<-DELIM`, quoted
+ * delimiters) BEFORE comment stripping and block extraction: heredoc body
+ * text is data, never Terraform syntax, and a heredoc containing a forged
+ * `variable "x" { ... }` block must never satisfy (or shadow) a check.
+ * Heredocs are removed first because their bodies can contain quotes and
+ * `#` characters that would confuse the string/comment scanner.
+ */
+function stripTerraformHeredocs(content: string): string {
+  let out = "";
+  let i = 0;
+  let inString = false;
+  while (i < content.length) {
+    const ch = content[i];
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < content.length) {
+        out += content[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "<" && content[i + 1] === "<") {
+      let j = i + 2;
+      if (content[j] === "-") j += 1;
+      let delim = "";
+      if (content[j] === '"' || content[j] === "'") {
+        const quote = content[j];
+        j += 1;
+        while (j < content.length && content[j] !== quote) {
+          delim += content[j];
+          j += 1;
+        }
+        j += 1;
+      } else {
+        while (j < content.length && /[A-Za-z0-9_]/.test(content[j])) {
+          delim += content[j];
+          j += 1;
+        }
+      }
+      if (delim === "") {
+        out += ch;
+        i += 1;
+        continue;
+      }
+      while (j < content.length && content[j] !== "\n") j += 1;
+      if (j < content.length) j += 1;
+      for (;;) {
+        if (j >= content.length) {
+          i = j;
+          break;
+        }
+        const lineEnd = content.indexOf("\n", j);
+        const end = lineEnd === -1 ? content.length : lineEnd;
+        const line = content.slice(j, end);
+        j = lineEnd === -1 ? content.length : end + 1;
+        if (line.trim() === delim) break;
+      }
+      out += "\n";
+      i = j;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/** Strip heredocs first (their bodies are data), then comments. */
+function stripTerraformNoise(content: string): string {
+  return stripTerraformComments(stripTerraformHeredocs(content));
+}
+
 /** All `.tf` file contents concatenated in code-point-sorted path order. */
 function terraformText(files: readonly CheckedFile[]): string {
   return files
     .filter((file) => file.path.endsWith(".tf"))
-    .map((file) => file.content)
+    .map((file) => stripTerraformNoise(file.content))
     .join("\n");
 }
 
@@ -439,12 +521,25 @@ function stripTerraformComments(content: string): string {
   return out;
 }
 
-/** Parse top-level `variable "name" { ... }` blocks from variables.tf. */
+/**
+ * Parse top-level `variable "name" { ... }` blocks from variables.tf. The
+ * input must already be noise-stripped (heredocs removed, comments
+ * removed), so the regex only ever sees actual top-level block text.
+ * Duplicate declarations are refused: a second block for the same name
+ * would make which body applies ambiguous.
+ */
 function parseVariableBlocks(content: string): ReadonlyMap<string, string> {
   const blocks = new Map<string, string>();
   const blockRegex = /variable\s+"([^"]+)"\s*\{([^{}]*)\}/g;
   let match: RegExpExecArray | null;
   while ((match = blockRegex.exec(content)) !== null) {
+    if (blocks.has(match[1])) {
+      fail(
+        "MALFORMED_ONTOLOGY",
+        "variables.tf",
+        `duplicate variable declaration for ${match[1]}`,
+      );
+    }
     blocks.set(match[1], match[2]);
   }
   return blocks;
@@ -467,7 +562,9 @@ interface BootstrapSyntaxResult {
  * definitions, brace groups, subshells, pipelines, AND/OR lists, and the
  * compound constructs if/then/elif/else/fi, case/in/esac (with the bash
  * terminator rule), for/while/until/do/done — so `if true; fi` is refused.
- * Pure string logic; no node imports, no execution.
+ * Redirection operators are tokenized distinctly and must carry a target.
+ * This is a basic structural check, NOT `bash -n`-equivalent. Pure string
+ * logic; no node imports, no execution.
  */
 
 interface ShellToken {
@@ -495,6 +592,16 @@ const SHELL_OPS: ReadonlySet<string> = new Set([
   ")",
   "{",
   "}",
+]);
+
+/** Redirection operators are emitted as OP tokens by the tokenizer. */
+const SHELL_REDIRECT_OPS: ReadonlySet<string> = new Set([
+  "<",
+  "<>",
+  ">",
+  ">>",
+  "<&",
+  ">&",
 ]);
 
 function tokenizeShellScript(src: string): readonly ShellToken[] {
@@ -620,14 +727,25 @@ function tokenizeShellScript(src: string): readonly ShellToken[] {
           }
           i = end + 1;
         }
+        // The heredoc body consumed the newline that terminated its feed
+        // line; the next line is a NEW command, so a separator is restored.
+        tokens.push({ kind: "op", text: "\n" });
         continue;
       }
-      word += ch;
+      // Non-heredoc redirection: emitted as an OP token so the parser can
+      // enforce that a target word follows (`echo >` is a refusal, not an
+      // ordinary word sequence).
+      let redirect = ch;
       i += 1;
-      if (ch === ">" && src[i] === "&") {
-        word += "&";
+      if (src[i] === ch) {
+        redirect += ch;
         i += 1;
       }
+      if (src[i] === "&") {
+        redirect += "&";
+        i += 1;
+      }
+      tokens.push({ kind: "op", text: redirect });
       continue;
     }
     if ((ch === "{" || ch === "}") && word === "") {
@@ -860,17 +978,41 @@ class ShellParser {
     for (;;) {
       const cur = this.peek();
       if (cur === null) return;
-      if (cur.kind === "op") return;
+      if (cur.kind === "op") {
+        if (SHELL_REDIRECT_OPS.has(cur.text)) {
+          this.parseRedirect();
+          continue;
+        }
+        return;
+      }
       if (cur.kind === "word" && SHELL_SIMPLE_STOPS.has(cur.text)) return;
       this.next();
     }
   }
 
+  /**
+   * A redirection operator MUST be followed by a target word: `echo >`
+   * with no target is invalid shell syntax and is refused here rather
+   * than being accepted as an ordinary word sequence.
+   */
+  private parseRedirect(): void {
+    const op = this.peek();
+    this.next();
+    const target = this.peek();
+    if (target === null || target.kind !== "word") {
+      throw new Error(`missing redirection target after ${this.describe(op)}`);
+    }
+    this.next();
+  }
+
   private consumeTrailingRedirects(): void {
     for (;;) {
       const t = this.peek();
-      if (t === null || t.kind !== "word") return;
-      this.next();
+      if (t !== null && t.kind === "op" && SHELL_REDIRECT_OPS.has(t.text)) {
+        this.parseRedirect();
+        continue;
+      }
+      return;
     }
   }
 
@@ -991,12 +1133,14 @@ class ShellParser {
 }
 
 /**
- * `bash -n`-equivalent STATIC check — never executes bash: shebang,
- * `set -euo pipefail`, quote balance, and a full structural parse of the
- * command grammar (balanced parens/braces and correctly closed
- * if/then/elif/else/fi, case/in/esac, for/while/until/do/done blocks).
- * `balanced` reports quote balance; `blocksBalanced` reports that the
- * structural parse succeeded.
+ * Basic STRUCTURAL shell check — NOT `bash -n`-equivalent and never
+ * reported as such: shebang, `set -euo pipefail`, quote balance, and a
+ * structural parse of the command grammar (balanced parens/braces,
+ * correctly closed if/then/elif/else/fi, case/in/esac,
+ * for/while/until/do/done blocks, and redirection operators that carry a
+ * target). Full bash grammar coverage (expansions, all redirection forms)
+ * is out of scope. `balanced` reports quote balance; `blocksBalanced`
+ * reports that the structural parse succeeded.
  */
 function checkBootstrapSyntax(content: string): BootstrapSyntaxResult {
   try {
@@ -1178,9 +1322,9 @@ function validateEngagementEnvPayload(
   const byPath = new Map(files.map((file) => [file.path, file.content]));
   // Comments are stripped BEFORE structural checks: a required declaration
   // or rule that survives only inside a comment is a refusal, not a pass.
-  const tfText = stripTerraformComments(terraformText(files));
-  const networkTf = stripTerraformComments(byPath.get("network.tf") ?? "");
-  const variablesTf = stripTerraformComments(byPath.get("variables.tf") ?? "");
+  const tfText = terraformText(files);
+  const networkTf = stripTerraformNoise(byPath.get("network.tf") ?? "");
+  const variablesTf = stripTerraformNoise(byPath.get("variables.tf") ?? "");
   const bootstrapSh = byPath.get("bootstrap.sh") ?? "";
 
   // --- required resources --------------------------------------------------
@@ -1240,7 +1384,7 @@ function validateEngagementEnvPayload(
   // they are verified against the bootstrap script text.
   const requiredBootstrapComponents: readonly [string, RegExp][] = [
     ["postgres", /CREATE DATABASE/],
-    ["mcp", /MCP_PROFILE=read-only/],
+    ["mcp", /MCP_PROFILE:-read-only/],
     ["backup", /pg_dump --format=custom/],
     ["monitoring", /engagement-monitor/],
   ];
@@ -1337,11 +1481,11 @@ function validateEngagementEnvPayload(
       "mcp_read_only must default to true (kinetic tools stay disabled by default)",
     );
   }
-  if (!/MCP_PROFILE=read-only/.test(bootstrapSh)) {
+  if (!/MCP_PROFILE:-read-only/.test(bootstrapSh)) {
     fail(
       "MALFORMED_ONTOLOGY",
       "bootstrap.sh",
-      "bootstrap must configure MCP_PROFILE=read-only",
+      "bootstrap must fall back to the read-only MCP profile when the staged profile is unset",
     );
   }
   if (!/MCP_KINETIC_TOOLS=disabled/.test(bootstrapSh)) {
@@ -1349,6 +1493,21 @@ function validateEngagementEnvPayload(
       "MALFORMED_ONTOLOGY",
       "bootstrap.sh",
       "bootstrap must disable kinetic MCP tools by default",
+    );
+  }
+  // The documented mcp_read_only override must actually reach the VPS: the
+  // effective profile is computed in main.tf and staged for the bootstrap.
+  // The staged line lives inside the bootstrap_env heredoc (data, stripped
+  // from tfText above), so this check reads the raw main.tf text.
+  if (
+    !/MCP_PROFILE=\$\{base64encode\(local\.mcp_profile\)\}/.test(
+      byPath.get("main.tf") ?? "",
+    )
+  ) {
+    fail(
+      "MALFORMED_ONTOLOGY",
+      "main.tf",
+      "the effective MCP profile must be staged into the bootstrap environment (MCP_PROFILE from local.mcp_profile)",
     );
   }
   checksPassed.push("mcp-read-only-default");
@@ -1399,7 +1558,7 @@ function validateEngagementEnvPayload(
     fail(
       "MALFORMED_ONTOLOGY",
       "bootstrap.sh",
-      "bootstrap fails the static bash syntax check (unbalanced quotes, parens, braces or block keywords)",
+      "bootstrap fails the basic structural shell check (unbalanced quotes, parens, braces, block keywords or malformed redirections; not bash -n equivalent)",
     );
   }
   const idempotencyMarkers: readonly [string, RegExp][] = [
@@ -1489,7 +1648,7 @@ function validateEngagementEnvPayload(
     );
   }
   checksPassed.push("bootstrap-idempotent-guarded-steps");
-  checksPassed.push("bootstrap-static-syntax");
+  checksPassed.push("bootstrap-basic-structural-check");
 
   const filesValidated = fileKeys.slice().sort(compareCodePoint);
   checksPassed.sort(compareCodePoint);

@@ -49,11 +49,25 @@ variable "backup_schedule" {
 }
 
 # HXO28: the MCP profile is read-only by default. Kinetic tools stay
-# disabled unless an operator explicitly overrides this variable.
+# disabled unless an operator explicitly overrides this variable; the
+# effective profile travels into bootstrap.sh through the staged
+# environment file, so the override takes effect on the VPS too.
 variable "mcp_read_only" {
   description = "When true (the default) the MCP services run the read-only profile with kinetic tools disabled."
   type        = bool
   default     = true
+}
+
+# Explicit rotation/revision input for the secrets. Raw secret values are
+# deliberately kept out of triggers_replace (they would surface as plain
+# plan/state keys); instead the operator bumps this revision after rotating
+# postgres_password, postgres_backup_password, backup_encryption_key or
+# mcp_auth_token, which replaces terraform_data.bootstrap_execution and
+# re-applies the new values on the VPS.
+variable "bootstrap_config_revision" {
+  description = "Integer the operator increments (1, 2, 3, ...) after rotating a secret or changing engagement configuration, forcing the bootstrap execution to be replaced."
+  type        = number
+  default     = 1
 }
 
 # --- Named allowlists (default-deny network posture) ------------------------

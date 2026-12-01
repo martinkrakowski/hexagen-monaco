@@ -14,6 +14,7 @@
 locals {
   restore_target_dir = "/var/backups/engagement/restore-target"
   mcp_profile        = var.mcp_read_only ? "read-only" : "full"
+}
 
   # Environment for the remote bootstrap session. Values travel in a file
   # (mode 0600, removed after the run) and every value is stored
@@ -35,6 +36,7 @@ locals {
     INGRESS_ALLOWLIST_CIDRS=${base64encode(join(" ", var.ingress_allowlist_cidrs))}
     EGRESS_ALLOWLIST_CIDRS=${base64encode(join(" ", var.egress_allowlist_cidrs))}
     SOURCE_DB_EGRESS_CIDRS=${base64encode(join(" ", var.source_db_egress_cidrs))}
+    MCP_PROFILE=${base64encode(local.mcp_profile)}
   ENV
 }
 
@@ -50,11 +52,30 @@ locals {
 # and ssh user enter through variables; the SSH key material is supplied by
 # the operator out of band (never committed, never defaulted).
 resource "terraform_data" "bootstrap_execution" {
+  # Replacement must track EVERY effective configuration change: a changed
+  # db name, role, schedule, allowlist or MCP profile re-runs the bootstrap.
+  # Raw secret values are deliberately NOT hashed into the triggers (they
+  # would surface as plain plan/state keys); rotation is driven instead by
+  # the explicit `bootstrap_config_revision` variable the operator bumps.
   triggers_replace = {
     slug        = var.engagement_slug
     host        = var.vps_host
     ssh_user    = var.vps_ssh_user
     script_hash = filemd5("${path.module}/bootstrap.sh")
+    # Explicit rotation/revision input for the secret variables (named in
+    # variables.tf, never spelled out here): bump it to force a re-run
+    # that converges the rotated values on the VPS.
+    config_revision = var.bootstrap_config_revision
+    # Every effective non-secret configuration key participates here, so a
+    # changed schedule, allowlist, db name or profile replaces the
+    # bootstrap execution instead of being silently skipped.
+    db_name         = var.postgres_db_name
+    db_user         = var.postgres_user
+    backup_schedule = var.backup_schedule
+    mcp_profile     = local.mcp_profile
+    ingress_cidrs   = join(" ", var.ingress_allowlist_cidrs)
+    egress_cidrs    = join(" ", var.egress_allowlist_cidrs)
+    db_egress_cidrs = join(" ", var.source_db_egress_cidrs)
   }
 
   connection {
@@ -78,8 +99,13 @@ resource "terraform_data" "bootstrap_execution" {
       "chmod 0600 /tmp/engagement-bootstrap.env",
       "sudo install -m 0600 /tmp/engagement-bootstrap.env /root/.engagement.env",
       "sudo install -m 0700 /tmp/engagement-bootstrap.sh /root/engagement-bootstrap.sh",
-      "sudo bash /root/engagement-bootstrap.sh",
-      "sudo shred -u /root/.engagement.env /tmp/engagement-bootstrap.env /root/engagement-bootstrap.sh",
+      # The staged secret files are removed on EVERY exit path: the EXIT
+      # trap fires on success AND on failure (a bootstrap error or a dropped
+      # ssh session must never leave /root/.engagement.env or the /tmp copy
+      # behind). `|| true` keeps a shred failure from aborting the trap, and
+      # bash preserves the pre-trap exit status because the trap never calls
+      # exit — the bootstrap result is never masked by the cleanup.
+      "sudo bash -c 'trap \"shred -u /root/.engagement.env /tmp/engagement-bootstrap.env /root/engagement-bootstrap.sh 2>/dev/null || true\" EXIT; bash /root/engagement-bootstrap.sh'",
     ]
   }
 }
