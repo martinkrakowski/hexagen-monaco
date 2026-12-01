@@ -3,6 +3,7 @@
 // Unit + golden + hostile-input tests for the pure stored-procedure
 // signature extractor.
 
+import { types } from "node:util";
 import { describe, expect, it } from "vitest";
 import { OntologyCodecError } from "../src/core/OntologyAst.js";
 import { serializeBriefJson } from "../src/core/WorkOrderTarget.js";
@@ -225,6 +226,30 @@ describe("extractStoredProcedureProposals", () => {
     expect(result.error.message).toContain(String(MAX_PARSE_BUDGET_MS));
   });
 
+  it("checks the parse budget inside the scanning and parsing loops", () => {
+    // The clock stays inside the budget for the six STAGE-level checks
+    // (build, pre-scan, per-statement, post-tokenize, pre-body, final) and
+    // only expires on the SEVENTH read. Before in-loop budget checks exist,
+    // extraction never makes a seventh clock read and succeeds; with them,
+    // the statement-splitting / tokenization / parameter / body-scanning
+    // loops must observe the expired deadline and refuse.
+    let calls = 0;
+    const lateClock = (): number => {
+      calls += 1;
+      return calls <= 6 ? 0 : MAX_PARSE_BUDGET_MS + 1;
+    };
+    const result = extractStoredProcedureProposals("test", SIMPLE_ROUTINE, {
+      now: lateClock,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("BOUNDS_EXCEEDED");
+      expect(result.error.path).toBe("timeout");
+      expect(result.error.message).toContain(String(MAX_PARSE_BUDGET_MS));
+    }
+  });
+
   it("refuses invalid source/sql inputs and enforces MAX_DISCOVERY_SOURCE_BYTES", () => {
     const cases: Array<[string, string, string]> = [
       ["source", "", "MALFORMED_ONTOLOGY"],
@@ -399,6 +424,35 @@ describe("extractStoredProcedureProposals", () => {
     }
   });
 
+  it("refuses a transparent Proxy options bag via the injected proxy detector", () => {
+    // A Proxy whose traps forward ordinary descriptors defeats throwing
+    // reflection and descriptor-only reads alike. When the caller injects a
+    // proxy detector (the Node adapter injects `util.types.isProxy`), the
+    // validator must consult it BEFORE reading any other descriptor and
+    // refuse the bag outright.
+    const transparent = new Proxy(
+      { now: (): number => 0, isProxy: types.isProxy },
+      {
+        getOwnPropertyDescriptor: (target, key) =>
+          Reflect.getOwnPropertyDescriptor(target, key),
+      },
+    );
+    const result = readExtractStoredProcedureOptions(transparent);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("HOSTILE_INPUT");
+      expect(result.error.path).toBe("options");
+    }
+    // A plain bag carrying the detector stays accepted — the detector must
+    // not turn honest callers away.
+    const plain = readExtractStoredProcedureOptions({
+      now: (): number => 0,
+      isProxy: types.isProxy,
+    });
+    expect(plain.success).toBe(true);
+  });
+
   it("refuses unbalanced closing parens and trailing tokens after the body", () => {
     // A stray `)` after the parameter list must be refused by the scanner,
     // not clamped back to depth zero.
@@ -434,6 +488,35 @@ describe("extractStoredProcedureProposals", () => {
       expect(trailingTokens.error).toBeInstanceOf(OntologyCodecError);
       expect(trailingTokens.error.code).toBe("MALFORMED_ONTOLOGY");
       expect(trailingTokens.error.path).toBe("sql");
+    }
+  });
+
+  it("refuses unbalanced routine bodies instead of clamping the body scan depth", () => {
+    // The body scanner must refuse an unbalanced body: a `(` opened inside
+    // the dollar-quoted body is invisible to the statement splitter (the
+    // block is copied verbatim), so the body scanner itself must reject a
+    // depth that never returns to zero — never accept it as a proposal.
+    const unclosedParen = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION f() AS $b$ BEGIN SELECT (1; END $b$;",
+    );
+    expect(unclosedParen.success).toBe(false);
+    if (!unclosedParen.success) {
+      expect(unclosedParen.error).toBeInstanceOf(OntologyCodecError);
+      expect(unclosedParen.error.code).toBe("MALFORMED_ONTOLOGY");
+      expect(unclosedParen.error.path).toBe("sql");
+    }
+    // A closing parenthesis at depth zero must also be refused by the body
+    // scanner instead of being clamped back to zero.
+    const strayClose = extractStoredProcedureProposals(
+      "test",
+      "CREATE FUNCTION f() AS $b$ BEGIN SELECT 1) FROM orders; END $b$;",
+    );
+    expect(strayClose.success).toBe(false);
+    if (!strayClose.success) {
+      expect(strayClose.error).toBeInstanceOf(OntologyCodecError);
+      expect(strayClose.error.code).toBe("MALFORMED_ONTOLOGY");
+      expect(strayClose.error.path).toBe("sql");
     }
   });
 

@@ -218,6 +218,29 @@ export async function readStoredProcedureProposalsFromNode(
       }`,
     );
   }
+  // A transparent Proxy (traps forwarding ordinary descriptors) passes
+  // descriptor-only validation, so the engine-level detector is consulted on
+  // the options bag itself BEFORE any descriptor read (same contract as the
+  // files array below).
+  let optionsIsProxy: boolean;
+  try {
+    optionsIsProxy = utilTypes.isProxy(options);
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "readStoredProcedureProposalsFromNode.options",
+        `proxy detection for options threw during reflection: ${detail}`,
+      ),
+    );
+  }
+  if (optionsIsProxy) {
+    return hostile(
+      "readStoredProcedureProposalsFromNode.options",
+      "readStoredProcedureProposalsFromNode.options must not be a Proxy (descriptor-only reads are required)",
+    );
+  }
   const polluting = refusePollutingOwnKeys(
     options,
     "readStoredProcedureProposalsFromNode.options",
@@ -557,6 +580,10 @@ export async function readStoredProcedureProposalsFromNode(
     const extracted = extractStoredProcedureProposals(resolvedSource, content, {
       now: sharedNow,
       useCustomClock: clockValidation.value.useCustomClock,
+      // The core validator refuses a detected Proxy before reading any
+      // descriptor; the engine detector is injected so the core side of the
+      // hostile-input contract holds without importing node:* itself.
+      isProxy: utilTypes.isProxy,
     });
     if (!extracted.success) return extracted;
     for (const proposal of extracted.value) {

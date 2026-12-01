@@ -85,6 +85,33 @@ describe("readStoredProcedureProposalsFromNode", () => {
     }
   });
 
+  it("refuses a transparent Proxy options bag before reading its descriptors", async () => {
+    // A Proxy whose traps forward ordinary descriptors passes descriptor-only
+    // validation, so the adapter must consult the engine-level proxy
+    // detector on the options bag itself — before any descriptor read. A
+    // real, readable file is used so the pre-fix behaviour would be a full
+    // success and the test would fail.
+    const dir = makeTempDir();
+    const file = join(dir, "ok.sql");
+    writeFileSync(file, ROUTINE);
+    const transparent = new Proxy(
+      { files: [file] },
+      {
+        getOwnPropertyDescriptor: (target, key) =>
+          Reflect.getOwnPropertyDescriptor(target, key),
+      },
+    );
+    const result = await readStoredProcedureProposalsFromNode(
+      transparent as never,
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toBeInstanceOf(OntologyCodecError);
+      expect(result.error.code).toBe("HOSTILE_INPUT");
+      expect(result.error.message).toContain("Proxy");
+    }
+  });
+
   it("refuses malformed or oversized files arrays", async () => {
     const dir = makeTempDir();
     const empty = await readStoredProcedureProposalsFromNode({ files: [] });

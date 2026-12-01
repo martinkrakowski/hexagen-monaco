@@ -14,6 +14,7 @@ import {
   err,
   ok,
   OntologyCodecError,
+  type IsProxyDetector,
   type OntologyCodecErrorCode,
   type Result,
 } from "./OntologyAst.js";
@@ -46,6 +47,19 @@ export const MAX_TOUCHED_TABLES = 64;
 
 /** Hard cap on parenthesis / block nesting depth in the SQL input. */
 export const MAX_NESTING_DEPTH = 64;
+
+/**
+ * How often (in loop iterations) the long scanning loops re-check the parse
+ * budget: on the first iteration and then every `BUDGET_CHECK_INTERVAL`th.
+ * A bounded input can otherwise spend unbounded time inside one loop before
+ * the next stage-level check observes the expired deadline.
+ */
+const BUDGET_CHECK_INTERVAL = 1024;
+
+/** Whether a long scanning loop is due to re-check the parse budget. */
+function budgetCheckDue(ticks: number): boolean {
+  return ticks === 1 || ticks % BUDGET_CHECK_INTERVAL === 0;
+}
 
 /** Routine identifier grammar (same shape as the ontology identifier). */
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
@@ -159,6 +173,14 @@ export interface ExtractStoredProcedureOptions {
   readonly now?: () => number;
   /** When true, a `now` function MUST be provided. */
   readonly useCustomClock?: boolean;
+  /**
+   * Engine-level Proxy detector (e.g. `util.types.isProxy`), injected by the
+   * host adapter. When provided, the options bag itself is checked BEFORE any
+   * descriptor read and a detected Proxy is refused outright: a transparent
+   * Proxy whose traps forward ordinary descriptors would otherwise pass
+   * descriptor-only validation.
+   */
+  readonly isProxy?: IsProxyDetector;
 }
 
 function fail(
@@ -196,9 +218,58 @@ export function readExtractStoredProcedureOptions(
       }`,
     );
   }
+  const bag = options as object;
+  // A transparent Proxy (traps forwarding ordinary descriptors) defeats
+  // throwing reflection and descriptor-only reads alike. If the caller
+  // injected a proxy detector, consult it BEFORE any other descriptor read
+  // and refuse a detected Proxy outright.
+  let isProxyDesc: PropertyDescriptor | undefined;
+  try {
+    isProxyDesc = Object.getOwnPropertyDescriptor(bag, "isProxy");
+  } catch {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      'reflection threw while reading "isProxy" at options (hostile Proxy trap)',
+    );
+  }
+  let isProxy: IsProxyDetector | undefined;
+  if (isProxyDesc !== undefined) {
+    if ("get" in isProxyDesc || "set" in isProxyDesc) {
+      return fail(
+        "HOSTILE_INPUT",
+        "options",
+        'field "isProxy" of options is an accessor (getters are never invoked)',
+      );
+    }
+    if (typeof isProxyDesc.value !== "function") {
+      return fail(
+        "HOSTILE_INPUT",
+        "options",
+        "options.isProxy must be a function proxy detector when provided",
+      );
+    }
+    isProxy = isProxyDesc.value as IsProxyDetector;
+    let detectedProxy: boolean;
+    try {
+      detectedProxy = isProxy(bag) === true;
+    } catch {
+      return fail(
+        "HOSTILE_INPUT",
+        "options",
+        "the injected proxy detector threw while inspecting options",
+      );
+    }
+    if (detectedProxy) {
+      return fail(
+        "HOSTILE_INPUT",
+        "options",
+        "options must not be a Proxy (descriptor-only reads are required)",
+      );
+    }
+  }
   const polluting = refusePollutingOwnKeys(options, "options");
   if (!polluting.success) return polluting;
-  const bag = options as object;
   let now: unknown;
   let useCustomClock: unknown;
   for (const key of ["now", "useCustomClock"] as const) {
@@ -249,6 +320,7 @@ export function readExtractStoredProcedureOptions(
   return ok({
     now: now as (() => number) | undefined,
     useCustomClock: useCustomClock as boolean | undefined,
+    isProxy,
   });
 }
 
@@ -274,13 +346,22 @@ export { utf8ByteLengthBounded } from "./SqlDdlReader.js";
  * Refuses unbalanced parens, depth above `MAX_NESTING_DEPTH`, unterminated
  * strings / dollar blocks / comments, and trailing garbage.
  */
-function stripCommentsAndSplit(sql: string): Result<string[]> {
+function stripCommentsAndSplit(
+  sql: string,
+  clock: DecodeClock,
+): Result<string[]> {
   const statements: string[] = [];
   let current = "";
   let depth = 0;
   let i = 0;
+  let ticks = 0;
   const len = sql.length;
   while (i < len) {
+    ticks++;
+    if (budgetCheckDue(ticks)) {
+      const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+      if (!budget.success) return budget;
+    }
     const c = sql[i];
     if (c === "'") {
       let j = i + 1;
@@ -427,11 +508,18 @@ interface Token {
 function tokenize(
   statement: string,
   dropDollarBodies: boolean,
+  clock: DecodeClock,
 ): Result<Token[]> {
   const tokens: Token[] = [];
   let i = 0;
+  let ticks = 0;
   const len = statement.length;
   while (i < len) {
+    ticks++;
+    if (budgetCheckDue(ticks)) {
+      const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+      if (!budget.success) return budget;
+    }
     const c = statement[i];
     if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f") {
       i++;
@@ -565,7 +653,10 @@ interface RoutineHeader {
  * into its signature. Parameter mode keywords, names, and normalized types
  * are extracted; DEFAULT expressions are skipped without echoing.
  */
-function parseRoutineHeader(tokens: readonly Token[]): Result<RoutineHeader> {
+function parseRoutineHeader(
+  tokens: readonly Token[],
+  clock: DecodeClock,
+): Result<RoutineHeader> {
   let i = 0;
   const expectWord = (upper: string): Result<null> => {
     if (!isWord(tokens[i]) || tokens[i].upper !== upper) {
@@ -641,6 +732,10 @@ function parseRoutineHeader(tokens: readonly Token[]): Result<RoutineHeader> {
   const parameters: StoredProcedureParameter[] = [];
   if (!isPunct(tokens[i], ")")) {
     for (;;) {
+      // The parameter loop is short (bounded by MAX_ROUTINE_PARAMS), so the
+      // budget is checked on every iteration.
+      const paramBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+      if (!paramBudget.success) return paramBudget;
       // Mode keyword (optional).
       if (isWord(tokens[i]) && PARAM_MODES.has(tokens[i].upper)) i++;
       // Parameter name (required for a signature-only proposal).
@@ -670,7 +765,15 @@ function parseRoutineHeader(tokens: readonly Token[]): Result<RoutineHeader> {
       let type = "";
       let depth = 0;
       let inDefault = false;
+      let typeTicks = 0;
       for (;;) {
+        // A DEFAULT expression can be long: re-check the budget periodically
+        // inside the type/DEFAULT consumption loop.
+        typeTicks++;
+        if (budgetCheckDue(typeTicks)) {
+          const typeBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+          if (!typeBudget.success) return typeBudget;
+        }
         const t = tokens[i];
         if (t === undefined) {
           return fail(
@@ -807,13 +910,17 @@ function parseRoutineHeader(tokens: readonly Token[]): Result<RoutineHeader> {
  * deduplicated table names only (schema prefix stripped). All other tokens —
  * literals, expressions, comments — are discarded and never echoed.
  */
-function collectTouchedTables(body: string): Result<readonly string[]> {
-  const tokensResult = tokenize(body, true);
+function collectTouchedTables(
+  body: string,
+  clock: DecodeClock,
+): Result<readonly string[]> {
+  const tokensResult = tokenize(body, true, clock);
   if (!tokensResult.success) return tokensResult;
   const tokens = tokensResult.value;
   const tables: string[] = [];
   const seen = new Set<string>();
   let depth = 0;
+  let ticks = 0;
   const pushTable = (qualified: readonly string[]): Result<null> => {
     const tableName = qualified[qualified.length - 1];
     const check = checkIdentifier(tableName);
@@ -832,6 +939,11 @@ function collectTouchedTables(body: string): Result<readonly string[]> {
     return ok(null);
   };
   for (let i = 0; i < tokens.length; i++) {
+    ticks++;
+    if (budgetCheckDue(ticks)) {
+      const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+      if (!budget.success) return budget;
+    }
     const t = tokens[i];
     if (t.kind === "punct") {
       if (t.text === "(") {
@@ -844,7 +956,16 @@ function collectTouchedTables(body: string): Result<readonly string[]> {
           );
         }
       } else if (t.text === ")") {
-        depth = Math.max(0, depth - 1);
+        // An unmatched closing parenthesis inside the body is malformed SQL:
+        // refuse it instead of clamping depth back to zero.
+        if (depth === 0) {
+          return fail(
+            "MALFORMED_ONTOLOGY",
+            "sql",
+            "unbalanced closing parenthesis in routine body",
+          );
+        }
+        depth--;
       }
       continue;
     }
@@ -991,6 +1112,17 @@ function collectTouchedTables(body: string): Result<readonly string[]> {
     }
     // Any other body word is discarded.
   }
+  // The body scan must end at parenthesis depth zero: a `(` opened inside
+  // the dollar-quoted body is invisible to the statement splitter (the block
+  // is copied verbatim), so the body scanner is the only guard against an
+  // unbalanced routine body.
+  if (depth !== 0) {
+    return fail(
+      "MALFORMED_ONTOLOGY",
+      "sql",
+      "unbalanced parentheses in routine body",
+    );
+  }
   return ok([...tables].sort(compareCodePoint));
 }
 
@@ -1055,7 +1187,7 @@ export function extractStoredProcedureProposals(
   const budgetCheck = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
   if (!budgetCheck.success) return budgetCheck;
 
-  const splitResult = stripCommentsAndSplit(sql);
+  const splitResult = stripCommentsAndSplit(sql, clock);
   if (!splitResult.success) return splitResult;
   const statements = splitResult.value;
 
@@ -1068,11 +1200,11 @@ export function extractStoredProcedureProposals(
       "timeout",
     );
     if (!perStatementBudget.success) return perStatementBudget;
-    const tokensResult = tokenize(statement, false);
+    const tokensResult = tokenize(statement, false, clock);
     if (!tokensResult.success) return tokensResult;
     const postTokenBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
     if (!postTokenBudget.success) return postTokenBudget;
-    const header = parseRoutineHeader(tokensResult.value);
+    const header = parseRoutineHeader(tokensResult.value, clock);
     if (!header.success) return header;
     const { name, kind, parameters, body } = header.value;
     if (body === undefined) {
@@ -1084,7 +1216,7 @@ export function extractStoredProcedureProposals(
     }
     const bodyBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
     if (!bodyBudget.success) return bodyBudget;
-    const tablesResult = collectTouchedTables(body);
+    const tablesResult = collectTouchedTables(body, clock);
     if (!tablesResult.success) return tablesResult;
     if (names.has(name)) {
       return fail(
