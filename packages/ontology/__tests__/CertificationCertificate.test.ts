@@ -23,6 +23,7 @@ import {
   type OntologyDocument,
   type Validated,
 } from "../src/core/OntologyAst.js";
+import { serializeBriefJson } from "../src/core/WorkOrderTarget.js";
 import {
   issueCertificate,
   MAX_CERTIFICATE_CHECKS,
@@ -415,6 +416,23 @@ describe("CertificationCertificate golden snapshots", () => {
     assert.equal(provenanceCheck.status, "failed");
   });
 
+  it("verifies stale when only the ontology outside the element changed", () => {
+    const options = makeOptions();
+    const issued = expectOk<Record<string, unknown>>(
+      issueCertificate(decodeDoc(certifiedOntology()), ENTITY_REF, options),
+    );
+    const drifted = certifiedOntology();
+    drifted.access = { roles: { operator: ["general"], auditor: ["general"] } };
+    const report = expectOk<CertificateVerificationReport>(
+      verifyCertificate(decodeDoc(drifted), issued, options),
+    );
+    assert.equal(report.ontology_matches, false);
+    assert.equal(report.element_matches, true);
+    assert.equal(report.certificate_digest_matches, true);
+    assert.ok(report.checks.every((c) => c.status === "passed"));
+    assert.equal(report.status, "stale");
+  });
+
   it("verifies invalid when an unknown check name is present", () => {
     const doc = decodeDoc(certifiedOntology());
     const options = makeOptions();
@@ -430,12 +448,23 @@ describe("CertificationCertificate golden snapshots", () => {
         input_digest: sha256("x"),
       },
     ];
-    const forged = { ...issued, checks: withUnknown };
-    // Recompute certificate_digest over the forged body so only the check
-    // set is under test.
+    const forgedBody = {
+      schema_version: issued.schema_version,
+      ontology_digest: issued.ontology_digest,
+      element: issued.element,
+      element_digest: issued.element_digest,
+      checks: withUnknown,
+    };
+    // Recompute certificate_digest over the forged body so the digest is not
+    // the cause of the refusal.
+    const forged = {
+      ...forgedBody,
+      certificate_digest: sha256(serializeBriefJson(forgedBody)),
+    };
     const report = expectOk<CertificateVerificationReport>(
       verifyCertificate(doc, forged, options),
     );
+    assert.equal(report.certificate_digest_matches, true);
     assert.equal(report.status, "invalid");
     assert.ok(report.checks.some((c) => c.status === "unknown_check"));
   });

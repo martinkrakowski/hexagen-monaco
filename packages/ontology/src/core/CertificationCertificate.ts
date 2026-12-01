@@ -1292,7 +1292,9 @@ function decodeCertificate(
  * EXACTLY ONE record for each built-in check — missing, duplicate, or
  * unexpected records are rejected as `invalid`. `valid` means only that the
  * certificate is structurally valid and internally consistent under the
- * caller-supplied digest; it is NOT an authenticity or trust decision.
+ * caller-supplied digest; it is NOT an authenticity or trust decision. A
+ * recomputed ontology digest that differs from the certificate's makes the
+ * result `stale`, never `valid`, even when the element itself is unchanged.
  */
 export function verifyCertificate(
   doc: Validated<OntologyDocument>,
@@ -1466,7 +1468,7 @@ export function verifyCertificate(
   let status: CertificateVerificationStatus;
   if (!certificateDigestMatches || !completeCheckSet || anyFailedOrUnknown) {
     status = "invalid";
-  } else if (anyStale || !elementMatches) {
+  } else if (anyStale || !elementMatches || !ontologyMatches) {
     status = "stale";
   } else {
     status = "valid";
