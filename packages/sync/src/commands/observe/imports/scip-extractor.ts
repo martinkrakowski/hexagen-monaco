@@ -121,7 +121,10 @@ export function createScipPythonExtractor(options: {
         ? path.normalize(scipIndexPath)
         : path.resolve(input.root, scipIndexPath);
       const resolvedRoot = path.resolve(input.root);
-      const relative = path.relative(resolvedRoot, absolute);
+      const relative = path
+        .relative(resolvedRoot, absolute)
+        .split(path.sep)
+        .join("/");
       if (
         relative === "" ||
         relative.startsWith("..") ||
@@ -192,7 +195,10 @@ export function createScipPythonExtractor(options: {
         const absolute = path.isAbsolute(file)
           ? path.resolve(file)
           : path.resolve(input.root, file);
-        const relative = path.relative(path.resolve(input.root), absolute);
+        const relative = path
+          .relative(path.resolve(input.root), absolute)
+          .split(path.sep)
+          .join("/");
         walked.add(relative);
         const tally = walkedByExt.get(ext) ?? { total: 0, present: 0 };
         tally.total += 1;
