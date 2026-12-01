@@ -408,12 +408,11 @@ describe("override edge cases", () => {
 
 describe("hostile and malformed inputs", () => {
   it("refuses evaluation without an injected clock instead of reading Date.now", () => {
-    for (const options of [{ isProxy: IS_PROXY }, { isProxy: IS_PROXY, now: 5 }]) {
-      const result = evaluateBlastRadiusPolicy(
-        plan({}),
-        [],
-        options as never,
-      );
+    for (const options of [
+      { isProxy: IS_PROXY },
+      { isProxy: IS_PROXY, now: 5 },
+    ]) {
+      const result = evaluateBlastRadiusPolicy(plan({}), [], options as never);
       expect(refused(result)).toBe("HOSTILE_INPUT");
       expect((result as { error: { path: string } }).error.path).toMatch(
         /^evaluateBlastRadiusPolicy\.options/,
