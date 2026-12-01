@@ -127,3 +127,81 @@ describe("HXS5 — decodeOntologyFromNode options validation", () => {
     expectErr(result, "BOUNDS_EXCEEDED", "ontology");
   });
 });
+
+describe("HXS5 fix round 2 — trusted pre-reflection gates in the Node adapter", () => {
+  it("refuses a Proxy options bag before its reflection traps run", () => {
+    let protoReads = 0;
+    let descriptorReads = 0;
+    const target = { knownBoundedContexts: new Set<string>(["intake"]) };
+    const bag = new Proxy(target, {
+      getPrototypeOf(t) {
+        protoReads += 1;
+        return Object.getPrototypeOf(t);
+      },
+      getOwnPropertyDescriptor(t, key) {
+        descriptorReads += 1;
+        return Reflect.getOwnPropertyDescriptor(t, key);
+      },
+    });
+    const result = decodeOntologyFromNode(
+      VALID_RAW,
+      bag as unknown as ReturnType<typeof nodeOptions>,
+    );
+    expectErr(result, "HOSTILE_INPUT", "decodeOntologyFromNode.options");
+    assert.equal(protoReads, 0);
+    assert.equal(descriptorReads, 0);
+  });
+
+  it("refuses an inherited accessor has on knownBoundedContexts without invoking the getter", () => {
+    let getterCalls = 0;
+    const proto = {
+      get has() {
+        getterCalls += 1;
+        return () => true;
+      },
+    };
+    const known: Record<string, unknown> = Object.create(proto);
+    const raw = {
+      ...VALID_RAW,
+      entities: [
+        {
+          ...VALID_RAW.entities[0],
+          bounded_context: "rogue",
+        },
+      ],
+    };
+    const result = decodeOntologyFromNode(raw, {
+      knownBoundedContexts: known,
+    } as unknown as ReturnType<typeof nodeOptions>);
+    expectErr(result, "HOSTILE_INPUT", "decodeOntologyFromNode.options");
+    assert.equal(getterCalls, 0);
+  });
+
+  it("refuses a Proxy knownBoundedContexts before the set is inspected", () => {
+    let descriptorReads = 0;
+    const known = new Proxy(new Set<string>(["rogue"]), {
+      getOwnPropertyDescriptor(t, key) {
+        descriptorReads += 1;
+        return Reflect.getOwnPropertyDescriptor(t, key);
+      },
+    });
+    const raw = {
+      ...VALID_RAW,
+      entities: [
+        {
+          ...VALID_RAW.entities[0],
+          bounded_context: "rogue",
+        },
+      ],
+    };
+    const result = decodeOntologyFromNode(raw, {
+      knownBoundedContexts: known,
+    } as unknown as ReturnType<typeof nodeOptions>);
+    expectErr(
+      result,
+      "HOSTILE_INPUT",
+      "decodeOntologyFromNode.options.knownBoundedContexts",
+    );
+    assert.equal(descriptorReads, 0);
+  });
+});

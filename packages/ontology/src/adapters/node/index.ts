@@ -31,10 +31,14 @@ export function decodeOntologyFromNode(
   raw: unknown,
   options: Omit<OntologyDecodeOptions, "isProxy">,
 ): Result<Validated<OntologyDocument>> {
+  // `types.isProxy` is supplied OUT OF BAND as the trusted detector for the
+  // pre-reflection gate, so a Proxy options bag is refused before
+  // `Array.isArray`, the prototype read, or any descriptor read runs.
   const validated = validateDecodeOptions(
     options,
     "decodeOntologyFromNode.options",
     false,
+    types.isProxy,
   );
   if (!validated.success) return validated;
   return decodeOntology(raw, {

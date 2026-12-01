@@ -5,6 +5,7 @@
 // bounded source measurement, and the capped `safeEcho` scan.
 
 import assert from "node:assert/strict";
+import { types } from "node:util";
 import { describe, it } from "vitest";
 
 import {
@@ -20,6 +21,8 @@ import {
   decodeOntologySource,
   normalizeOntologyAst,
   safeEcho,
+  serializeOntologyAst,
+  validateDecodeOptions,
   type OntologyDecodeOptions,
 } from "../src/core/OntologyCodec.js";
 
@@ -330,5 +333,100 @@ describe("HXS5 — membership guard and revoked-proxy options", () => {
       "HOSTILE_INPUT",
       "decodeOntology.options",
     );
+  });
+});
+
+describe("HXS5 fix round 2 — trusted pre-reflection Proxy gates", () => {
+  it("refuses a Proxy options bag before its reflection traps run when a trusted detector is supplied out of band", () => {
+    let protoReads = 0;
+    let descriptorReads = 0;
+    const target = {
+      isProxy: () => false,
+      knownBoundedContexts: new Set<string>(["intake"]),
+    };
+    const bag = new Proxy(target, {
+      getPrototypeOf(t) {
+        protoReads += 1;
+        return Object.getPrototypeOf(t);
+      },
+      getOwnPropertyDescriptor(t, key) {
+        descriptorReads += 1;
+        return Reflect.getOwnPropertyDescriptor(t, key);
+      },
+    });
+    const result = validateDecodeOptions(
+      bag,
+      "decodeOntology.options",
+      false,
+      (value: unknown) => value === bag,
+    );
+    expectErr(result, "HOSTILE_INPUT", "decodeOntology.options");
+    assert.equal(protoReads, 0);
+    assert.equal(descriptorReads, 0);
+  });
+
+  it("refuses an inherited accessor has without invoking the getter and without accepting undeclared contexts", () => {
+    let getterCalls = 0;
+    const proto = {
+      get has() {
+        getterCalls += 1;
+        return () => true;
+      },
+    };
+    const known: Record<string, unknown> = Object.create(proto);
+    const raw = validRaw();
+    const entities = raw["entities"] as Array<Record<string, unknown>>;
+    entities[0]["bounded_context"] = "rogue";
+    const options = {
+      isProxy: () => false,
+      knownBoundedContexts: known,
+    } as unknown as OntologyDecodeOptions;
+    expectErr(
+      decodeOntology(raw, options),
+      "HOSTILE_INPUT",
+      "decodeOntology.options",
+    );
+    assert.equal(getterCalls, 0);
+  });
+
+  it("refuses a Proxy document in the normalisation and serialisation entry points before its reflection traps run", () => {
+    const decoded = decodeOntology(validRaw(), decodeOptions());
+    assert.equal(decoded.success, true);
+    const wrapper = (
+      decoded as unknown as { value: Validated<OntologyDocument> }
+    ).value;
+    const innerDoc = (wrapper as unknown as { value: unknown }).value as object;
+    let protoReads = 0;
+    let ownKeysReads = 0;
+    const proxyDoc = new Proxy(innerDoc, {
+      getPrototypeOf(t) {
+        protoReads += 1;
+        return Object.getPrototypeOf(t);
+      },
+      ownKeys(t) {
+        ownKeysReads += 1;
+        return Reflect.ownKeys(t);
+      },
+    });
+    const hostile = (cause: unknown): boolean =>
+      cause instanceof OntologyCodecError && cause.code === "HOSTILE_INPUT";
+    assert.throws(
+      () =>
+        normalizeOntologyAst(markValidated(proxyDoc as never), {
+          isProxy: types.isProxy,
+        }),
+      hostile,
+    );
+    assert.equal(protoReads, 0);
+    assert.equal(ownKeysReads, 0);
+    assert.throws(
+      () =>
+        serializeOntologyAst(markValidated(proxyDoc as never), {
+          isProxy: types.isProxy,
+        }),
+      hostile,
+    );
+    assert.equal(protoReads, 0);
+    assert.equal(ownKeysReads, 0);
   });
 });

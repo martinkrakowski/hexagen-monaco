@@ -794,7 +794,12 @@ export interface OntologyDecodeOptions {
 }
 
 interface SemanticEnv {
-  readonly knownBoundedContexts: ReadonlySet<string>;
+  /**
+   * The membership function captured from a data descriptor during options
+   * validation — never re-read from `knownBoundedContexts` at query time, so
+   * an inherited getter cannot run per membership check.
+   */
+  readonly has: (value: string) => boolean;
 }
 
 function registerUniqueName(
@@ -829,7 +834,7 @@ function validateBoundedContexts(
     if (entity.bounded_context !== undefined) {
       let known = true;
       try {
-        known = env.knownBoundedContexts.has(entity.bounded_context);
+        known = env.has(entity.bounded_context);
       } catch {
         return err(
           new OntologyCodecError(
@@ -854,7 +859,7 @@ function validateBoundedContexts(
     // GUARD (break-and-restore target): knownBoundedContexts membership.
     let known = true;
     try {
-      known = env.knownBoundedContexts.has(action.bounded_context);
+      known = env.has(action.bounded_context);
     } catch {
       return err(
         new OntologyCodecError(
@@ -2019,6 +2024,13 @@ function readLink(
 export interface ValidatedDecodeOptions {
   readonly isProxy: IsProxyDetector | undefined;
   readonly knownBoundedContexts: ReadonlySet<string>;
+  /**
+   * The membership function captured from a DATA descriptor along the
+   * `knownBoundedContexts` lookup chain. The membership check calls this
+   * captured function, never `knownBoundedContexts.has(...)` — re-reading the
+   * property per query could re-run an inherited getter.
+   */
+  readonly has: (value: string) => boolean;
   readonly parse: ((text: string) => unknown) | undefined;
 }
 
@@ -2026,7 +2038,18 @@ export function validateDecodeOptions(
   options: unknown,
   path: string,
   requireParse: boolean,
+  trustedIsProxy?: IsProxyDetector,
 ): Result<ValidatedDecodeOptions> {
+  // Out-of-band Proxy gate: a trusted detector supplied by the host adapter
+  // runs BEFORE any reflection on the bag (Array.isArray, the prototype read,
+  // any descriptor read), so a Proxy that reports Object.prototype and
+  // ordinary-looking descriptors is refused before its traps can run. The
+  // detector carried inside the bag cannot provide this gate — reading it is
+  // itself reflection.
+  if (trustedIsProxy !== undefined) {
+    const gate = proxyGate(options, path, trustedIsProxy);
+    if (gate) return err(gate);
+  }
   let isArray = false;
   try {
     isArray =
@@ -2159,18 +2182,44 @@ export function validateDecodeOptions(
       ),
     );
   }
-  // `has` is read inside a trap-catching guard: an own accessor is refused
-  // without invoking the getter, and a missing own key falls back to the
-  // prototype lookup that every `Set` legitimately relies on.
+  // A trusted Proxy gate (when a detector was supplied out of band) runs
+  // BEFORE the set is inspected at all. `has` is then resolved through DATA
+  // descriptors along the WHOLE lookup chain — own first, then every
+  // prototype level: an accessor at any level is refused without invoking
+  // the getter (an inherited getter returning a permissive function must not
+  // satisfy the check), and the resolved function value is captured once so
+  // the membership check never re-reads the property.
+  if (trustedIsProxy !== undefined) {
+    const knownGate = proxyGate(
+      known,
+      `${path}.knownBoundedContexts`,
+      trustedIsProxy,
+    );
+    if (knownGate) return err(knownGate);
+  }
   let has: unknown;
   try {
-    const hasDesc = Object.getOwnPropertyDescriptor(known, "has");
-    has =
-      hasDesc === undefined
-        ? (known as { has?: unknown }).has
-        : "get" in hasDesc || "set" in hasDesc
-          ? undefined
-          : hasDesc.value;
+    let resolved: PropertyDescriptor | undefined;
+    for (
+      let level: object | null = known as object;
+      level !== null;
+      level = Object.getPrototypeOf(level)
+    ) {
+      const desc = Object.getOwnPropertyDescriptor(level, "has");
+      if (desc === undefined) continue;
+      if ("get" in desc || "set" in desc) {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            path,
+            `field "has" of ${path}.knownBoundedContexts is an accessor along the lookup chain (getters are never invoked)`,
+          ),
+        );
+      }
+      resolved = desc;
+      break;
+    }
+    has = resolved === undefined ? undefined : resolved.value;
   } catch {
     return err(
       new OntologyCodecError(
@@ -2192,6 +2241,13 @@ export function validateDecodeOptions(
   return ok({
     isProxy: values["isProxy"] as IsProxyDetector | undefined,
     knownBoundedContexts: known as ReadonlySet<string>,
+    // The captured function is invoked with `known` as its receiver: a
+    // prototype-level method such as `Set.prototype.has` requires `this` to
+    // be the set, and a detached call would throw on every membership check.
+    has: (value: string): boolean =>
+      Boolean(
+        (has as (this: unknown, value: string) => unknown).call(known, value),
+      ),
     parse: values["parse"] as ((text: string) => unknown) | undefined,
   });
 }
@@ -2490,7 +2546,7 @@ export function decodeOntology(
   };
 
   const semantics = validateOntologySemantics(doc, {
-    knownBoundedContexts: validatedOptions.value.knownBoundedContexts,
+    has: validatedOptions.value.has,
   });
   if (!semantics.success) return semantics;
 
@@ -2773,13 +2829,14 @@ function validatedValue(doc: Validated<OntologyDocument>): OntologyDocument {
 function cloneValidatedAst(
   ast: OntologyDocument,
   path: string,
+  isProxy?: IsProxyDetector,
 ): OntologyDocument {
   try {
     // Getters are never invoked: an accessor anywhere in the tree is refused
     // before the clone, so structuredClone cannot reach one. This scan is
     // itself untrusted input — any throw (a hostile Proxy trap) is refused
     // below with the same HOSTILE_INPUT.
-    assertPlainData(ast, path, new Set(), 0, { nodes: 0 });
+    assertPlainData(ast, path, new Set(), 0, { nodes: 0 }, isProxy);
     return structuredClone(ast);
   } catch {
     throw new OntologyCodecError(
@@ -2796,6 +2853,7 @@ function assertPlainData(
   seen: Set<object>,
   depth: number,
   counts: { nodes: number },
+  isProxy?: IsProxyDetector,
 ): void {
   // Bounds are checked BEFORE any descent, so a forged deep / wide tree is
   // refused instead of exhausting the stack or the clock.
@@ -2816,6 +2874,15 @@ function assertPlainData(
   }
   if (value === null || typeof value !== "object") {
     return;
+  }
+  // Fail-closed Proxy gate BEFORE any reflection on the value (the prototype
+  // read, Reflect.ownKeys, every descriptor read — including on the array
+  // path, whose `length` / index checks are reached only through ownKeys): a
+  // trusted detector supplied by the normalisation entry point refuses a
+  // hostile Proxy before its traps can run.
+  if (isProxy !== undefined) {
+    const gate = proxyGate(value, path, isProxy);
+    if (gate) throw gate;
   }
   // structuredClone would copy Map, Set, ArrayBuffer, typed arrays, Date and
   // class instances without the walk seeing their contents, so anything whose
@@ -2939,7 +3006,7 @@ function assertPlainData(
           "document is not plain data",
         );
       }
-      assertPlainData(descriptor.value, path, seen, depth + 1, counts);
+      assertPlainData(descriptor.value, path, seen, depth + 1, counts, isProxy);
     }
   }
 }
@@ -3453,8 +3520,13 @@ function normalizeKineticAction(
  */
 export function normalizeOntologyAst(
   doc: Validated<OntologyDocument>,
+  options?: { isProxy?: IsProxyDetector },
 ): Validated<OntologyDocument> {
-  const ast = cloneValidatedAst(validatedValue(doc), "ontology");
+  const ast = cloneValidatedAst(
+    validatedValue(doc),
+    "ontology",
+    options?.isProxy,
+  );
   // Node budget for the normalisation walk: mirrored from writeLeafArray so
   // an oversized leaf-array total is refused with BOUNDS_EXCEEDED here too.
   const budget: SerializeBudget = { nodes: 0 };
@@ -4225,7 +4297,14 @@ function writeDocument(
  * `OntologyCodecError` (BOUNDS_EXCEEDED or HOSTILE_INPUT) if such a cast is
  * handed in.
  */
-export function serializeOntologyAst(doc: Validated<OntologyDocument>): string {
-  const ast = cloneValidatedAst(validatedValue(doc), "ontology");
+export function serializeOntologyAst(
+  doc: Validated<OntologyDocument>,
+  options?: { isProxy?: IsProxyDetector },
+): string {
+  const ast = cloneValidatedAst(
+    validatedValue(doc),
+    "ontology",
+    options?.isProxy,
+  );
   return writeDocument(ast, "", 0, { nodes: 0 }, "ontology");
 }
