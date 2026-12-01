@@ -9,6 +9,7 @@
  */
 
 import type { EdgeRow, UnresolvedRow } from "./pass.js";
+import { types } from "node:util";
 
 export type ExtractorErrorCode =
   | "HOSTILE_INPUT"
@@ -345,6 +346,44 @@ function validatePortResult(
     typeof coverageValue !== "object" ||
     Array.isArray(coverageValue)
   ) {
+    return unusable("coverage is not a plain object");
+  }
+  // Trusted Proxy detection first: a non-throwing Proxy must never reach the
+  // key-enumeration step below, whose ownKeys and descriptor traps would run
+  // on hostile code during validation.
+  let proxyHit: boolean;
+  try {
+    proxyHit = types.isProxy(coverageValue);
+  } catch {
+    return {
+      collected: false,
+      code: "HOSTILE_INPUT",
+      path: portId,
+      reason: "proxy detection threw while validating coverage",
+    };
+  }
+  if (proxyHit) {
+    return {
+      collected: false,
+      code: "HOSTILE_INPUT",
+      path: portId,
+      reason: "coverage is a Proxy, not a plain object",
+    };
+  }
+  // Only plain objects (prototype `Object.prototype` or `null`) are accepted:
+  // a class instance or Date carries state the port never validated.
+  let prototype: unknown;
+  try {
+    prototype = Object.getPrototypeOf(coverageValue);
+  } catch {
+    return {
+      collected: false,
+      code: "HOSTILE_INPUT",
+      path: portId,
+      reason: "prototype inspection threw while validating coverage",
+    };
+  }
+  if (prototype !== Object.prototype && prototype !== null) {
     return unusable("coverage is not a plain object");
   }
   const coverageRecord = coverageValue as Record<string, unknown>;

@@ -717,18 +717,23 @@ export function evaluateBlastRadiusPolicy(
           "coverage language key is empty or whitespace-only",
         );
       }
-      const status = readEnumField(
-        coverageRecord,
-        language,
-        COVERAGE_STATUSES,
-        "evaluateBlastRadiusPolicy.options.coverage",
-      );
-      if (!status.success) return status;
-      if (status.value !== "covered") {
+      // The status must be an exact coverage-status string. The refusal names
+      // the field and the allowed statuses but NEVER echoes the supplied
+      // value: it is untrusted input, and echoing it into an error message
+      // would hand hostile data a channel into CLI output.
+      const rawStatus: unknown = coverageRecord[language];
+      if (typeof rawStatus !== "string" || !COVERAGE_STATUSES.has(rawStatus)) {
+        return refuse(
+          "MALFORMED_ONTOLOGY",
+          `evaluateBlastRadiusPolicy.options.coverage.${language}`,
+          "coverage status must be one of covered, partial, none",
+        );
+      }
+      if (rawStatus !== "covered") {
         unknownEdges.push({
           category: "unknown_edge",
           name: language,
-          change_kind: status.value,
+          change_kind: rawStatus,
         });
       }
       const tick = checkBudget(

@@ -12,12 +12,17 @@ import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { edgesComplete, type ObservedReport } from "@hexagen/shared";
+import {
+  edgesComplete,
+  type ObservedReport,
+  type Slice,
+} from "@hexagen/shared";
 import {
   extractEdgesWithPort,
   type ImportEdgeExtractorInput,
 } from "../src/commands/observe/imports/port.js";
 import { observe } from "../src/commands/observe/index.js";
+import { evaluateContract } from "../src/commands/contract/evaluate.js";
 import { createScipPythonExtractor } from "../src/commands/observe/imports/scip-extractor.js";
 import { createTsImportExtractor } from "../src/commands/observe/imports/ts-extractor.js";
 import { SUPPORTED_SCIP_VERSIONS } from "../src/commands/observe/imports/scip-wire.js";
@@ -313,6 +318,27 @@ describe("port coverage validation (D15)", () => {
     }
   });
 
+  it("refuses a class instance or a non-throwing Proxy as coverage", async () => {
+    // A non-throwing Proxy passes ownKeys/descriptor reads: only a trusted
+    // detector can refuse it before its traps run.
+    const quietProxy = new Proxy({ py: "covered" }, {});
+    // A class instance is a non-null object that is not a plain object.
+    class Coverage extends Object {
+      py = "covered";
+    }
+    const instance = new Coverage();
+    for (const coverage of [quietProxy, instance]) {
+      const result = await extractEdgesWithPort(
+        makePort(goodResult(coverage)),
+        extractorInput("."),
+      );
+      expect(result.collected).toBe(false);
+      if (!result.collected) {
+        expect(["HOSTILE_INPUT", "UNSUPPORTED_TYPE"]).toContain(result.code);
+      }
+    }
+  });
+
   it("refuses port result with invalid coverage status", async () => {
     for (const status of ["read", "COVERED", "", true, 1, null]) {
       const result = await extractEdgesWithPort(
@@ -435,5 +461,77 @@ describe("edgesComplete with coverage (D15)", () => {
     expect(edgesComplete(collectedEdges({ ts: "covered" }, ["py"]))).toBe(
       false,
     );
+  });
+});
+
+describe("evaluateContract coverage semantics (D15 fix round 2)", () => {
+  const slice = {
+    paths: ["pkg/"],
+    excludes: [],
+  } as unknown as Slice;
+  const observed = (
+    coverage: Record<string, string>,
+    unreadLanguages: string[] = [],
+  ): ObservedReport =>
+    ({
+      edges: {
+        collected: true,
+        unreadLanguages,
+        coverage,
+        items: [],
+      },
+      unresolved: { collected: true, items: [] },
+    }) as unknown as ObservedReport;
+
+  it("emits unread-language violations for in-slice files whose coverage is partial or none even when unreadLanguages is empty", () => {
+    // Regression: the evaluator built its unread set only from
+    // `edges.unreadLanguages`, so a report with `coverage: { py: "partial" }`
+    // and an empty `unreadLanguages` evaluated clean despite the .py edge
+    // list being explicitly incomplete.
+    for (const status of ["partial", "none"] as const) {
+      const { violations, incomplete } = evaluateContract({
+        slice,
+        contract: undefined,
+        observed: observed({ py: status }),
+        files: ["pkg/app.py", "out/other.py"],
+      });
+      expect(incomplete).toBeNull();
+      expect(violations).toEqual([
+        {
+          rule: "unresolved-import",
+          file: "pkg/app.py",
+          specifier: "<unread language: py>",
+          severity: "error",
+        },
+      ]);
+    }
+  });
+
+  it("emits no duplicate violation when the extension is already in unreadLanguages", () => {
+    const { violations } = evaluateContract({
+      slice,
+      contract: undefined,
+      observed: observed({ py: "none" }, ["py"]),
+      files: ["pkg/app.py"],
+    });
+    expect(violations).toEqual([
+      {
+        rule: "unresolved-import",
+        file: "pkg/app.py",
+        specifier: "<unread language: py>",
+        severity: "error",
+      },
+    ]);
+  });
+
+  it("stays clean when every in-slice extension is covered", () => {
+    const { violations, incomplete } = evaluateContract({
+      slice,
+      contract: undefined,
+      observed: observed({ py: "covered" }),
+      files: ["pkg/app.py"],
+    });
+    expect(incomplete).toBeNull();
+    expect(violations).toEqual([]);
   });
 });

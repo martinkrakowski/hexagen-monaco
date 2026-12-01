@@ -906,6 +906,24 @@ describe("evaluateBlastRadiusPolicy coverage (D15)", () => {
       expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
     }
   });
+
+  it("never echoes an untrusted coverage status into the refusal message", () => {
+    // Regression: the invalid-status refusal went through `readEnumField`,
+    // whose message includes `safeEcho(value)` — an untrusted value echoed
+    // into CLI-reachable error text. The refusal must name the field and the
+    // allowed statuses only.
+    const hostile = "<script>alert(1)</script>";
+    const result = evaluateBlastRadiusPolicy(REPORTED_ONLY_PLAN, [], {
+      ...EVAL_OPTIONS,
+      coverage: { py: hostile },
+    } as never);
+    expect(result.success).toBe(false);
+    if (result.success) throw new Error("expected a refusal");
+    expect(refused(result)).toBe("MALFORMED_ONTOLOGY");
+    expect(result.error.message).not.toContain("alert");
+    expect(result.error.message).not.toContain("<script>");
+    expect(result.error.message).toContain("covered, partial, none");
+  });
 });
 
 describe("serializeBlastRadiusVerdict sign-off (D15)", () => {
