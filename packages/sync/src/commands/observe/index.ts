@@ -32,6 +32,7 @@ import {
   extractEdgesWithPort,
   readOwnProperty,
   validatePlainOptions,
+  type ExtractorCoverageStatus,
   type ImportEdgeExtractorPort,
 } from "./imports/port.js";
 import { samePath } from "./same-path.js";
@@ -715,6 +716,16 @@ export async function observe(
     const mergedEdges = new Map<string, EdgeRow>();
     const cmp = compareCodePoint;
     const mergedUnresolved = new Map<string, UnresolvedRow>();
+    // Conservative per-extension coverage merge across extractors: when two
+    // extractors disagree about the same extension, the worse status wins
+    // ("none" > "partial" > "covered") — coverage never reads better than
+    // the weakest extractor's report.
+    const COVERAGE_RANK: Record<ExtractorCoverageStatus, number> = {
+      covered: 0,
+      partial: 1,
+      none: 2,
+    };
+    const mergedCoverage = new Map<string, ExtractorCoverageStatus>();
     let allCollected = true;
     for (const extractor of activeExtractors) {
       const result = await extractEdgesWithPort(extractor, passInput);
@@ -726,6 +737,15 @@ export async function observe(
         break;
       }
       succeeded.push(result.readExtensions);
+      for (const [ext, status] of Object.entries(result.coverage)) {
+        const existing = mergedCoverage.get(ext);
+        if (
+          existing === undefined ||
+          COVERAGE_RANK[status] > COVERAGE_RANK[existing]
+        ) {
+          mergedCoverage.set(ext, status);
+        }
+      }
       for (const edge of result.edges) {
         mergedEdges.set(
           `${edge.from}\u0000${edge.to}\u0000${edge.specifier}`,
@@ -744,6 +764,16 @@ export async function observe(
       for (const resultExtensions of succeeded) {
         for (const ext of resultExtensions) readExtensions.add(ext);
       }
+      // Only "covered" extensions count as read: a "partial" or "none"
+      // extension keeps its unread status even if an extractor listed it.
+      for (const [ext, status] of mergedCoverage) {
+        if (status !== "covered") readExtensions.delete(ext);
+      }
+      const coverageEntries = [...mergedCoverage.entries()].sort(([a], [b]) =>
+        cmp(a, b),
+      );
+      const coverage: Record<string, ExtractorCoverageStatus> =
+        Object.fromEntries(coverageEntries);
       const unreadLanguages = [
         ...new Set(
           tree.files
@@ -764,7 +794,7 @@ export async function observe(
           cmp(a.specifier, b.specifier) ||
           cmp(a.reason, b.reason),
       );
-      edges = { collected: true, unreadLanguages, items: edgeItems };
+      edges = { collected: true, unreadLanguages, items: edgeItems, coverage };
       unresolved = { collected: true, items: unresolvedItems };
     } else {
       const reason = importPassReason ?? "import extraction failed";

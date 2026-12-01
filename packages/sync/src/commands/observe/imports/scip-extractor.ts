@@ -16,6 +16,7 @@ import {
 import {
   readOwnProperty,
   validatePlainOptions,
+  type ExtractorCoverageStatus,
   type ExtractorRefusal,
   type ImportEdgeExtractorInput,
   type ImportEdgeExtractorPort,
@@ -206,8 +207,17 @@ export function createScipPythonExtractor(options: {
         walkedByExt.set(ext, tally);
       }
       const covered = new Set<string>();
+      const coverage: Record<string, ExtractorCoverageStatus> = {};
       for (const [ext, tally] of walkedByExt) {
-        if (tally.total > 0 && tally.present === tally.total) covered.add(ext);
+        if (tally.total <= 0) continue;
+        if (tally.present === tally.total) {
+          covered.add(ext);
+          coverage[ext] = "covered";
+        } else if (tally.present > 0) {
+          coverage[ext] = "partial";
+        } else {
+          coverage[ext] = "none";
+        }
       }
       const extracted = extractScipPythonEdges(decoded.index, {
         now: input.now,
@@ -221,6 +231,7 @@ export function createScipPythonExtractor(options: {
       return {
         collected: true,
         readExtensions: covered,
+        coverage,
         edges: extracted.edges.filter((edge) => walked.has(edge.from)),
         unresolved: extracted.unresolved.filter((row) => walked.has(row.from)),
       };

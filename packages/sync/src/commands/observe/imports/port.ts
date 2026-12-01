@@ -26,9 +26,21 @@ export interface ExtractorRefusal {
   readonly reason: string;
 }
 
+/** Explicit per-extension coverage a extractor reports for its walked files. */
+export type ExtractorCoverageStatus = "covered" | "partial" | "none";
+
+/** Per-extension coverage map: extension ("py") -> status. */
+export type ExtractorLanguageCoverage = Readonly<
+  Record<string, ExtractorCoverageStatus>
+>;
+
+/** Hard cap on the number of entries in a `coverage` map. */
+export const MAX_COVERAGE_ENTRIES = 64;
+
 export interface ExtractorSuccess {
   readonly collected: true;
   readonly readExtensions: ReadonlySet<string>;
+  readonly coverage: ExtractorLanguageCoverage;
   readonly edges: EdgeRow[];
   readonly unresolved: UnresolvedRow[];
 }
@@ -317,7 +329,79 @@ function validatePortResult(
   ) {
     return unusable("unresolved is not a dense array of unresolved rows");
   }
-  return { ok: true, value: result as unknown as ExtractorSuccess };
+  // Coverage is REQUIRED on a success: an extractor must state, per walked
+  // extension, whether every file was read — an absent map collapses the
+  // unknown state into an empty edge set, which is exactly what the port
+  // exists to prevent.
+  const coverageRead = readOwnProperty(result, "coverage", "extractor-result");
+  if (!coverageRead.ok) {
+    return coverageRead.code === "HOSTILE_INPUT"
+      ? coverageRead
+      : unusable("coverage is unreadable");
+  }
+  const coverageValue = coverageRead.value;
+  if (
+    coverageValue === null ||
+    typeof coverageValue !== "object" ||
+    Array.isArray(coverageValue)
+  ) {
+    return unusable("coverage is not a plain object");
+  }
+  const coverageRecord = coverageValue as Record<string, unknown>;
+  let coverageNames: string[];
+  try {
+    coverageNames = Object.getOwnPropertyNames(coverageRecord);
+  } catch {
+    return {
+      collected: false,
+      code: "HOSTILE_INPUT",
+      path: portId,
+      reason: "proxy trap threw while reading coverage keys",
+    };
+  }
+  if (coverageNames.length > MAX_COVERAGE_ENTRIES) {
+    return unusable(
+      `coverage exceeds MAX_COVERAGE_ENTRIES (${MAX_COVERAGE_ENTRIES})`,
+    );
+  }
+  const coverage: Record<string, ExtractorCoverageStatus> = {};
+  for (const name of coverageNames) {
+    if (FORBIDDEN_KEYS.has(name)) {
+      return {
+        collected: false,
+        code: "HOSTILE_INPUT",
+        path: portId,
+        reason: `forbidden coverage key: ${name}`,
+      };
+    }
+    if (name === "") {
+      return unusable("coverage has an empty extension key");
+    }
+    const statusRead = readOwnProperty(
+      coverageRecord,
+      name,
+      "extractor-result.coverage",
+    );
+    if (!statusRead.ok) {
+      return statusRead.code === "HOSTILE_INPUT"
+        ? statusRead
+        : unusable("coverage status is unreadable");
+    }
+    if (
+      statusRead.value !== "covered" &&
+      statusRead.value !== "partial" &&
+      statusRead.value !== "none"
+    ) {
+      return unusable(
+        `coverage status for "${name}" is not "covered", "partial" or "none"`,
+      );
+    }
+    coverage[name] = statusRead.value;
+  }
+  return {
+    ok: true,
+    value: { ...(result as object), coverage } as unknown as ExtractorSuccess,
+  };
 }
 
 function isDenseArrayOfRows(
