@@ -36,15 +36,6 @@ export interface McpToolTargetOptions {
   readonly profile?: McpToolProfile;
 }
 
-/** Describe a thrown value without ever throwing (a trap may throw anything). */
-function describeCause(cause: unknown): string {
-  try {
-    return String(cause instanceof Error ? cause.message : cause);
-  } catch {
-    return "unprintable error";
-  }
-}
-
 const POLLUTING_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 /** The only own keys an options bag may carry; anything else is refused. */
 const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set(["isProxy", "profile"]);
@@ -86,12 +77,12 @@ export function validateMcpToolOptions(
         ),
       );
     }
-  } catch (cause) {
+  } catch {
     return err(
       new OntologyCodecErrorCtor(
         "HOSTILE_INPUT",
         path,
-        `reflection threw while inspecting ${path} (revoked Proxy): ${describeCause(cause)}`,
+        `reflection threw while inspecting ${path} (revoked Proxy)`,
       ),
     );
   }
@@ -104,12 +95,12 @@ export function validateMcpToolOptions(
     let desc: PropertyDescriptor | undefined;
     try {
       desc = Object.getOwnPropertyDescriptor(bag, key);
-    } catch (cause) {
+    } catch {
       return err(
         new OntologyCodecErrorCtor(
           "HOSTILE_INPUT",
           path,
-          `reflection threw while reading "${key}" at ${path}: ${describeCause(cause)}`,
+          `reflection threw while reading "${key}" at ${path}`,
         ),
       );
     }
@@ -168,24 +159,24 @@ export function validateMcpToolOptions(
         ),
       );
     }
-  } catch (cause) {
+  } catch {
     return err(
       new OntologyCodecErrorCtor(
         "HOSTILE_INPUT",
         path,
-        `reflection threw while checking the prototype of ${path}: ${describeCause(cause)}`,
+        `reflection threw while checking the prototype of ${path}`,
       ),
     );
   }
   let ownKeys: (string | symbol)[];
   try {
     ownKeys = Reflect.ownKeys(bag);
-  } catch (cause) {
+  } catch {
     return err(
       new OntologyCodecErrorCtor(
         "HOSTILE_INPUT",
         path,
-        `reflection threw while listing own keys at ${path}: ${describeCause(cause)}`,
+        `reflection threw while listing own keys at ${path}`,
       ),
     );
   }
