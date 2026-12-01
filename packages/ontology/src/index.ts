@@ -232,3 +232,21 @@ export type {
   CertificateVerificationStatus,
   DigestFn,
 } from "./core/CertificationCertificate.js";
+export type {
+  ArtefactBlastEntry,
+  CertifiedElementBlastEntry,
+  ChangeConsequence,
+  ChangeConsequenceKind,
+  KineticActionBlastEntry,
+  McpToolBlastEntry,
+  OntologyChangeKind,
+  OntologyChangePlanOptions,
+  OntologyChangePlanReport,
+  RlsPolicyBlastEntry,
+  SerializeOntologyChangePlanOptions,
+} from "./core/OntologyChangePlan.js";
+export {
+  MAX_CHANGE_PLAN_BUDGET_MS,
+  planOntologyChange,
+  serializeOntologyChangePlan,
+} from "./core/OntologyChangePlan.js";
