@@ -838,4 +838,117 @@ describe("readSupabaseSource", () => {
     expect(valueError.path).not.toContain("CLASSIFIED_MARKER");
     expect(valueError.message).not.toContain("CLASSIFIED_MARKER");
   });
+
+  it("refuses a revoked Proxy options bag without throwing", () => {
+    // Array.isArray (and any reflection) on a revoked Proxy THROWS — the
+    // reader must gate the bag with the isProxy detector BEFORE that
+    // reflection and return a typed refusal, never a thrown exception.
+    const bag = Proxy.revocable({ now: (): number => 0 }, {});
+    bag.revoke();
+    let thrown: unknown;
+    let result: ReturnType<typeof readSupabaseSource>;
+    try {
+      result = readSupabaseSource(validCatalog(), DETECTOR, bag.proxy as never);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeUndefined();
+    const error = refused(result!);
+    expect(error.code).toBe("HOSTILE_INPUT");
+    expect(error.path).toBe("options");
+  });
+
+  it("allowlists options keys and Proxy-gates the now clock", () => {
+    // A Proxy-wrapped `now` function must be refused BEFORE it is ever
+    // invoked by the clock.
+    let invoked = false;
+    const proxyNow = new Proxy((): number => {
+      invoked = true;
+      return 0;
+    }, {});
+    const proxyError = refused(
+      readSupabaseSource(validCatalog(), DETECTOR, { now: proxyNow }),
+    );
+    expect(proxyError.code).toBe("HOSTILE_INPUT");
+    expect(proxyError.path).toBe("options.now");
+    expect(invoked).toBe(false);
+
+    // Unknown option keys are refused, never silently ignored.
+    const unknownError = refused(
+      readSupabaseSource(validCatalog(), DETECTOR, {
+        now: (): number => 0,
+        unknown_key: 1,
+      } as never),
+    );
+    expect(unknownError.code).toBe("HOSTILE_INPUT");
+    expect(unknownError.path).toBe("options");
+  });
+
+  it("accepts policy expressions up to the policy byte bound", () => {
+    // A valid expression longer than MAX_STRING_LENGTH (256) but under
+    // MAX_POLICY_EXPR_BYTES (1024) must be accepted — the generic string cap
+    // must not be imposed on policy expressions.
+    const longExpr = `auth.uid() = user_id AND ${"x".repeat(400)}`;
+    expect(longExpr.length).toBeGreaterThan(256);
+    const catalog = validCatalog();
+    catalog.policies = [
+      {
+        schemaname: "auth",
+        tablename: "orders",
+        policyname: "orders_long_expr",
+        cmd: "SELECT",
+        qual: longExpr,
+      },
+    ];
+    const result = readSupabaseSource(catalog, DETECTOR, OPTIONS);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(
+      result.value.review.proposals.some(
+        (p) => p.evidence_kind === "auth_uid_in_policy",
+      ),
+    ).toBe(true);
+
+    // An expression over MAX_POLICY_EXPR_BYTES is still refused.
+    const overCatalog = validCatalog();
+    overCatalog.policies = [
+      {
+        schemaname: "auth",
+        tablename: "orders",
+        policyname: "orders_over_bound",
+        cmd: "SELECT",
+        qual: `auth.uid() = user_id AND ${"y".repeat(1100)}`,
+      },
+    ];
+    const overError = refused(
+      readSupabaseSource(overCatalog, DETECTOR, OPTIONS),
+    );
+    expect(overError.code).toBe("BOUNDS_EXCEEDED");
+  });
+
+  it("matches case-insensitive AUTH.UID() in policy expressions", () => {
+    // Unquoted SQL identifiers are case-insensitive, so `AUTH.UID()` must
+    // produce the same access proposal as `auth.uid()`.
+    const catalog = validCatalog();
+    catalog.policies = [
+      {
+        schemaname: "auth",
+        tablename: "orders",
+        policyname: "orders_owner_access",
+        cmd: "SELECT",
+        qual: "AUTH.UID() = user_id",
+      },
+    ];
+    const result = readSupabaseSource(catalog, DETECTOR, OPTIONS);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(
+      result.value.review.proposals.some(
+        (p) =>
+          p.kind === "access" &&
+          p.target_table === "auth.orders" &&
+          p.evidence_kind === "auth_uid_in_policy",
+      ),
+    ).toBe(true);
+  });
 });

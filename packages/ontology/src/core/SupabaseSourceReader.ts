@@ -507,15 +507,28 @@ function readForeignKeyTarget(
   return ok(`auth.${id.value}`);
 }
 
-/** Read an optional bounded policy expression, enforcing the byte bound. */
+/** Read an optional policy expression, enforcing the policy byte bound. */
 function readPolicyExpression(
   raw: unknown,
   path: string,
   isProxy: IsProxyDetector,
 ): Result<string> {
-  const str = readStringField(raw, path, isProxy);
-  if (!str.success) return str;
-  const bytes = utf8ByteLengthBounded(str.value, MAX_POLICY_EXPR_BYTES);
+  // Policy expressions get their OWN bound (MAX_POLICY_EXPR_BYTES), which is
+  // larger than the generic MAX_STRING_LENGTH: readBoundedString would
+  // wrongly refuse valid expressions longer than 256 characters, so the
+  // byte bound is applied directly instead of the generic string limit.
+  const gate = proxyGate(raw, path, isProxy);
+  if (gate) return err(gate);
+  if (typeof raw !== "string" || raw.length === 0) {
+    return fail(
+      "UNSUPPORTED_TYPE",
+      path,
+      `expected a non-empty string expression at ${path}, got ${
+        raw === null ? "null" : typeof raw
+      }`,
+    );
+  }
+  const bytes = utf8ByteLengthBounded(raw, MAX_POLICY_EXPR_BYTES);
   if (bytes > MAX_POLICY_EXPR_BYTES) {
     return fail(
       "BOUNDS_EXCEEDED",
@@ -523,7 +536,7 @@ function readPolicyExpression(
       `policy expression at ${path} exceeds MAX_POLICY_EXPR_BYTES (${MAX_POLICY_EXPR_BYTES})`,
     );
   }
-  return ok(str.value);
+  return ok(raw);
 }
 
 // ---------------------------------------------------------------------------
@@ -739,7 +752,9 @@ function readBucketRowFields(
 // Policy expression pattern matching (match and DISCARD — never retained)
 // ---------------------------------------------------------------------------
 
-const AUTH_UID_RE = /auth\.uid\s*\(\s*\)/;
+// Unquoted SQL identifiers are case-insensitive, so `AUTH.UID()` must match
+// too — while retaining strict function-call shape (no bare `auth.uid`).
+const AUTH_UID_RE = /auth\.uid\s*\(\s*\)/i;
 const TENANT_CLAIM_RE =
   /tenant_id|app\.tenant_id|auth\.jwt\s*\(\s*\)|current_setting\s*\(\s*'app\.tenant_id'/i;
 
@@ -758,11 +773,13 @@ function validateClockOptions(
   options: ReadSupabaseSourceOptions | undefined,
   isProxy: IsProxyDetector,
 ): Result<(() => number) | undefined> {
+  // typeof on a Proxy never runs a trap, so the coarse type check is safe;
+  // the Proxy gate MUST run before any further reflection — including
+  // Array.isArray, which THROWS on a revoked Proxy (no-throw contract).
   if (
     options === undefined ||
     options === null ||
-    typeof options !== "object" ||
-    Array.isArray(options)
+    typeof options !== "object"
   ) {
     return fail(
       "HOSTILE_INPUT",
@@ -772,15 +789,30 @@ function validateClockOptions(
           ? "undefined"
           : options === null
             ? "null"
-            : Array.isArray(options)
-              ? "an array"
-              : typeof options
+            : typeof options
       }`,
     );
   }
-  // Gate the bag BEFORE any reflection on it.
+  // Gate the bag BEFORE any reflection on it (Array.isArray included).
   const gate = proxyGate(options, "options", isProxy);
   if (gate) return err(gate);
+  let isArray: boolean;
+  try {
+    isArray = Array.isArray(options);
+  } catch {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      "reflection threw while inspecting options (hostile or revoked Proxy)",
+    );
+  }
+  if (isArray) {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      "options must be a plain object, not an array",
+    );
+  }
   let proto: unknown;
   try {
     proto = Object.getPrototypeOf(options);
@@ -819,6 +851,7 @@ function validateClockOptions(
   }
   let now: unknown;
   for (const key of names) {
+    // Credential-shaped keys are refused FIRST, without echoing their names.
     const lowered = key.toLowerCase();
     for (const token of CREDENTIAL_KEY_TOKENS) {
       if (lowered.includes(token)) {
@@ -828,6 +861,15 @@ function validateClockOptions(
           "refusing a credential-shaped own key at options (its value is never read)",
         );
       }
+    }
+    // Strict allowlist: the bag accepts exactly one key (`now`). Unknown
+    // keys are refused, never silently ignored.
+    if (key !== "now") {
+      return fail(
+        "HOSTILE_INPUT",
+        "options",
+        `refusing the unsupported own key "${safeEcho(key)}" at options (only "now" is supported)`,
+      );
     }
     let desc: PropertyDescriptor | undefined;
     try {
@@ -865,6 +907,12 @@ function validateClockOptions(
       "options",
       'field "now" of options must be a function when present',
     );
+  }
+  // A Proxy may wrap a function: gate the clock BEFORE it is ever invoked
+  // by buildClock.
+  if (now !== undefined) {
+    const nowGate = proxyGate(now, "options.now", isProxy);
+    if (nowGate) return err(nowGate);
   }
   return ok(now as (() => number) | undefined);
 }
