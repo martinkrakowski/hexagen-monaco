@@ -131,7 +131,8 @@ export type BlastRadiusAuditLogPort = {
 /** Options for `evaluateBlastRadiusPolicy` — `isProxy` is REQUIRED. */
 export interface BlastRadiusPolicyOptions {
   readonly isProxy: IsProxyDetector;
-  readonly now?: () => number;
+  /** Injected clock (epoch ms); REQUIRED, the domain has no ambient clock. */
+  readonly now: () => number;
 }
 
 /** Options for `serializeBlastRadiusVerdict` — `isProxy` is REQUIRED. */
@@ -489,8 +490,15 @@ export function evaluateBlastRadiusPolicy(
   );
   if (!opts.success) return opts;
   const isProxy = opts.value.isProxy as IsProxyDetector;
-  const nowFn = opts.value.now ?? (() => Date.now());
-  const clock = buildClock(nowFn);
+  // The domain never reads the ambient wall clock: the caller injects it.
+  if (typeof opts.value.now !== "function") {
+    return refuse(
+      "HOSTILE_INPUT",
+      "evaluateBlastRadiusPolicy.options.now",
+      "evaluateBlastRadiusPolicy.options.now must be an injected clock function",
+    );
+  }
+  const clock = buildClock(opts.value.now);
   if (!clock.success) return clock;
   const budgetCheck = checkBudget(
     clock.value,
@@ -980,6 +988,27 @@ export function serializeBlastRadiusVerdict(
       "verdict.verdict",
       `a "blocked" verdict requires at least one unoverridden block (inconsistent verdict at verdict.verdict)`,
     );
+  }
+
+  // Every applied override must be logged: pair each overridden block with
+  // one audit entry on the evaluator's match key (kind, subject).
+  const auditBudget = new Map<string, number>();
+  for (const entry of audit.value) {
+    const key = JSON.stringify([entry.kind, entry.subject]);
+    auditBudget.set(key, (auditBudget.get(key) ?? 0) + 1);
+  }
+  for (const block of blocks.value) {
+    if (!block.overridden) continue;
+    const key = JSON.stringify([block.kind, block.subject]);
+    const left = auditBudget.get(key) ?? 0;
+    if (left === 0) {
+      return refuse(
+        "MALFORMED_ONTOLOGY",
+        "verdict.audit_entries",
+        "every overridden block requires a matching audit entry (missing audit entry at verdict.audit_entries)",
+      );
+    }
+    auditBudget.set(key, left - 1);
   }
 
   // Byte-stability: the serializer must not preserve the caller's array

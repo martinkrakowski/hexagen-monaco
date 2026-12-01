@@ -18,7 +18,7 @@ import {
 } from "../src/index.js";
 
 const IS_PROXY = types.isProxy;
-const EVAL_OPTIONS = { isProxy: IS_PROXY };
+const EVAL_OPTIONS = { isProxy: IS_PROXY, now: () => 1_000_000_000_000 };
 
 /** Expect a refusal and return the typed error code. */
 function refused(result: { success: boolean; error?: unknown }): string {
@@ -302,10 +302,30 @@ describe("serializeBlastRadiusVerdict", () => {
         serializeBlastRadiusVerdict(liftedVerdict, EVAL_OPTIONS as never),
       ),
     ).toBe("MALFORMED_ONTOLOGY");
-    // The same shape with verdict "reported" is consistent and serialises.
+    // Consistent status but no audit entry for the override: still refused.
+    expect(
+      refused(
+        serializeBlastRadiusVerdict(
+          { ...liftedVerdict, verdict: "reported" },
+          EVAL_OPTIONS as never,
+        ),
+      ),
+    ).toBe("MALFORMED_ONTOLOGY");
+    // The same shape with verdict "reported" and its audit entry serialises.
     const consistent: BlastRadiusVerdict = {
       ...liftedVerdict,
       verdict: "reported",
+      audit_entries: [
+        {
+          kind: "widened_access_group",
+          subject: "ops",
+          client_approver: "client-a",
+          maintainer: "maintainer-b",
+          reason: "approved",
+          expires_at: 2_000_000_000_000,
+          evaluated_at: 1_000_000_000_000,
+        },
+      ],
     };
     const json = JSON.parse(serialized(consistent));
     expect(json.verdict).toBe("reported");
@@ -387,6 +407,20 @@ describe("override edge cases", () => {
 });
 
 describe("hostile and malformed inputs", () => {
+  it("refuses evaluation without an injected clock instead of reading Date.now", () => {
+    for (const options of [{ isProxy: IS_PROXY }, { isProxy: IS_PROXY, now: 5 }]) {
+      const result = evaluateBlastRadiusPolicy(
+        plan({}),
+        [],
+        options as never,
+      );
+      expect(refused(result)).toBe("HOSTILE_INPUT");
+      expect((result as { error: { path: string } }).error.path).toMatch(
+        /^evaluateBlastRadiusPolicy\.options/,
+      );
+    }
+  });
+
   it("refuses hostile options on evaluateBlastRadiusPolicy", () => {
     const hostile: unknown[] = [
       null,
