@@ -270,6 +270,13 @@ describe("parseSqlDdlToSchemaSnapshot", () => {
       ["CREATE TABLE t (a INTEGER", "MALFORMED_ONTOLOGY"],
       ["CREATE TABLE /* unterminated", "MALFORMED_ONTOLOGY"],
       ["CREATE TABLE t (a TEXT DEFAULT 'unterminated", "MALFORMED_ONTOLOGY"],
+      ["CREATE TABLE t ();", "MALFORMED_ONTOLOGY"],
+      ["CREATE TABLE t (a INTEGER,);", "MALFORMED_ONTOLOGY"],
+      ["CREATE TABLE t (a INTEGER,,b TEXT);", "MALFORMED_ONTOLOGY"],
+      ["CREATE TABLE t (,a INTEGER);", "MALFORMED_ONTOLOGY"],
+      ["CREATE TABLE t (a INTEGER DEFAULT);", "MALFORMED_ONTOLOGY"],
+      ["CREATE TABLE t (a INTEGER DEFAULT, b TEXT);", "MALFORMED_ONTOLOGY"],
+      ["CREATE TABLE t (a INTEGER DEFAULT NOT NULL);", "MALFORMED_ONTOLOGY"],
       ["CREATE TABLE t (a INTEGER, a TEXT);", "DUPLICATE_NAME"],
       [
         "CREATE TABLE t (a INTEGER); CREATE TABLE t (b TEXT);",
@@ -374,6 +381,26 @@ describe("parseSqlDdlToSchemaSnapshot", () => {
       "CREATE TABLE t (a INTEGER, CONSTRAINT pk PRIMARY KEY (a));",
     );
     expect(named.success).toBe(true);
+  });
+
+  it("refuses DDL parse when the deadline passes inside the table body", () => {
+    // Only the checks outside the body loop fit in the first five reads, so a
+    // multi-column table can only time out through the in-body guard.
+    let calls = 0;
+    const lateClock = (): number => {
+      calls++;
+      return calls <= 5 ? 0 : MAX_PARSE_BUDGET_MS + 1;
+    };
+    const result = parseSqlDdlToSchemaSnapshot(
+      "test",
+      "CREATE TABLE t (a INTEGER, b TEXT, c TEXT, d TEXT);",
+      { now: lateClock },
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.code).toBe("BOUNDS_EXCEEDED");
+      expect(result.error.path).toBe("timeout");
+    }
   });
 
   it("refuses DDL parse on timeout or hostile clock", () => {

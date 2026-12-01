@@ -231,7 +231,7 @@ describe("readSqlDdlSnapshotFromNode", () => {
     }
   });
 
-  it("refuses DDL input when the byte budget is exhausted before allocation and after fstat", async () => {
+  it("refuses DDL input when the byte budget is exhausted before allocation and across files", async () => {
     // A single file whose st.size alone exceeds the budget.
     const big = write(
       "big.sql",

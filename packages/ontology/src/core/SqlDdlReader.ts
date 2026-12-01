@@ -468,6 +468,7 @@ function refuseUnsupportedClause(clause: string): Result<never> {
 /** Skip a balanced `DEFAULT <expr>` and discard it without echoing it. */
 function skipDefaultExpression(stream: TokenStream): Result<null> {
   let depth = 0;
+  let consumed = 0;
   for (;;) {
     const t = stream.peek();
     if (t === undefined) {
@@ -486,29 +487,42 @@ function skipDefaultExpression(stream: TokenStream): Result<null> {
     if (t.kind === "punct") {
       if (t.text === "(") {
         depth++;
+        consumed++;
         stream.next();
         continue;
       }
       if (t.text === ")") {
         if (depth === 0) break;
         depth--;
+        consumed++;
         stream.next();
         continue;
       }
       if (t.text === "," && depth === 0) break;
+      consumed++;
       stream.next();
       continue;
     }
     if (t.kind === "string") {
+      consumed++;
       stream.next(); // quoted literal dropped, never echoed
       continue;
     }
     if (t.kind === "other") {
+      consumed++;
       stream.next(); // operator inside the DEFAULT expression, dropped
       continue;
     }
     if (depth === 0 && CLAUSE_STOP_WORDS.has(t.upper)) break;
+    consumed++;
     stream.next();
+  }
+  if (consumed === 0) {
+    return fail(
+      "MALFORMED_ONTOLOGY",
+      "sql",
+      "DEFAULT must be followed by an expression",
+    );
   }
   if (depth !== 0) {
     return fail(
@@ -576,7 +590,10 @@ interface ParsedTable {
   readonly table: SchemaTable;
 }
 
-function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
+function parseCreateTableStatement(
+  stream: TokenStream,
+  clock: DecodeClock,
+): Result<ParsedTable> {
   const create = stream.next();
   if (create === undefined || create.kind !== "word") {
     return fail("MALFORMED_ONTOLOGY", "sql", "empty SQL statement");
@@ -622,7 +639,12 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
   const foreignKeys: SchemaForeignKey[] = [];
   let primaryKey: string[] | undefined;
 
+  // True while the next token must start a column or constraint item: right
+  // after `(` and right after each `,`.
+  let expectItem = true;
   for (;;) {
+    const bodyBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!bodyBudget.success) return bodyBudget;
     const t = stream.peek();
     if (t === undefined) {
       return fail(
@@ -632,11 +654,26 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
       );
     }
     if (t.kind === "punct" && t.text === ")") {
+      if (expectItem) {
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "CREATE TABLE body has a missing column or constraint before ')'",
+        );
+      }
       stream.next();
       break;
     }
     if (t.kind === "punct" && t.text === ",") {
+      if (expectItem) {
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "CREATE TABLE body has an empty item before ','",
+        );
+      }
       stream.next();
+      expectItem = true;
       continue;
     }
     if (t.kind !== "word") {
@@ -646,6 +683,14 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
         "unexpected token in CREATE TABLE body",
       );
     }
+    if (!expectItem) {
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        "CREATE TABLE body items must be separated by ','",
+      );
+    }
+    expectItem = false;
 
     // Table-level constraints.
     if (t.upper === "PRIMARY") {
@@ -733,6 +778,7 @@ function parseCreateTableStatement(stream: TokenStream): Result<ParsedTable> {
           `CONSTRAINT ${nameTok.text} ${body.upper}`,
         );
       }
+      expectItem = true; // the body keyword is the same item
       continue; // named constraint body handled on the next loop iteration
     }
     if (t.upper === "UNIQUE") {
@@ -1066,8 +1112,11 @@ export function parseSqlDdlToSchemaSnapshot(
     if (!perStatementBudget.success) return perStatementBudget;
     const tokensResult = tokenize(statement);
     if (!tokensResult.success) return tokensResult;
+    const postTokenBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!postTokenBudget.success) return postTokenBudget;
     const parsed = parseCreateTableStatement(
       new TokenStream(tokensResult.value),
+      clock,
     );
     if (!parsed.success) return parsed;
     const table = parsed.value.table;
