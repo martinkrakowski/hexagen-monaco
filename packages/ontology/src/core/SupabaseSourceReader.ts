@@ -44,7 +44,6 @@ import {
   buildClock,
   checkBudget,
   refusePollutingOwnKeys,
-  validateOptions,
   type DecodeClock,
   type SchemaColumn,
   type SchemaForeignKey,
@@ -192,10 +191,13 @@ export interface SupabaseSourceReadResult {
   readonly review: SupabaseProposalReviewDocument;
 }
 
-/** Injected options for `readSupabaseSource` — `isProxy` is REQUIRED. */
+/**
+ * Injected options for `readSupabaseSource`. The `isProxy` detector is NOT
+ * part of this bag: it is supplied as a separate, dedicated argument so the
+ * bag itself can be Proxy-gated BEFORE any reflection touches it (a detector
+ * living inside the bag would have to be read through a possible Proxy).
+ */
 export interface ReadSupabaseSourceOptions {
-  /** Injected Proxy detector (e.g. `util.types.isProxy`); never optional. */
-  readonly isProxy: IsProxyDetector;
   /** Injected monotone clock for the parse-budget wall (defaults to `Date.now`). */
   readonly now?: () => number;
 }
@@ -258,9 +260,20 @@ function preflightScan(
       `nesting depth at ${path} exceeds MAX_READ_DEPTH (${MAX_READ_DEPTH})`,
     );
   }
-  if (value === null || typeof value !== "object") return ok(null);
+  if (value === null) return ok(null);
+  const valueType = typeof value;
+  // Functions are untrusted values too: a Proxy may wrap a function, so the
+  // gate must run for functions as well as objects BEFORE anything else.
+  if (valueType !== "object" && valueType !== "function") return ok(null);
   const gate = proxyGate(value, path, isProxy);
   if (gate) return err(gate);
+  if (valueType === "function") {
+    return fail(
+      "HOSTILE_INPUT",
+      path,
+      `refusing a function as non-plain input at ${path}`,
+    );
+  }
   let proto: unknown;
   try {
     proto = Object.getPrototypeOf(value);
@@ -333,6 +346,9 @@ function preflightScan(
         );
       }
     }
+    // Raw unknown keys are never interpolated into paths (they are untrusted
+    // and unbounded); only a bounded, sanitized label may be echoed.
+    const keyLabel = safeEcho(key);
     let desc: PropertyDescriptor | undefined;
     try {
       desc = Object.getOwnPropertyDescriptor(
@@ -343,27 +359,27 @@ function preflightScan(
       return fail(
         "HOSTILE_INPUT",
         path,
-        `reflection threw while reading "${safeEcho(key)}" at ${path} (hostile Proxy trap)`,
+        `reflection threw while reading "${keyLabel}" at ${path} (hostile Proxy trap)`,
       );
     }
     if (desc === undefined) continue;
     if ("get" in desc || "set" in desc) {
       return fail(
         "HOSTILE_INPUT",
-        `${path}.${key}`,
-        `refusing accessor property at ${path}.${key} (getters are never invoked)`,
+        `${path}.${keyLabel}`,
+        `refusing accessor property at ${path}.${keyLabel} (getters are never invoked)`,
       );
     }
     if (desc.enumerable === false) {
       return fail(
         "HOSTILE_INPUT",
         path,
-        `object at ${path} carries the non-enumerable own key "${safeEcho(key)}"`,
+        `object at ${path} carries the non-enumerable own key "${keyLabel}"`,
       );
     }
     const scanned = preflightScan(
       desc.value,
-      `${path}.${key}`,
+      `${path}.${keyLabel}`,
       depth + 1,
       isProxy,
       clock,
@@ -732,50 +748,156 @@ const TENANT_CLAIM_RE =
 // ---------------------------------------------------------------------------
 
 /**
+ * Validate the untrusted `options` bag AFTER the Proxy gate: the detector now
+ * comes from the caller (outside the bag), so the bag is gated before any
+ * reflection, then every own key is validated descriptor-only (plainness,
+ * pollution, credential shape, accessors, non-enumerables, and the
+ * MAX_OBJECT_FIELDS bound) before the allowed `now` field is read.
+ */
+function validateClockOptions(
+  options: ReadSupabaseSourceOptions | undefined,
+  isProxy: IsProxyDetector,
+): Result<(() => number) | undefined> {
+  if (
+    options === undefined ||
+    options === null ||
+    typeof options !== "object" ||
+    Array.isArray(options)
+  ) {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      `options must be a plain object, not ${
+        options === undefined
+          ? "undefined"
+          : options === null
+            ? "null"
+            : Array.isArray(options)
+              ? "an array"
+              : typeof options
+      }`,
+    );
+  }
+  // Gate the bag BEFORE any reflection on it.
+  const gate = proxyGate(options, "options", isProxy);
+  if (gate) return err(gate);
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(options);
+  } catch {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      "reflection threw while reading the prototype at options (hostile Proxy trap)",
+    );
+  }
+  if (proto !== Object.prototype && proto !== null) {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      "options must be a plain object, not a non-plain prototype",
+    );
+  }
+  const polluting = refusePollutingOwnKeys(options, "options");
+  if (!polluting.success) return polluting;
+  let names: string[];
+  try {
+    names = Object.getOwnPropertyNames(options as Record<string, unknown>);
+  } catch {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      "reflection threw while enumerating the own keys at options (hostile Proxy trap)",
+    );
+  }
+  if (names.length > MAX_OBJECT_FIELDS) {
+    return fail(
+      "BOUNDS_EXCEEDED",
+      "options",
+      `options has ${names.length} own keys, exceeding MAX_OBJECT_FIELDS (${MAX_OBJECT_FIELDS})`,
+    );
+  }
+  let now: unknown;
+  for (const key of names) {
+    const lowered = key.toLowerCase();
+    for (const token of CREDENTIAL_KEY_TOKENS) {
+      if (lowered.includes(token)) {
+        return fail(
+          "HOSTILE_INPUT",
+          "options",
+          "refusing a credential-shaped own key at options (its value is never read)",
+        );
+      }
+    }
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(
+        options as unknown as Record<string, unknown>,
+        key,
+      );
+    } catch {
+      return fail(
+        "HOSTILE_INPUT",
+        "options",
+        "reflection threw while reading an own key at options (hostile Proxy trap)",
+      );
+    }
+    if (desc === undefined) continue;
+    if ("get" in desc || "set" in desc) {
+      return fail(
+        "HOSTILE_INPUT",
+        "options",
+        `field "${key}" of options is an accessor (getters are never invoked)`,
+      );
+    }
+    if (desc.enumerable === false) {
+      return fail(
+        "HOSTILE_INPUT",
+        "options",
+        `options carries the non-enumerable own key "${key}"`,
+      );
+    }
+    if (key === "now") now = desc.value;
+  }
+  if (now !== undefined && typeof now !== "function") {
+    return fail(
+      "HOSTILE_INPUT",
+      "options",
+      'field "now" of options must be a function when present',
+    );
+  }
+  return ok(now as (() => number) | undefined);
+}
+
+/**
  * Read a caller-supplied, read-only Supabase Postgres catalog export into a
  * deterministic `SchemaSnapshot` plus review-only tenancy and access
  * proposals. Pure: no I/O, no `node:*` imports, and `.architecture/ontology.yaml`
  * is never mutated. Every refusal is a typed `OntologyCodecError` — never a
  * thrown exception — and no sample value, credential value, or policy
  * expression text is ever echoed.
+ *
+ * The `isProxy` detector is supplied OUTSIDE the untrusted `options` bag so
+ * the bag can be Proxy-gated before any reflection touches it.
  */
 export function readSupabaseSource(
   input: unknown,
+  isProxy: IsProxyDetector,
   options: ReadSupabaseSourceOptions,
 ): Result<SupabaseSourceReadResult> {
-  // Pre-gate the options bag itself: a Proxy or accessor-carrying bag must be
-  // refused BEFORE `validateOptions` reads any field through it.
-  let detector: unknown;
-  try {
-    const desc =
-      options !== null && typeof options === "object"
-        ? Object.getOwnPropertyDescriptor(
-            options as unknown as Record<string, unknown>,
-            "isProxy",
-          )
-        : undefined;
-    detector =
-      desc !== undefined && !("get" in desc || "set" in desc)
-        ? desc.value
-        : undefined;
-  } catch {
+  // Fail closed without a usable detector: without it we cannot distinguish
+  // a transparent Proxy from plain data, so every input is refused.
+  if (typeof isProxy !== "function") {
     return fail(
       "HOSTILE_INPUT",
       "options",
-      "reflection threw while reading options.isProxy (hostile Proxy trap)",
+      "a function isProxy detector is required (fail closed without one)",
     );
   }
-  const optionsGate = proxyGate(
-    options,
-    "options",
-    typeof detector === "function" ? (detector as IsProxyDetector) : undefined,
-  );
-  if (optionsGate) return err(optionsGate);
-  const validated = validateOptions(options, "options", true);
-  if (!validated.success) return validated;
-  const isProxy = validated.value.isProxy as IsProxyDetector;
+  const nowResult = validateClockOptions(options, isProxy);
+  if (!nowResult.success) return nowResult;
 
-  const clockResult = buildClock(validated.value.now ?? Date.now);
+  const clockResult = buildClock(nowResult.value ?? Date.now);
   if (!clockResult.success) return clockResult;
   const clock: DecodeClock = clockResult.value;
   const initialBudget = checkBudget(
@@ -1002,6 +1124,17 @@ export function readSupabaseSource(
     { name: "name", type: "text" },
     { name: "public", type: "boolean" },
   ];
+  // The COMBINED snapshot must stay within the 64-table discovery cap
+  // (MAX_DISCOVERY_TABLES): adding the structural storage.buckets table on
+  // top of a full set of auth tables would produce a 65-table snapshot that
+  // downstream consumers refuse, so refuse the input here instead.
+  if (bucketRows.length > 0 && tables.size >= MAX_SUPABASE_AUTH_TABLES) {
+    return fail(
+      "BOUNDS_EXCEEDED",
+      "supabaseSource.buckets",
+      `adding the storage.buckets table would exceed the combined snapshot cap of MAX_SUPABASE_AUTH_TABLES (${MAX_SUPABASE_AUTH_TABLES}) tables`,
+    );
+  }
   const seenBucketIds = new Set<string>();
   for (let i = 0; i < bucketRows.length; i++) {
     const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "supabaseSource");

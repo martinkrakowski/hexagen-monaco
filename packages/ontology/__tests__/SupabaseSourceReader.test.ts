@@ -23,7 +23,9 @@ import {
   serializeSupabaseSourceReview,
 } from "../src/core/SupabaseSourceReader.js";
 
-const OPTIONS = { isProxy: types.isProxy };
+const DETECTOR = types.isProxy;
+
+const OPTIONS = {};
 
 const SECRET_MARKER = "SUPER_SECRET_POLICY_TOKEN";
 
@@ -82,7 +84,7 @@ function refused(result: ReturnType<typeof readSupabaseSource>) {
 
 describe("readSupabaseSource", () => {
   it("maps a valid catalog into a sorted snapshot and pending review proposals", () => {
-    const result = readSupabaseSource(validCatalog(), OPTIONS);
+    const result = readSupabaseSource(validCatalog(), DETECTOR, OPTIONS);
     expect(result.success).toBe(true);
     if (!result.success) return;
     const { snapshot, review } = result.value;
@@ -122,8 +124,8 @@ describe("readSupabaseSource", () => {
     reversed.policies = [...policies].reverse();
     const buckets = reversed.buckets as unknown[];
     reversed.buckets = [...buckets].reverse();
-    const a = readSupabaseSource(catalog, OPTIONS);
-    const b = readSupabaseSource(reversed, OPTIONS);
+    const a = readSupabaseSource(catalog, DETECTOR, OPTIONS);
+    const b = readSupabaseSource(reversed, DETECTOR, OPTIONS);
     expect(a.success && b.success).toBe(true);
     if (!a.success || !b.success) return;
     expect(serializeBriefJson(a.value.snapshot)).toBe(
@@ -148,10 +150,12 @@ describe("readSupabaseSource", () => {
     };
     const a = readSupabaseSource(
       mkCatalog(["zzz_policy", "aaa_policy"]),
+      DETECTOR,
       OPTIONS,
     );
     const b = readSupabaseSource(
       mkCatalog(["aaa_policy", "zzz_policy"]),
+      DETECTOR,
       OPTIONS,
     );
     expect(a.success && b.success).toBe(true);
@@ -170,7 +174,11 @@ describe("readSupabaseSource", () => {
   it("accepts NULL policy expressions as absent", () => {
     const nullWithCheck = validCatalog();
     (nullWithCheck.policies as Record<string, unknown>[])[0].with_check = null;
-    const withCheckResult = readSupabaseSource(nullWithCheck, OPTIONS);
+    const withCheckResult = readSupabaseSource(
+      nullWithCheck,
+      DETECTOR,
+      OPTIONS,
+    );
     expect(withCheckResult.success).toBe(true);
     if (!withCheckResult.success) return;
     expect(
@@ -184,7 +192,7 @@ describe("readSupabaseSource", () => {
     policy.qual = null;
     policy.with_check = null;
     allNull.policies = [policy];
-    const allNullResult = readSupabaseSource(allNull, OPTIONS);
+    const allNullResult = readSupabaseSource(allNull, DETECTOR, OPTIONS);
     expect(allNullResult.success).toBe(true);
     if (!allNullResult.success) return;
     expect(
@@ -207,13 +215,13 @@ describe("readSupabaseSource", () => {
     catalog.auth_columns = rows;
     // Each array and each row is within its per-collection bound, but the
     // aggregate traversal work exceeds the shared node budget.
-    const error = refused(readSupabaseSource(catalog, OPTIONS));
+    const error = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
     expect(error.code).toBe("BOUNDS_EXCEEDED");
     expect(error.message).toContain("MAX_PREFLIGHT_NODES");
   });
 
   it("matches the golden snapshot exactly", () => {
-    const result = readSupabaseSource(validCatalog(), OPTIONS);
+    const result = readSupabaseSource(validCatalog(), DETECTOR, OPTIONS);
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(serializeBriefJson(result.value.snapshot)).toBe(
@@ -277,7 +285,7 @@ describe("readSupabaseSource", () => {
   });
 
   it("never echoes policy expression text in output or error messages", () => {
-    const result = readSupabaseSource(validCatalog(), OPTIONS);
+    const result = readSupabaseSource(validCatalog(), DETECTOR, OPTIONS);
     expect(result.success).toBe(true);
     if (!result.success) return;
     const snapshotJson = serializeBriefJson(result.value.snapshot);
@@ -290,50 +298,62 @@ describe("readSupabaseSource", () => {
     hostile.auth_columns = [
       validColumn("users", "id", "uuid", { service_role: "x" }),
     ];
-    const refusedResult = readSupabaseSource(hostile, OPTIONS);
+    const refusedResult = readSupabaseSource(hostile, DETECTOR, OPTIONS);
     expect(refusedResult.success).toBe(false);
     if (refusedResult.success) return;
     expect(refusedResult.error.message).not.toContain(SECRET_MARKER);
   });
 
-  it("refuses missing options or missing isProxy detector", () => {
+  it("refuses a missing or non-function isProxy detector and a missing options bag", () => {
     const missing = refused(
       readSupabaseSource(
         validCatalog(),
-        undefined as unknown as typeof OPTIONS,
+        undefined as unknown as typeof DETECTOR,
+        OPTIONS,
       ),
     );
     expect(missing.code).toBe("HOSTILE_INPUT");
     expect(missing.path).toBe("options");
-    const noDetector = refused(readSupabaseSource(validCatalog(), {} as never));
+    const noDetector = refused(
+      readSupabaseSource(validCatalog(), {} as never, OPTIONS),
+    );
     expect(noDetector.code).toBe("HOSTILE_INPUT");
     expect(noDetector.path).toBe("options");
     const nonFunction = refused(
-      readSupabaseSource(validCatalog(), { isProxy: "nope" } as never),
+      readSupabaseSource(validCatalog(), { isProxy: "nope" } as never, OPTIONS),
     );
     expect(nonFunction.code).toBe("HOSTILE_INPUT");
     expect(nonFunction.path).toBe("options");
+    const missingBag = refused(
+      readSupabaseSource(
+        validCatalog(),
+        DETECTOR,
+        undefined as unknown as typeof OPTIONS,
+      ),
+    );
+    expect(missingBag.code).toBe("HOSTILE_INPUT");
+    expect(missingBag.path).toBe("options");
   });
 
   it("refuses Proxy anywhere in input or options", () => {
     const rootProxy = new Proxy(validCatalog(), {});
-    const rootError = refused(readSupabaseSource(rootProxy, OPTIONS));
+    const rootError = refused(readSupabaseSource(rootProxy, DETECTOR, OPTIONS));
     expect(rootError.code).toBe("HOSTILE_INPUT");
     expect(rootError.path).toBe("supabaseSource");
 
     const catalog = validCatalog();
     catalog.auth_columns = [new Proxy(validColumn("users", "id"), {})];
-    const rowError = refused(readSupabaseSource(catalog, OPTIONS));
+    const rowError = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
     expect(rowError.code).toBe("HOSTILE_INPUT");
     expect(rowError.path).toBe("supabaseSource.auth_columns[0]");
 
     catalog.auth_columns = [new Proxy([validColumn("users", "id")], {})];
-    const arrayError = refused(readSupabaseSource(catalog, OPTIONS));
+    const arrayError = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
     expect(arrayError.code).toBe("HOSTILE_INPUT");
 
-    const optionsProxy = new Proxy({ isProxy: types.isProxy }, {});
+    const optionsProxy = new Proxy({}, {});
     const optionsError = refused(
-      readSupabaseSource(validCatalog(), optionsProxy as never),
+      readSupabaseSource(validCatalog(), DETECTOR, optionsProxy as never),
     );
     expect(optionsError.code).toBe("HOSTILE_INPUT");
     expect(optionsError.path).toBe("options");
@@ -350,7 +370,7 @@ describe("readSupabaseSource", () => {
       enumerable: true,
       configurable: true,
     });
-    const error = refused(readSupabaseSource(catalog, OPTIONS));
+    const error = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
     expect(error.code).toBe("HOSTILE_INPUT");
     expect(error.path).toBe("supabaseSource.source");
     expect(invoked).toBe(false);
@@ -366,7 +386,7 @@ describe("readSupabaseSource", () => {
     });
     const rowCatalog = validCatalog();
     rowCatalog.auth_columns = [row];
-    const rowError = refused(readSupabaseSource(rowCatalog, OPTIONS));
+    const rowError = refused(readSupabaseSource(rowCatalog, DETECTOR, OPTIONS));
     expect(rowError.code).toBe("HOSTILE_INPUT");
     expect(rowError.path).toBe("supabaseSource.auth_columns[0].column_name");
     expect(invoked).toBe(false);
@@ -378,7 +398,7 @@ describe("readSupabaseSource", () => {
       },
     };
     const optionsError = refused(
-      readSupabaseSource(validCatalog(), optionsAccessor as never),
+      readSupabaseSource(validCatalog(), DETECTOR, optionsAccessor as never),
     );
     expect(optionsError.code).toBe("HOSTILE_INPUT");
     expect(optionsError.path).toBe("options");
@@ -401,7 +421,7 @@ describe("readSupabaseSource", () => {
     catalog.auth_columns = [throwable];
     // A deliberately lying detector: the refusal must come from the caught
     // reflection throw, never from an escaping exception.
-    const result = readSupabaseSource(catalog, { isProxy: () => false });
+    const result = readSupabaseSource(catalog, () => false, OPTIONS);
     const error = refused(result);
     expect(error.code).toBe("HOSTILE_INPUT");
     expect(error.path).toBe("supabaseSource.auth_columns[0]");
@@ -417,7 +437,9 @@ describe("readSupabaseSource", () => {
     });
     const catalog = validCatalog();
     catalog.auth_columns = [withConstructor];
-    const constructorError = refused(readSupabaseSource(catalog, OPTIONS));
+    const constructorError = refused(
+      readSupabaseSource(catalog, DETECTOR, OPTIONS),
+    );
     expect(constructorError.code).toBe("PROTOTYPE_POLLUTION");
     expect(constructorError.path).toBe("supabaseSource.auth_columns[0]");
 
@@ -430,12 +452,16 @@ describe("readSupabaseSource", () => {
     });
     const protoCatalog = validCatalog();
     protoCatalog.auth_columns = [withProto];
-    const protoError = refused(readSupabaseSource(protoCatalog, OPTIONS));
+    const protoError = refused(
+      readSupabaseSource(protoCatalog, DETECTOR, OPTIONS),
+    );
     expect(protoError.code).toBe("PROTOTYPE_POLLUTION");
 
     const withPrototype = validCatalog();
     withPrototype.prototype = 1;
-    const prototypeError = refused(readSupabaseSource(withPrototype, OPTIONS));
+    const prototypeError = refused(
+      readSupabaseSource(withPrototype, DETECTOR, OPTIONS),
+    );
     expect(prototypeError.code).toBe("PROTOTYPE_POLLUTION");
   });
 
@@ -444,19 +470,21 @@ describe("readSupabaseSource", () => {
     sparse.length = 3;
     const catalog = validCatalog();
     catalog.auth_columns = sparse;
-    const sparseError = refused(readSupabaseSource(catalog, OPTIONS));
+    const sparseError = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
     expect(sparseError.code).toBe("HOSTILE_INPUT");
     expect(sparseError.path).toBe("supabaseSource.auth_columns");
 
     const exotic = validCatalog();
     exotic.auth_columns = [new Date() as unknown as Record<string, unknown>];
-    const exoticError = refused(readSupabaseSource(exotic, OPTIONS));
+    const exoticError = refused(readSupabaseSource(exotic, DETECTOR, OPTIONS));
     expect(exoticError.code).toBe("HOSTILE_INPUT");
     expect(exoticError.path).toBe("supabaseSource.auth_columns[0]");
 
     const primitive = validCatalog();
     primitive.auth_columns = ["nope" as unknown as Record<string, unknown>];
-    const primitiveError = refused(readSupabaseSource(primitive, OPTIONS));
+    const primitiveError = refused(
+      readSupabaseSource(primitive, DETECTOR, OPTIONS),
+    );
     expect(primitiveError.code).toBe("HOSTILE_INPUT");
   });
 
@@ -478,7 +506,7 @@ describe("readSupabaseSource", () => {
       };
       const catalog = validCatalog();
       catalog.auth_columns = [row];
-      const error = refused(readSupabaseSource(catalog, OPTIONS));
+      const error = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
       expect(error.code).toBe("HOSTILE_INPUT");
       expect(error.path).toBe("supabaseSource.auth_columns[0]");
       expect(error.message).not.toContain("boom");
@@ -497,7 +525,7 @@ describe("readSupabaseSource", () => {
     };
     const catalog = validCatalog();
     catalog.buckets = [bucketRow];
-    const error = refused(readSupabaseSource(catalog, OPTIONS));
+    const error = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
     expect(error.code).toBe("HOSTILE_INPUT");
     expect(error.path).toBe("supabaseSource.buckets[0]");
   });
@@ -510,7 +538,7 @@ describe("readSupabaseSource", () => {
     for (const [field, row] of cases) {
       const catalog = validCatalog();
       catalog.auth_columns = [row];
-      const error = refused(readSupabaseSource(catalog, OPTIONS));
+      const error = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
       expect(error.code).toBe("INVALID_IDENTIFIER");
       expect(error.path).toBe(`supabaseSource.auth_columns[0].${field}`);
     }
@@ -523,13 +551,15 @@ describe("readSupabaseSource", () => {
         cmd: "SELECT",
       },
     ];
-    const policyError = refused(readSupabaseSource(catalog, OPTIONS));
+    const policyError = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
     expect(policyError.code).toBe("INVALID_IDENTIFIER");
     expect(policyError.path).toBe("supabaseSource.policies[0].policyname");
 
     const bucketCatalog = validCatalog();
     bucketCatalog.buckets = [{ id: "9bucket", name: "n", public: false }];
-    const bucketError = refused(readSupabaseSource(bucketCatalog, OPTIONS));
+    const bucketError = refused(
+      readSupabaseSource(bucketCatalog, DETECTOR, OPTIONS),
+    );
     expect(bucketError.code).toBe("INVALID_IDENTIFIER");
     expect(bucketError.path).toBe("supabaseSource.buckets[0].id");
   });
@@ -541,7 +571,9 @@ describe("readSupabaseSource", () => {
       { length: MAX_SUPABASE_AUTH_TABLES + 1 },
       (_, i) => validColumn(`t${i + 1}`, "id"),
     );
-    const tableError = refused(readSupabaseSource(manyTables, OPTIONS));
+    const tableError = refused(
+      readSupabaseSource(manyTables, DETECTOR, OPTIONS),
+    );
     expect(tableError.code).toBe("BOUNDS_EXCEEDED");
     expect(tableError.path).toBe("supabaseSource.auth_columns");
 
@@ -551,7 +583,9 @@ describe("readSupabaseSource", () => {
       { length: MAX_COLUMNS_PER_TABLE + 1 },
       (_, i) => validColumn("users", `c${i + 1}`, "text"),
     );
-    const columnError = refused(readSupabaseSource(manyColumns, OPTIONS));
+    const columnError = refused(
+      readSupabaseSource(manyColumns, DETECTOR, OPTIONS),
+    );
     expect(columnError.code).toBe("BOUNDS_EXCEEDED");
 
     // Policies bound.
@@ -565,7 +599,9 @@ describe("readSupabaseSource", () => {
         cmd: "SELECT",
       }),
     );
-    const policyError = refused(readSupabaseSource(manyPolicies, OPTIONS));
+    const policyError = refused(
+      readSupabaseSource(manyPolicies, DETECTOR, OPTIONS),
+    );
     expect(policyError.code).toBe("BOUNDS_EXCEEDED");
     expect(policyError.path).toBe("supabaseSource.policies");
 
@@ -575,14 +611,18 @@ describe("readSupabaseSource", () => {
       { length: MAX_SUPABASE_BUCKETS + 1 },
       (_, i) => ({ id: `b${i + 1}`, name: "n", public: false }),
     );
-    const bucketError = refused(readSupabaseSource(manyBuckets, OPTIONS));
+    const bucketError = refused(
+      readSupabaseSource(manyBuckets, DETECTOR, OPTIONS),
+    );
     expect(bucketError.code).toBe("BOUNDS_EXCEEDED");
     expect(bucketError.path).toBe("supabaseSource.buckets");
 
     // String bound.
     const longSource = validCatalog();
     longSource.source = "s".repeat(257);
-    const stringError = refused(readSupabaseSource(longSource, OPTIONS));
+    const stringError = refused(
+      readSupabaseSource(longSource, DETECTOR, OPTIONS),
+    );
     expect(stringError.code).toBe("BOUNDS_EXCEEDED");
     expect(stringError.path).toBe("supabaseSource.source");
 
@@ -595,7 +635,9 @@ describe("readSupabaseSource", () => {
     deepRow.extra_key = deep;
     const deepCatalog = validCatalog();
     deepCatalog.auth_columns = [deepRow];
-    const depthError = refused(readSupabaseSource(deepCatalog, OPTIONS));
+    const depthError = refused(
+      readSupabaseSource(deepCatalog, DETECTOR, OPTIONS),
+    );
     expect(depthError.code).toBe("BOUNDS_EXCEEDED");
     expect(depthError.path).toContain("extra_key");
   });
@@ -604,7 +646,7 @@ describe("readSupabaseSource", () => {
     let calls = 0;
     const now = (): number => (calls++ === 0 ? 0 : 10_000);
     const error = refused(
-      readSupabaseSource(validCatalog(), { isProxy: types.isProxy, now }),
+      readSupabaseSource(validCatalog(), DETECTOR, { now }),
     );
     expect(error.code).toBe("BOUNDS_EXCEEDED");
     expect(error.path).toBe("supabaseSource");
@@ -615,7 +657,9 @@ describe("readSupabaseSource", () => {
     badBucket.buckets = [
       { id: "docs_bucket", name: "docs_bucket", public: "yes" },
     ];
-    const publicError = refused(readSupabaseSource(badBucket, OPTIONS));
+    const publicError = refused(
+      readSupabaseSource(badBucket, DETECTOR, OPTIONS),
+    );
     expect(publicError.code).toBe("UNSUPPORTED_TYPE");
     expect(publicError.path).toBe("supabaseSource.buckets[0].public");
 
@@ -623,7 +667,7 @@ describe("readSupabaseSource", () => {
     badType.auth_columns = [
       validColumn("users", "id", 42 as unknown as string),
     ];
-    const typeError = refused(readSupabaseSource(badType, OPTIONS));
+    const typeError = refused(readSupabaseSource(badType, DETECTOR, OPTIONS));
     expect(typeError.code).toBe("UNSUPPORTED_TYPE");
     expect(typeError.path).toBe("supabaseSource.auth_columns[0].data_type");
 
@@ -631,7 +675,7 @@ describe("readSupabaseSource", () => {
     badPk.auth_columns = [
       validColumn("users", "id", "uuid", { is_primary_key: "yes" }),
     ];
-    const pkError = refused(readSupabaseSource(badPk, OPTIONS));
+    const pkError = refused(readSupabaseSource(badPk, DETECTOR, OPTIONS));
     expect(pkError.code).toBe("UNSUPPORTED_TYPE");
     expect(pkError.path).toBe("supabaseSource.auth_columns[0].is_primary_key");
   });
@@ -645,7 +689,7 @@ describe("readSupabaseSource", () => {
     };
     const catalog = validCatalog();
     catalog.auth_columns = [publicRow];
-    const error = refused(readSupabaseSource(catalog, OPTIONS));
+    const error = refused(readSupabaseSource(catalog, DETECTOR, OPTIONS));
     expect(error.code).toBe("MALFORMED_ONTOLOGY");
     expect(error.path).toBe("supabaseSource.auth_columns[0].table_schema");
 
@@ -653,8 +697,145 @@ describe("readSupabaseSource", () => {
     missing.auth_columns = [
       { table_schema: "auth", table_name: "users", column_name: "id" },
     ];
-    const missingError = refused(readSupabaseSource(missing, OPTIONS));
+    const missingError = refused(
+      readSupabaseSource(missing, DETECTOR, OPTIONS),
+    );
     expect(missingError.code).toBe("MALFORMED_ONTOLOGY");
     expect(missingError.path).toBe("supabaseSource.auth_columns[0].data_type");
+  });
+
+  it("gates and refuses functions in the preflight scan", () => {
+    // A plain function on an otherwise ignored extra row property must be
+    // refused as non-plain input instead of silently passing preflight.
+    const fnRow = validColumn("users", "id");
+    fnRow.extra_fn = function stealth(): void {};
+    const fnCatalog = validCatalog();
+    fnCatalog.auth_columns = [fnRow];
+    const fnError = refused(readSupabaseSource(fnCatalog, DETECTOR, OPTIONS));
+    expect(fnError.code).toBe("HOSTILE_INPUT");
+    expect(fnError.path).toBe("supabaseSource.auth_columns[0].extra_fn");
+
+    // A Proxy-wrapped function must be gated too (previously functions were
+    // never gated, so the reader returned success despite the Proxy).
+    const proxyFnRow = validColumn("users", "id");
+    proxyFnRow.extra_fn = new Proxy(function stealth(): void {}, {});
+    const proxyCatalog = validCatalog();
+    proxyCatalog.auth_columns = [proxyFnRow];
+    const proxyError = refused(
+      readSupabaseSource(proxyCatalog, DETECTOR, OPTIONS),
+    );
+    expect(proxyError.code).toBe("HOSTILE_INPUT");
+    expect(proxyError.path).toBe("supabaseSource.auth_columns[0].extra_fn");
+  });
+
+  it("gates the options bag before reflecting over it", () => {
+    // The Proxy's getOwnPropertyDescriptor trap must NEVER run before the
+    // bag is rejected (the detector now comes from outside the bag).
+    let traps = 0;
+    const bag = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          traps += 1;
+          return undefined;
+        },
+      },
+    );
+    const trapError = refused(
+      readSupabaseSource(validCatalog(), DETECTOR, bag as never),
+    );
+    expect(trapError.code).toBe("HOSTILE_INPUT");
+    expect(trapError.path).toBe("options");
+    expect(traps).toBe(0);
+
+    // A non-plain prototype on the bag is refused.
+    const exoticBag = Object.create({ now: (): number => 0 }) as object;
+    (exoticBag as Record<string, unknown>).now = (): number => 0;
+    const exoticError = refused(
+      readSupabaseSource(validCatalog(), DETECTOR, exoticBag as never),
+    );
+    expect(exoticError.code).toBe("HOSTILE_INPUT");
+    expect(exoticError.path).toBe("options");
+
+    // Credential-shaped own keys on the bag are refused without echoing them.
+    const credBag = { now: (): number => 0, api_key: "k" };
+    const credError = refused(
+      readSupabaseSource(validCatalog(), DETECTOR, credBag as never),
+    );
+    expect(credError.code).toBe("HOSTILE_INPUT");
+    expect(credError.path).toBe("options");
+    expect(credError.message).not.toContain("api_key");
+  });
+
+  it("caps the combined snapshot at the 64-table discovery limit", () => {
+    // 64 auth tables PLUS the storage.buckets table would produce a
+    // 65-table snapshot that downstream consumers refuse — the input is
+    // refused instead.
+    const fullCatalog = validCatalog();
+    fullCatalog.auth_columns = Array.from(
+      { length: MAX_SUPABASE_AUTH_TABLES },
+      (_, i) => validColumn(`t${i + 1}`, "id"),
+    );
+    fullCatalog.buckets = [
+      { id: "docs_bucket", name: "docs_bucket", public: false },
+    ];
+    const overError = refused(
+      readSupabaseSource(fullCatalog, DETECTOR, OPTIONS),
+    );
+    expect(overError.code).toBe("BOUNDS_EXCEEDED");
+    expect(overError.path).toBe("supabaseSource.buckets");
+
+    // One table below the cap leaves room for the bucket table.
+    const atCapCatalog = validCatalog();
+    atCapCatalog.auth_columns = Array.from(
+      { length: MAX_SUPABASE_AUTH_TABLES - 1 },
+      (_, i) => validColumn(`t${i + 1}`, "id"),
+    );
+    atCapCatalog.buckets = [
+      { id: "docs_bucket", name: "docs_bucket", public: false },
+    ];
+    const okResult = readSupabaseSource(atCapCatalog, DETECTOR, OPTIONS);
+    expect(okResult.success).toBe(true);
+    if (!okResult.success) return;
+    expect(okResult.value.snapshot.tables.length).toBe(
+      MAX_SUPABASE_AUTH_TABLES,
+    );
+  });
+
+  it("bounds and sanitizes unknown keys echoed in preflight paths", () => {
+    const LEAKY_KEY = `${"a".repeat(80)}CLASSIFIED_MARKER`;
+
+    // Accessor error path: the raw unknown key must not be interpolated.
+    const accessorRow = validColumn("users", "id");
+    Object.defineProperty(accessorRow, LEAKY_KEY, {
+      get() {
+        throw new Error("getter must never be invoked");
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    const accessorCatalog = validCatalog();
+    accessorCatalog.auth_columns = [accessorRow];
+    const accessorError = refused(
+      readSupabaseSource(accessorCatalog, DETECTOR, OPTIONS),
+    );
+    expect(accessorError.code).toBe("HOSTILE_INPUT");
+    expect(
+      accessorError.path.startsWith("supabaseSource.auth_columns[0]."),
+    ).toBe(true);
+    expect(accessorError.path).not.toContain("CLASSIFIED_MARKER");
+    expect(accessorError.message).not.toContain("CLASSIFIED_MARKER");
+
+    // Recursive path: a value failure under an unknown key is bounded too.
+    const valueRow = validColumn("users", "id");
+    valueRow[LEAKY_KEY] = function stealth(): void {};
+    const valueCatalog = validCatalog();
+    valueCatalog.auth_columns = [valueRow];
+    const valueError = refused(
+      readSupabaseSource(valueCatalog, DETECTOR, OPTIONS),
+    );
+    expect(valueError.code).toBe("HOSTILE_INPUT");
+    expect(valueError.path).not.toContain("CLASSIFIED_MARKER");
+    expect(valueError.message).not.toContain("CLASSIFIED_MARKER");
   });
 });
