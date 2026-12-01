@@ -177,6 +177,13 @@ export {
   type McpKineticToolTargetOptions,
 } from "./core/McpKineticToolTarget.js";
 export {
+  compileMcpTools,
+  createMcpToolEmitter,
+  McpToolEmitter,
+  type McpToolProfile,
+  type McpToolTargetOptions,
+} from "./core/McpToolTarget.js";
+export {
   detectSourceChanges,
   serializeSourceChangeReport,
   MAX_SOURCE_CHANGES,
@@ -211,6 +218,47 @@ export type {
   ProposeEntitiesOptions,
   DiscoveryCommandRunner,
 } from "./core/EntityProposals.js";
+export {
+  checkSampleShapes,
+  deriveOntologyShapes,
+  serializeSampleShapeReport,
+  MAX_RECORDS_PER_FILE,
+  MAX_SHAPE_VIOLATIONS,
+} from "./core/SampleShapeCheck.js";
+export type {
+  CheckSampleShapesOptions,
+  DeriveShapesOptions,
+  EntityShape,
+  EntityShapeCheckSummary,
+  LinkTargetShape,
+  OntologyShapeSet,
+  PropertyShape,
+  SampleShapeReport,
+  SerializeSampleShapeReportOptions,
+  ShapeViolationKind,
+  ShapeViolationSummary,
+} from "./core/SampleShapeCheck.js";
+export {
+  issueCertificate,
+  verifyCertificate,
+  serializeCertificate,
+  serializeCertificateVerification,
+  MAX_CERTIFICATE_CHECKS,
+  MAX_CERTIFICATE_BUDGET_MS,
+  MAX_DIGEST_LENGTH,
+} from "./core/CertificationCertificate.js";
+export type {
+  CertificationCertificate,
+  CertificateCheckName,
+  CertificateCheckRecord,
+  CertificateElementKind,
+  CertificateElementRef,
+  CertificateOptions,
+  CertificateVerificationCheckResult,
+  CertificateVerificationReport,
+  CertificateVerificationStatus,
+  DigestFn,
+} from "./core/CertificationCertificate.js";
 export {
   MAX_DISCOVERY_FILES,
   MAX_DISCOVERY_SOURCE_BYTES,
