@@ -227,10 +227,53 @@ function validateHandoverOptions(
   const bag = options as object;
   const polluting = refusePollutingOwnKeys(bag, path);
   if (!polluting.success) return polluting;
+  // Read the `isProxy` data descriptor FIRST (safely — reflection is wrapped),
+  // so the detector itself can gate the bag before ANY further reflection: a
+  // transparent Proxy carrying plausible own fields must never pass.
   let isProxy: unknown;
+  {
+    let isProxyDesc: PropertyDescriptor | undefined;
+    try {
+      isProxyDesc = Object.getOwnPropertyDescriptor(bag, "isProxy");
+    } catch {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          `reflection threw while reading "isProxy" at ${path}`,
+        ),
+      );
+    }
+    if (isProxyDesc !== undefined) {
+      if ("get" in isProxyDesc || "set" in isProxyDesc) {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            path,
+            `field "isProxy" of ${path} is an accessor (getters are never invoked)`,
+          ),
+        );
+      }
+      isProxy = isProxyDesc.value;
+    }
+  }
+  if (typeof isProxy !== "function") {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path}.isProxy must be a function Proxy detector`,
+      ),
+    );
+  }
+  // Proxy gate on the options bag BEFORE reading any other field: the
+  // detector (or a throwing detector, treated as a refusal) rejects a
+  // transparent Proxy masquerading as a plain options object.
+  const optionsGate = proxyGate(bag, path, isProxy as IsProxyDetector);
+  if (optionsGate) return err(optionsGate);
   let digest: unknown;
   let now: unknown;
-  for (const key of ["isProxy", "digest", "now"] as const) {
+  for (const key of ["digest", "now"] as const) {
     let desc: PropertyDescriptor | undefined;
     try {
       desc = Object.getOwnPropertyDescriptor(bag, key);
@@ -253,18 +296,8 @@ function validateHandoverOptions(
         ),
       );
     }
-    if (key === "isProxy") isProxy = desc.value;
-    else if (key === "digest") digest = desc.value;
+    if (key === "digest") digest = desc.value;
     else now = desc.value;
-  }
-  if (typeof isProxy !== "function") {
-    return err(
-      new OntologyCodecError(
-        "HOSTILE_INPUT",
-        path,
-        `${path}.isProxy must be a function Proxy detector`,
-      ),
-    );
   }
   if (requireDigest && typeof digest !== "function") {
     return err(
@@ -433,6 +466,7 @@ function runDigest(
   digest: DigestFn,
   canonicalInput: string,
   path: string,
+  isProxy: IsProxyDetector,
 ): Result<string> {
   let out: unknown;
   try {
@@ -447,6 +481,11 @@ function runDigest(
     );
   }
   if (out !== null && typeof out === "object") {
+    // Fail-closed Proxy gate on the port's returned object BEFORE any
+    // descriptor inspection: a transparent Proxy shaped like a
+    // `{ success: true, value }` Result must be refused, not accepted.
+    const gate = proxyGate(out, "digest", isProxy);
+    if (gate) return err(gate);
     // Inspect the Result-shaped return value with own data descriptors ONLY,
     // inside a try/catch: a throwing getter or a hostile proxy must never let
     // an exception escape runDigest (the no-throw contract of every exported
@@ -557,6 +596,36 @@ function validateHandoverPath(
         "MALFORMED_ONTOLOGY",
         path,
         `file path at ${path} is absolute (a leading "/" is refused)`,
+      ),
+    );
+  }
+  // Windows path semantics are refused platform-independently: a backslash
+  // is a separator (and `..\` is traversal) for Windows consumers, a drive
+  // prefix (`C:\` / `C:/`) and a UNC or double-slash prefix are absolute.
+  if (value.includes("\\")) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `file path at ${path} contains a Windows separator "\\"`,
+      ),
+    );
+  }
+  if (/^[A-Za-z]:/.test(value)) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `file path at ${path} is a Windows drive-absolute path`,
+      ),
+    );
+  }
+  if (value.startsWith("//")) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `file path at ${path} is a UNC absolute path (leading "//")`,
       ),
     );
   }
@@ -974,9 +1043,18 @@ function decodeCertificates(
     if (!decoded.success) return decoded;
     out.push(decoded.value);
   }
-  out.sort((a, b) =>
-    compareCodePoint(a.certificate_digest, b.certificate_digest),
-  );
+  // Deterministic ordering even when two distinct certificate records share
+  // a `certificate_digest`: the canonical serialisation of each record is
+  // the secondary key, so reordering the input can never change the pack
+  // (and therefore its `pack_digest`).
+  out.sort((a, b) => {
+    const byDigest = compareCodePoint(
+      a.certificate_digest,
+      b.certificate_digest,
+    );
+    if (byDigest !== 0) return byDigest;
+    return compareCodePoint(serializeBriefJson(a), serializeBriefJson(b));
+  });
   return ok(out);
 }
 
@@ -1208,12 +1286,14 @@ export function buildHandoverPack(
     digestFn,
     serializeOntologyAst(normalized),
     "ontology_digest",
+    isProxy,
   );
   if (!ontologyDigest.success) return ontologyDigest;
   const runbookDigest = runDigest(
     digestFn,
     runbookText.value,
     "runbook_digest",
+    isProxy,
   );
   if (!runbookDigest.success) return runbookDigest;
   if (clock !== undefined) {
@@ -1229,6 +1309,7 @@ export function buildHandoverPack(
       digestFn,
       sortedFiles[i].content,
       `files[${i}].content_digest`,
+      isProxy,
     );
     if (!contentDigest.success) return contentDigest;
     entries.push({ path: sortedFiles[i].path, digest: contentDigest.value });
@@ -1249,6 +1330,7 @@ export function buildHandoverPack(
     digestFn,
     serializeBriefJson(body),
     "pack_digest",
+    isProxy,
   );
   if (!packDigest.success) return packDigest;
   // Budget check AFTER the final digest: a slow digest port must not push the

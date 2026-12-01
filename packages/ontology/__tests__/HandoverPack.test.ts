@@ -403,6 +403,9 @@ describe("HandoverPack refusals: options and ports", () => {
         "options",
         [],
         hostileProxy,
+        // A TRANSPARENT Proxy carrying plausible own fields must still be
+        // refused via the supplied detector, not merely look like data.
+        new Proxy({ isProxy, digest: sha256 }, {}),
         { digest: sha256 }, // missing isProxy
         accessorOptions,
       ]) {
@@ -549,6 +552,22 @@ describe("HandoverPack refusals: options and ports", () => {
         `expected restoreCheck or restored path, got ${error.path}`,
       );
     }
+  });
+
+  it("refuses a digest port returning a transparent Proxy Result", () => {
+    // A transparent Proxy around a valid `{ success: true, value }` result
+    // must be rejected by the supplied Proxy detector BEFORE its descriptors
+    // are inspected — the hostile-input contract for port return values.
+    const transparentResult = (): unknown =>
+      new Proxy({ success: true, value: "digest" }, {});
+    expectErr(
+      buildHandoverPack(doc, EMITTED_FILES, [], "r", {
+        isProxy,
+        digest: transparentResult as never,
+      }),
+      "HOSTILE_INPUT",
+      "digest",
+    );
   });
 
   it("refuses a digest port returning an oversized digest string", () => {
@@ -795,6 +814,47 @@ describe("HandoverPack refusals: untrusted inputs", () => {
     );
   });
 
+  it("builds an identical pack for reordered certificates sharing one digest", () => {
+    // Two DISTINCT certificate records carrying the SAME certificate_digest:
+    // the digest comparator alone would tie, so stable sorting would keep
+    // the input order and make the pack (and its digest) input-dependent.
+    const doc = decodeDoc(certifiedOntology());
+    const [realCert] = issuedCertificates(doc) as Array<
+      Record<string, unknown>
+    >;
+    const shared = sha256("shared-certificate-digest");
+    const certA = { ...realCert, certificate_digest: shared };
+    const certB = {
+      ...realCert,
+      certificate_digest: shared,
+      element: { kind: "entity", entity: "Other" },
+    };
+    assert.notDeepEqual(certA, certB);
+    const first = expectOk<HandoverPack>(
+      buildHandoverPack(
+        doc,
+        EMITTED_FILES,
+        [certA, certB],
+        "runbook",
+        makeBuildOptions(),
+      ),
+    );
+    const second = expectOk<HandoverPack>(
+      buildHandoverPack(
+        doc,
+        EMITTED_FILES,
+        [certB, certA], // reordered input
+        "runbook",
+        makeBuildOptions(),
+      ),
+    );
+    assert.deepEqual(second, first);
+    assert.equal(
+      expectOk<string>(serializeHandoverPack(first, { isProxy })),
+      expectOk<string>(serializeHandoverPack(second, { isProxy })),
+    );
+  });
+
   it("refuses empty, traversal, absolute, and duplicate file paths", () => {
     for (const [badPath, index] of [
       ["", 0],
@@ -802,6 +862,14 @@ describe("HandoverPack refusals: untrusted inputs", () => {
       ["/abs/path.sql", 0],
       ["../escape.sql", 0],
       ["a/../b.sql", 0],
+      // Windows separators: "..\" is traversal for Windows consumers.
+      ["..\\escape.txt", 0],
+      ["sub\\file.txt", 0],
+      // Windows drive-absolute paths.
+      ["C:\\outside.txt", 0],
+      ["C:/outside.txt", 0],
+      // UNC absolute paths.
+      ["//server/share/file.txt", 0],
     ] as const) {
       const result = buildHandoverPack(
         doc,
