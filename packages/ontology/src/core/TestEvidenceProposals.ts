@@ -1,0 +1,715 @@
+// packages/ontology/src/core/TestEvidenceProposals.ts
+//
+// HXO26: pure, environment-agnostic tests-as-evidence importer. Caller-
+// supplied structured test records (`{ file, title, assertions }` — plain
+// strings only, NEVER arbitrary source code) are decoded through the
+// allowlist-only hostile-input boundary and linked to elements of a
+// `Validated<OntologyDocument>` by exact-name matching, producing `pending`
+// candidate-rule proposals serialized into a deterministic, code-point-sorted
+// review document. ZERO `node:*`, filesystem, or network imports — this file
+// is portable to a browser, a worker, or a Node process (layer rule: core/ is
+// pure).
+//
+// Trust boundary (mirrors `LinkProposals.ts`):
+// - every untrusted read goes through `readOwnDataProperty` /
+//   `readDenseArray` / `readBoundedString`; `readPlainObject` is NEVER called
+//   on untrusted records because it copies every own key,
+// - unknown fields (`sample_values`, `fixtures`, `body`, `snapshot`, ...) are
+//   never read, never invoked, and never copied,
+// - sample values and literals inside assertion text are dropped AT the
+//   boundary: they never surface in errors, proposals, or serialized output,
+// - evidence cites only `file` and `title` — never assertion payloads,
+// - the codec NEVER throws: it returns a typed `Result`.
+
+import {
+  err,
+  isValidated,
+  ok,
+  markValidated,
+  OntologyCodecError,
+  type IsProxyDetector,
+  type OntologyDocument,
+  type Result,
+  type Validated,
+} from "./OntologyAst.js";
+import {
+  compareCodePoint,
+  MAX_STRING_LENGTH,
+  readBoundedString,
+  readDenseArray,
+  readOwnDataProperty,
+  safeEcho,
+} from "./OntologyCodec.js";
+import {
+  buildClock,
+  checkBudget,
+  DISCOVERY_DATA_ONLY_NOTICE,
+  LINK_PROPOSAL_REVIEW_TARGET,
+  MAX_EVIDENCE_PER_PROPOSAL,
+  MAX_PARSE_BUDGET_MS,
+  MAX_PROPOSALS,
+  refusePollutingOwnKeys,
+  validateOptions,
+  type DecodeClock,
+} from "./LinkProposals.js";
+import { serializeBriefJson } from "./WorkOrderTarget.js";
+
+// ---------------------------------------------------------------------------
+// Bounds
+// ---------------------------------------------------------------------------
+
+/** Hard cap on test records per decoded bundle. */
+export const MAX_TEST_RECORDS = 64;
+
+/** Hard cap on assertions per test record. */
+export const MAX_ASSERTIONS_PER_TEST = 16;
+
+/** Hard cap on any single untrusted string in a test record. */
+export const MAX_TEST_STRING_LENGTH = MAX_STRING_LENGTH;
+
+/**
+ * Hard cap on rule proposals emitted by one `proposeRulesFromTests` run
+ * (shared bound with the discovery link/entity proposal cap).
+ */
+export const MAX_RULE_PROPOSALS = MAX_PROPOSALS;
+
+// ---------------------------------------------------------------------------
+// Input / output AST
+// ---------------------------------------------------------------------------
+
+/** One structured test record: plain strings only, no source code. */
+export interface TestEvidenceRecord {
+  /** Test file path (bounded string). */
+  readonly file: string;
+  /** Test title (bounded string). */
+  readonly title: string;
+  /** Assertion descriptions (bounded strings, literals stripped). */
+  readonly assertions: readonly string[];
+}
+
+/** A decoded bundle of structured test records. */
+export interface TestEvidenceBundle {
+  /** Caller-supplied source identifier for provenance. */
+  readonly source: string;
+  readonly records: readonly TestEvidenceRecord[];
+}
+
+export type TestRuleTargetKind = "entity" | "property" | "link" | "action";
+
+/** Deterministic citation of where a rule was observed. */
+export interface TestRuleEvidence {
+  readonly file: string;
+  readonly title: string;
+}
+
+export type TestRuleStatus = "pending" | "accepted" | "rejected";
+
+export interface TestRuleProvenance {
+  /** Test bundle source identifier the proposal was derived from. */
+  readonly source: string;
+  /** Bounded path of the observation inside the bundle. */
+  readonly path: string;
+}
+
+export interface TestRuleProposal {
+  readonly target_kind: TestRuleTargetKind;
+  readonly target_name: string;
+  /** Owning entity for property targets. */
+  readonly entity_name?: string;
+  readonly evidence: readonly TestRuleEvidence[];
+  readonly status: TestRuleStatus;
+  readonly provenance: TestRuleProvenance;
+}
+
+export interface TestRuleProposalReviewDocument {
+  readonly schema_version: "1.0";
+  readonly target: string;
+  readonly data_only_notice: string;
+  readonly proposals: readonly TestRuleProposal[];
+}
+
+export interface TestEvidenceDecodeOptions {
+  /** Injected Proxy detector (e.g. `util.types.isProxy`); REQUIRED. */
+  readonly isProxy?: IsProxyDetector;
+  /** Injected monotone clock for the parse-budget wall (defaults to `Date.now`). */
+  readonly now?: () => number;
+}
+
+export interface ProposeRulesFromTestsOptions {
+  /** Injected monotone clock for the parse-budget wall (defaults to `Date.now`). */
+  readonly now?: () => number;
+}
+
+// ---------------------------------------------------------------------------
+// Boundary helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Drop sample values and literals inside an assertion string BEFORE the value
+ * is stored in the decoded AST: quoted strings become `"<string>"`, numbers
+ * become `<number>`, booleans become `<boolean>`, nullish literals become
+ * `<null>`. Structural placeholders only — no sample value survives.
+ */
+function stripAssertionLiterals(text: string): string {
+  return text
+    .replace(/"(?:[^"\\]|\\.)*"/g, '"<string>"')
+    .replace(/'(?:[^'\\]|\\.)*'/g, "'<string>'")
+    .replace(/`(?:[^`\\]|\\.)*`/g, "`<string>`")
+    .replace(/\b(?:true|false)\b/g, "<boolean>")
+    .replace(/\b(?:null|undefined)\b/g, "<null>")
+    .replace(/\b\d+(?:\.\d+)?\b/g, "<number>");
+}
+
+/**
+ * Validate an untrusted container that must be a plain (non-array) object:
+ * the Proxy gate runs BEFORE any reflection, primitives and arrays are
+ * refused, and own prototype-polluting keys are refused before any read.
+ */
+function readTestObjectContainer(
+  value: unknown,
+  path: string,
+  isProxy: IsProxyDetector | undefined,
+): Result<object> {
+  // Fail-closed Proxy gate BEFORE Array.isArray / prototype reads.
+  const gate = proxyGateFirst(value, path, isProxy);
+  if (!gate.success) return gate;
+  if (value === null || typeof value !== "object") {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `expected a plain object at ${path}, got ${value === null ? "null" : typeof value}`,
+      ),
+    );
+  }
+  if (Array.isArray(value)) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `expected a plain object at ${path}, got an array`,
+      ),
+    );
+  }
+  const polluting = refusePollutingOwnKeys(value, path);
+  if (!polluting.success) return polluting;
+  return ok(value);
+}
+
+/** Proxy-gate a value, wrapping the `null`-means-proceed convention. */
+function proxyGateFirst(
+  value: unknown,
+  path: string,
+  isProxy: IsProxyDetector | undefined,
+): Result<null> {
+  if (
+    value === null ||
+    (typeof value !== "object" && typeof value !== "function")
+  ) {
+    return ok(null);
+  }
+  if (typeof isProxy !== "function") {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `no proxy detector supplied; refusing an object at ${path}`,
+      ),
+    );
+  }
+  let refused: boolean;
+  try {
+    refused = isProxy(value) === true;
+  } catch {
+    refused = true;
+  }
+  if (refused) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `refusing a Proxy at ${path}`,
+      ),
+    );
+  }
+  return ok(null);
+}
+
+/** Read ONE required own data property (absent is a MALFORMED refusal). */
+function readRequiredField(
+  container: object,
+  key: string,
+  path: string,
+  isProxy: IsProxyDetector | undefined,
+): Result<unknown> {
+  const value = readOwnDataProperty(container, key, path, isProxy);
+  if (!value.success) return value;
+  if (value.value === undefined) {
+    return err(
+      new OntologyCodecError(
+        "MALFORMED_ONTOLOGY",
+        path,
+        `missing required field "${key}" at ${path}`,
+      ),
+    );
+  }
+  return ok(value.value);
+}
+
+// ---------------------------------------------------------------------------
+// decodeTestEvidenceBundle
+// ---------------------------------------------------------------------------
+
+/**
+ * Decode caller-supplied structured test records through the allowlist-only
+ * hostile-input boundary. Only `source`, each record's `file` / `title`, and
+ * each record's `assertions` array are ever read; unknown fields such as
+ * `sample_values`, `fixtures`, `body` or `snapshot` are ignored and never
+ * read, invoked, or copied. Literals inside assertion strings are stripped to
+ * structural placeholders AT the boundary.
+ */
+export function decodeTestEvidenceBundle(
+  raw: unknown,
+  options: TestEvidenceDecodeOptions,
+): Result<Validated<TestEvidenceBundle>> {
+  const validatedOptions = validateOptions(
+    options,
+    "decodeTestEvidenceBundle.options",
+    true,
+  );
+  if (!validatedOptions.success) return validatedOptions;
+  const isProxy = validatedOptions.value.isProxy;
+  const nowFn = validatedOptions.value.now ?? Date.now;
+  const clockResult = buildClock(nowFn);
+  if (!clockResult.success) return clockResult;
+  const clock: DecodeClock = clockResult.value;
+
+  const preBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+  if (!preBudget.success) return preBudget;
+
+  const root = readTestObjectContainer(raw, "bundle", isProxy);
+  if (!root.success) return root;
+
+  const sourceRaw = readRequiredField(
+    root.value,
+    "source",
+    "bundle.source",
+    isProxy,
+  );
+  if (!sourceRaw.success) return sourceRaw;
+  const source = readBoundedString(sourceRaw.value, "bundle.source", isProxy);
+  if (!source.success) return source;
+
+  const recordsRaw = readRequiredField(
+    root.value,
+    "records",
+    "bundle.records",
+    isProxy,
+  );
+  if (!recordsRaw.success) return recordsRaw;
+  const records = readDenseArray(
+    recordsRaw.value,
+    MAX_TEST_RECORDS,
+    "bundle.records",
+    isProxy,
+  );
+  if (!records.success) return records;
+
+  const decodedRecords: TestEvidenceRecord[] = [];
+  for (let i = 0; i < records.value.length; i++) {
+    const recordPath = `bundle.records.${i}`;
+    const record = readTestObjectContainer(
+      records.value[i],
+      recordPath,
+      isProxy,
+    );
+    if (!record.success) return record;
+
+    const fileRaw = readRequiredField(
+      record.value,
+      "file",
+      `${recordPath}.file`,
+      isProxy,
+    );
+    if (!fileRaw.success) return fileRaw;
+    const file = readBoundedString(
+      fileRaw.value,
+      `${recordPath}.file`,
+      isProxy,
+    );
+    if (!file.success) return file;
+
+    const titleRaw = readRequiredField(
+      record.value,
+      "title",
+      `${recordPath}.title`,
+      isProxy,
+    );
+    if (!titleRaw.success) return titleRaw;
+    const title = readBoundedString(
+      titleRaw.value,
+      `${recordPath}.title`,
+      isProxy,
+    );
+    if (!title.success) return title;
+
+    const assertionsRaw = readRequiredField(
+      record.value,
+      "assertions",
+      `${recordPath}.assertions`,
+      isProxy,
+    );
+    if (!assertionsRaw.success) return assertionsRaw;
+    const assertions = readDenseArray(
+      assertionsRaw.value,
+      MAX_ASSERTIONS_PER_TEST,
+      `${recordPath}.assertions`,
+      isProxy,
+    );
+    if (!assertions.success) return assertions;
+
+    const strippedAssertions: string[] = [];
+    for (let a = 0; a < assertions.value.length; a++) {
+      const assertionPath = `${recordPath}.assertions.${a}`;
+      const text = readBoundedString(
+        assertions.value[a],
+        assertionPath,
+        isProxy,
+      );
+      if (!text.success) return text;
+      strippedAssertions.push(stripAssertionLiterals(text.value));
+    }
+
+    decodedRecords.push({
+      file: file.value,
+      title: title.value,
+      assertions: strippedAssertions,
+    });
+  }
+
+  const postBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+  if (!postBudget.success) return postBudget;
+
+  return ok(markValidated({ source: source.value, records: decodedRecords }));
+}
+
+// ---------------------------------------------------------------------------
+// proposeRulesFromTests
+// ---------------------------------------------------------------------------
+
+interface OntologyNameIndex {
+  readonly entities: ReadonlyMap<string, true>;
+  /** Property name -> owning entity names (bare `prop` and `Entity.prop`). */
+  readonly properties: ReadonlyMap<string, readonly string[]>;
+  readonly links: ReadonlyMap<string, true>;
+  readonly actions: ReadonlyMap<string, true>;
+}
+
+function buildOntologyNameIndex(doc: OntologyDocument): OntologyNameIndex {
+  const entities = new Map<string, true>();
+  const properties = new Map<string, string[]>();
+  const links = new Map<string, true>();
+  const actions = new Map<string, true>();
+  for (const entity of doc.entities) {
+    entities.set(entity.name, true);
+    for (const propName of Object.keys(entity.properties)) {
+      const bare = properties.get(propName) ?? [];
+      if (!bare.includes(entity.name)) bare.push(entity.name);
+      properties.set(propName, bare);
+      const composite = `${entity.name}.${propName}`;
+      const compositeOwners = properties.get(composite) ?? [];
+      if (!compositeOwners.includes(entity.name))
+        compositeOwners.push(entity.name);
+      properties.set(composite, compositeOwners);
+    }
+  }
+  for (const link of doc.links) links.set(link.name, true);
+  for (const action of doc.kinetic_actions) actions.set(action.name, true);
+  return { entities, properties, links, actions };
+}
+
+/**
+ * Identifier-like tokens of a text: bare identifiers or a single-dot
+ * `Entity.property` composite; the regex is rebuilt per call (a shared `g`
+ * regex would carry `lastIndex` state between calls).
+ */
+function tokenize(text: string): readonly string[] {
+  return (
+    text.match(/[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?/g) ?? []
+  );
+}
+
+function unwrapValidated<T>(wrapper: unknown, path: string): Result<T> {
+  if (!isValidated(wrapper)) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `the validated wrapper at ${path} is not registered`,
+      ),
+    );
+  }
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(wrapper, "value");
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while unwrapping ${path}`,
+      ),
+    );
+  }
+  if (!desc || "get" in desc || "set" in desc) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `the validated wrapper at ${path} carries an accessor or missing value`,
+      ),
+    );
+  }
+  return ok(desc.value as T);
+}
+
+interface ProposalAccumulator {
+  readonly byKey: Map<string, TestRuleProposal>;
+}
+
+function evidenceKey(evidence: TestRuleEvidence): string {
+  return `${evidence.file}\u0000${evidence.title}`;
+}
+
+/**
+ * Merge one observation into the accumulator: deduplicated evidence sorted by
+ * `(file, title)` and capped at `MAX_EVIDENCE_PER_PROPOSAL`, proposals capped
+ * at `MAX_RULE_PROPOSALS`.
+ */
+function accumulateProposal(
+  accumulator: ProposalAccumulator,
+  proposal: TestRuleProposal,
+): Result<null> {
+  const key = [
+    proposal.target_kind,
+    proposal.target_name,
+    proposal.entity_name ?? "",
+  ].join("\u0000");
+  const existing = accumulator.byKey.get(key);
+  if (existing !== undefined) {
+    const merged = [...existing.evidence];
+    for (const entry of proposal.evidence) {
+      const marker = evidenceKey(entry);
+      if (merged.some((e) => evidenceKey(e) === marker)) continue;
+      merged.push(entry);
+    }
+    merged.sort(
+      (a, b) =>
+        compareCodePoint(a.file, b.file) || compareCodePoint(a.title, b.title),
+    );
+    accumulator.byKey.set(key, {
+      ...existing,
+      evidence: merged.slice(0, MAX_EVIDENCE_PER_PROPOSAL),
+    });
+    return ok(null);
+  }
+  if (accumulator.byKey.size >= MAX_RULE_PROPOSALS) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        "proposals",
+        `proposal count exceeds MAX_RULE_PROPOSALS (${MAX_RULE_PROPOSALS}) at ${safeEcho(proposal.target_name)}`,
+      ),
+    );
+  }
+  accumulator.byKey.set(key, proposal);
+  return ok(null);
+}
+
+/**
+ * Deterministically propose candidate rules from a validated test bundle:
+ * test `title` and stripped `assertions` texts are tokenized into
+ * identifier-like tokens and matched by EXACT name against the ontology's
+ * entities, properties, links, and kinetic actions. Duplicate targets are
+ * merged with deduplicated evidence citing only `file` and `title`; the run
+ * is capped at `MAX_RULE_PROPOSALS` and sorted deterministically, so the
+ * output is byte-stable regardless of input ordering. The result is review
+ * data only — `.architecture/ontology.yaml` is never mutated.
+ */
+export function proposeRulesFromTests(
+  ontology: Validated<OntologyDocument>,
+  bundle: Validated<TestEvidenceBundle>,
+  options?: ProposeRulesFromTestsOptions,
+): Result<readonly TestRuleProposal[]> {
+  const ontologyResult = unwrapValidated<OntologyDocument>(
+    ontology,
+    "ontology",
+  );
+  if (!ontologyResult.success) return ontologyResult;
+  const bundleResult = unwrapValidated<TestEvidenceBundle>(bundle, "bundle");
+  if (!bundleResult.success) return bundleResult;
+
+  // Options are read through own data-property descriptors only (accessors
+  // and polluting keys are refused); the injected clock is untrusted.
+  const validatedOptions = validateOptions(
+    options,
+    "proposeRulesFromTests.options",
+    false,
+  );
+  if (!validatedOptions.success) return validatedOptions;
+  const nowFn = validatedOptions.value.now ?? Date.now;
+  let startMs: number;
+  try {
+    startMs = nowFn();
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "now",
+        "the injected clock threw while reading the start time",
+      ),
+    );
+  }
+  if (!Number.isFinite(startMs)) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "now",
+        "the injected clock returned a non-finite start time",
+      ),
+    );
+  }
+  const clock: DecodeClock = { now: nowFn, startMs };
+  const budget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+  if (!budget.success) return budget;
+
+  const doc = ontologyResult.value;
+  const testBundle = bundleResult.value;
+  const index = buildOntologyNameIndex(doc);
+
+  const accumulator: ProposalAccumulator = { byKey: new Map() };
+  for (const record of testBundle.records) {
+    // Exact-name matching over the title and the (already stripped)
+    // assertion texts. Evidence cites only `file` and `title`.
+    const texts: readonly string[] = [record.title, ...record.assertions];
+    const seenTargets = new Set<string>();
+    for (const text of texts) {
+      for (const token of tokenize(text)) {
+        for (const match of matchToken(token, index)) {
+          const marker = [
+            match.target_kind,
+            match.target_name,
+            match.entity_name ?? "",
+          ].join("\u0000");
+          if (seenTargets.has(marker)) continue;
+          seenTargets.add(marker);
+          const accumulated = accumulateProposal(accumulator, {
+            target_kind: match.target_kind,
+            target_name: match.target_name,
+            ...(match.entity_name === undefined
+              ? {}
+              : { entity_name: match.entity_name }),
+            evidence: [{ file: record.file, title: record.title }],
+            status: "pending",
+            provenance: { source: testBundle.source, path: "records" },
+          });
+          if (!accumulated.success) return accumulated;
+        }
+      }
+    }
+  }
+
+  const proposals = [...accumulator.byKey.values()].sort(
+    (a, b) =>
+      compareCodePoint(a.target_kind, b.target_kind) ||
+      compareCodePoint(a.target_name, b.target_name) ||
+      compareCodePoint(a.entity_name ?? "", b.entity_name ?? "") ||
+      // Final canonical tie-breaker: identical sort keys are ordered by
+      // their full serialised form so output is order-independent.
+      compareCodePoint(JSON.stringify(a), JSON.stringify(b)),
+  );
+  const finalBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+  if (!finalBudget.success) return finalBudget;
+  return ok(proposals);
+}
+
+interface TokenMatch {
+  readonly target_kind: TestRuleTargetKind;
+  readonly target_name: string;
+  readonly entity_name?: string;
+}
+
+/** Exact-name matches of one token against the ontology name index. */
+function matchToken(
+  token: string,
+  index: OntologyNameIndex,
+): readonly TokenMatch[] {
+  const matches: TokenMatch[] = [];
+  if (index.entities.has(token)) {
+    matches.push({ target_kind: "entity", target_name: token });
+  }
+  const propertyOwners = index.properties.get(token);
+  if (propertyOwners !== undefined) {
+    // A `Entity.prop` composite token proposes the bare property name with
+    // the owning entity attached; a bare token proposes the property itself.
+    const propName = token.includes(".")
+      ? token.slice(token.indexOf(".") + 1)
+      : token;
+    for (const owner of propertyOwners) {
+      matches.push({
+        target_kind: "property",
+        target_name: propName,
+        entity_name: owner,
+      });
+    }
+  }
+  if (index.links.has(token)) {
+    matches.push({ target_kind: "link", target_name: token });
+  }
+  if (index.actions.has(token)) {
+    matches.push({ target_kind: "action", target_name: token });
+  }
+  return matches;
+}
+
+// ---------------------------------------------------------------------------
+// serializeTestRuleProposalReview
+// ---------------------------------------------------------------------------
+
+/**
+ * Serialise rule proposals into the deterministic, code-point-sorted review
+ * JSON at `.architecture/ontology.discovery-review.json`. The output never
+ * contains sample values or assertion literals and never mutates
+ * `.architecture/ontology.yaml`.
+ */
+export function serializeTestRuleProposalReview(
+  proposals: readonly TestRuleProposal[],
+): Result<string> {
+  const document: TestRuleProposalReviewDocument = {
+    schema_version: "1.0",
+    target: LINK_PROPOSAL_REVIEW_TARGET,
+    data_only_notice: DISCOVERY_DATA_ONLY_NOTICE,
+    proposals: proposals.map(projectTestRuleProposal),
+  };
+  return ok(serializeBriefJson(document));
+}
+
+/** Copy only the declared proposal fields; nothing else passes through. */
+function projectTestRuleProposal(proposal: TestRuleProposal): TestRuleProposal {
+  return {
+    target_kind: proposal.target_kind,
+    target_name: proposal.target_name,
+    ...(proposal.entity_name === undefined
+      ? {}
+      : { entity_name: proposal.entity_name }),
+    evidence: proposal.evidence.map((entry) => ({
+      file: entry.file,
+      title: entry.title,
+    })),
+    status: proposal.status,
+    provenance: {
+      source: proposal.provenance.source,
+      path: proposal.provenance.path,
+    },
+  };
+}
