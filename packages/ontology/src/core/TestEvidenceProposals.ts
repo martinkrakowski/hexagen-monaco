@@ -310,11 +310,19 @@ export function decodeTestEvidenceBundle(
   raw: unknown,
   options: TestEvidenceDecodeOptions,
 ): Result<Validated<TestEvidenceBundle>> {
-  const validatedOptions = validateOptions(
-    options,
-    "decodeTestEvidenceBundle.options",
-    true,
-  );
+  const validatedOptions = ((): ReturnType<typeof validateOptions> => {
+    try {
+      return validateOptions(options, "decodeTestEvidenceBundle.options", true);
+    } catch {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          "decodeTestEvidenceBundle.options",
+          "rejected hostile options",
+        ),
+      );
+    }
+  })();
   if (!validatedOptions.success) return validatedOptions;
   const isProxy = validatedOptions.value.isProxy;
   // The options bag itself is untrusted: `validateOptions` read its fields
@@ -613,6 +621,15 @@ interface BundleSnapshot {
 function snapshotBundle(bundle: TestEvidenceBundle): Result<BundleSnapshot> {
   const source = readSnapshotString(bundle, "source", "bundle.source");
   if (!source.success) return source;
+  if (source.value.length > MAX_TEST_STRING_LENGTH) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "bundle.source",
+        "the field exceeds the decode bound after validation",
+      ),
+    );
+  }
 
   const recordsRaw = readSnapshotField(bundle, "records", "bundle.records");
   if (!recordsRaw.success) return recordsRaw;
@@ -626,6 +643,15 @@ function snapshotBundle(bundle: TestEvidenceBundle): Result<BundleSnapshot> {
     );
   }
   const rawRecords = recordsRaw.value;
+  if (rawRecords.length > MAX_TEST_RECORDS) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        "bundle.records",
+        "the bundle records exceed the decode bound after validation",
+      ),
+    );
+  }
   const records: SnapshotRecord[] = [];
   for (let i = 0; i < rawRecords.length; i++) {
     const recordPath = `bundle.records.${i}`;
@@ -650,6 +676,19 @@ function snapshotBundle(bundle: TestEvidenceBundle): Result<BundleSnapshot> {
     if (!file.success) return file;
     const title = readSnapshotString(container, "title", `${recordPath}.title`);
     if (!title.success) return title;
+    if (
+      file.value.length > MAX_TEST_STRING_LENGTH ||
+      title.value.length > MAX_TEST_STRING_LENGTH
+    ) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          recordPath,
+          "the field exceeds the decode bound after validation",
+        ),
+      );
+    }
+    const strippedTitle = stripSampleLiterals(title.value);
 
     const assertionsRaw = readSnapshotField(
       container,
@@ -667,6 +706,15 @@ function snapshotBundle(bundle: TestEvidenceBundle): Result<BundleSnapshot> {
       );
     }
     const rawAssertions = assertionsRaw.value;
+    if (rawAssertions.length > MAX_ASSERTIONS_PER_TEST) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          `${recordPath}.assertions`,
+          "the assertions exceed the decode bound after validation",
+        ),
+      );
+    }
     const assertions: string[] = [];
     for (let a = 0; a < rawAssertions.length; a++) {
       const text = readSnapshotString(
@@ -675,9 +723,18 @@ function snapshotBundle(bundle: TestEvidenceBundle): Result<BundleSnapshot> {
         `${recordPath}.assertions.${a}`,
       );
       if (!text.success) return text;
-      assertions.push(text.value);
+      if (text.value.length > MAX_TEST_STRING_LENGTH) {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            `${recordPath}.assertions.${a}`,
+            "the field exceeds the decode bound after validation",
+          ),
+        );
+      }
+      assertions.push(stripSampleLiterals(text.value));
     }
-    records.push({ file: file.value, title: title.value, assertions });
+    records.push({ file: file.value, title: strippedTitle, assertions });
   }
   return ok({ source: source.value, records });
 }
@@ -1047,7 +1104,7 @@ function readValidatedProposal(
       new OntologyCodecError(
         "MALFORMED_ONTOLOGY",
         `${proposalPath}.target_kind`,
-        `unsupported target_kind ${safeEcho(kindRaw.value)} at ${proposalPath}.target_kind`,
+        `unsupported target_kind at ${proposalPath}.target_kind`,
       ),
     );
   }
@@ -1125,7 +1182,10 @@ function readValidatedProposal(
       isProxy,
     );
     if (!title.success) return title;
-    evidence.push({ file: file.value, title: title.value });
+    evidence.push({
+      file: file.value,
+      title: stripSampleLiterals(title.value),
+    });
   }
   evidence.sort(
     (a, b) =>
@@ -1144,7 +1204,7 @@ function readValidatedProposal(
       new OntologyCodecError(
         "MALFORMED_ONTOLOGY",
         `${proposalPath}.status`,
-        `unsupported status ${safeEcho(statusRaw.value)} at ${proposalPath}.status`,
+        `unsupported status at ${proposalPath}.status`,
       ),
     );
   }

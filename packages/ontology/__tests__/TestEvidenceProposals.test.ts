@@ -427,6 +427,42 @@ describe("literal stripping", () => {
     );
   });
 
+  it("re-strips literal-bearing titles and assertions when a validated bundle is read after validation", () => {
+    // `markValidated` freezes only the wrapper: a caller can swap a record's
+    // title (or an assertion) for a literal-bearing string after decoding.
+    // Traversal must re-apply the boundary strip instead of trusting the
+    // stored value, and serializer reads must strip evidence titles too.
+    const SENTINEL = "SECRET-POST-VALIDATION-LITERAL-2c8a";
+    const bundle = decodeOk(bundleRaw());
+    const record = (
+      bundle.value as unknown as {
+        records: Record<string, unknown>[];
+      }
+    ).records[0] as Record<string, unknown>;
+    record.title = `UserAccount returns "SECRET ${SENTINEL}"`;
+    record.assertions = [
+      `UserAccount.display_name equals "SECRET ${SENTINEL}"`,
+    ];
+    const proposals = proposeRulesFromTests(
+      markValidated(sampleDoc()),
+      bundle,
+      {
+        isProxy,
+      },
+    );
+    assert.equal(proposals.success, true, JSON.stringify(proposals));
+    if (!proposals.success) throw new Error("unreachable");
+    assert.ok(
+      !JSON.stringify(proposals.value).includes(SENTINEL),
+      "post-validation literal leaked into proposals",
+    );
+    const json = serializeOk(proposals.value);
+    assert.ok(
+      !json.includes(SENTINEL),
+      "post-validation literal leaked into serialized review JSON",
+    );
+  });
+
   it("ignores unknown record fields entirely (never read, invoked, or copied)", () => {
     let invoked = false;
     const raw = {
@@ -723,6 +759,103 @@ describe("refusals", () => {
     expectErr(retypedResult, "HOSTILE_INPUT", "bundle.records.0.title");
   });
 
+  it("refuses a validated bundle exceeding decode bounds after validation", () => {
+    // The decode path caps records, assertions, and string lengths; traversal
+    // must re-enforce those bounds on the mutated-after-validation contents
+    // instead of trusting them.
+    const decodedSource = decodeOk({ source: "s", records: [] });
+    (decodedSource as unknown as { value: { source: string } }).value.source =
+      "x".repeat(MAX_TEST_STRING_LENGTH + 1);
+    expectErr(
+      proposeRulesFromTests(markValidated(sampleDoc()), decodedSource, {
+        isProxy,
+      }),
+      "HOSTILE_INPUT",
+      "bundle.source",
+    );
+
+    const overRecords = decodeOk({ source: "s", records: [] });
+    const decodedRecords = (
+      overRecords as unknown as { value: { records: unknown[] } }
+    ).value.records;
+    while (decodedRecords.length <= MAX_TEST_RECORDS) {
+      decodedRecords.push({
+        file: "tests/x.test.ts",
+        title: "no tokens",
+        assertions: [],
+      });
+    }
+    expectErr(
+      proposeRulesFromTests(markValidated(sampleDoc()), overRecords, {
+        isProxy,
+      }),
+      "HOSTILE_INPUT",
+      "bundle.records",
+    );
+
+    const bundle = decodeOk(bundleRaw());
+    const record = (
+      bundle.value as unknown as {
+        records: Record<string, unknown>[];
+      }
+    ).records[0] as Record<string, unknown>;
+    record.file = "f".repeat(MAX_TEST_STRING_LENGTH + 1);
+    expectErr(
+      proposeRulesFromTests(markValidated(sampleDoc()), bundle, { isProxy }),
+      "HOSTILE_INPUT",
+      "bundle.records.0",
+    );
+
+    const overTitle = decodeOk(bundleRaw());
+    const overTitleRecord = (
+      overTitle.value as unknown as {
+        records: Record<string, unknown>[];
+      }
+    ).records[0] as Record<string, unknown>;
+    overTitleRecord.title = "t".repeat(MAX_TEST_STRING_LENGTH + 1);
+    expectErr(
+      proposeRulesFromTests(markValidated(sampleDoc()), overTitle, {
+        isProxy,
+      }),
+      "HOSTILE_INPUT",
+      "bundle.records.0",
+    );
+
+    const overAssertions = decodeOk(bundleRaw());
+    const assertionsRecord = (
+      overAssertions.value as unknown as {
+        records: Record<string, unknown>[];
+      }
+    ).records[0] as Record<string, unknown>;
+    const grown: string[] = [];
+    while (grown.length <= MAX_ASSERTIONS_PER_TEST) {
+      grown.push("no tokens");
+    }
+    assertionsRecord.assertions = grown;
+    expectErr(
+      proposeRulesFromTests(markValidated(sampleDoc()), overAssertions, {
+        isProxy,
+      }),
+      "HOSTILE_INPUT",
+      "bundle.records.0.assertions",
+    );
+
+    const overAssertionString = decodeOk(bundleRaw());
+    const textRecord = (
+      overAssertionString.value as unknown as {
+        records: Record<string, unknown>[];
+      }
+    ).records[0] as Record<string, unknown>;
+    textRecord.assertions = ["a".repeat(MAX_TEST_STRING_LENGTH + 1)];
+    expectErr(
+      proposeRulesFromTests(markValidated(sampleDoc()), overAssertionString, {
+        isProxy,
+      }),
+      "HOSTILE_INPUT",
+      "bundle.records.0.assertions.0",
+    );
+  });
+
   it("refuses missing options or a Proxy-wrapped options object on proposeRulesFromTests", () => {
     expectErr(
       proposeRulesFromTests(
@@ -874,6 +1007,19 @@ describe("refusals", () => {
     expectErr(result, "HOSTILE_INPUT", "decodeTestEvidenceBundle.options");
   });
 
+  it("refuses a revoked Proxy options bag on decode without throwing", () => {
+    // A revoked Proxy throws on any reflection (even `Array.isArray`), so the
+    // options-validation call itself can throw; the decode entry point must
+    // convert that into a refusal instead of propagating the throw.
+    const { proxy, revoke } = Proxy.revocable<{ isProxy: () => boolean }>(
+      { isProxy },
+      {},
+    );
+    revoke();
+    const result = decodeTestEvidenceBundle(bundleRaw(), proxy as never);
+    expectErr(result, "HOSTILE_INPUT", "decodeTestEvidenceBundle.options");
+  });
+
   it("refuses colliding NUL-bearing evidence pairs as distinct entries", () => {
     const raw = {
       source: "s",
@@ -956,20 +1102,6 @@ describe("serializeTestRuleProposalReview hardening", () => {
   });
 
   it("refuses malformed field types and values in proposals", () => {
-    const badKind = { ...oneProposal(), target_kind: "module" };
-    expectErr(
-      serializeTestRuleProposalReview([badKind] as never, { isProxy }),
-      "MALFORMED_ONTOLOGY",
-      "proposals.0.target_kind",
-    );
-
-    const badStatus = { ...oneProposal(), status: "quantum" };
-    expectErr(
-      serializeTestRuleProposalReview([badStatus] as never, { isProxy }),
-      "MALFORMED_ONTOLOGY",
-      "proposals.0.status",
-    );
-
     const badEvidence = { ...oneProposal(), evidence: "nope" };
     expectErr(
       serializeTestRuleProposalReview([badEvidence] as never, { isProxy }),
@@ -984,6 +1116,56 @@ describe("serializeTestRuleProposalReview hardening", () => {
       }),
       "MALFORMED_ONTOLOGY",
       "proposals.0.provenance",
+    );
+  });
+
+  it("strips literal-bearing evidence titles when reading proposals", () => {
+    const SENTINEL = "SECRET-EVIDENCE-LITERAL-6d3f";
+    const proposal = {
+      ...oneProposal(),
+      evidence: [
+        {
+          file: "tests/x.test.ts",
+          title: `UserAccount returns "SECRET ${SENTINEL}"`,
+        },
+      ],
+    };
+    const json = serializeOk([proposal]);
+    assert.ok(
+      !json.includes(SENTINEL),
+      "evidence-title literal leaked into serialized review JSON",
+    );
+    const parsed = JSON.parse(json) as {
+      proposals: { evidence: { title: string }[] }[];
+    };
+    assert.ok(
+      parsed.proposals[0]?.evidence[0]?.title.includes("<string>"),
+      `evidence title was not stripped: ${parsed.proposals[0]?.evidence[0]?.title}`,
+    );
+  });
+
+  it("does not echo unsupported target_kind or status values in errors", () => {
+    const SENTINEL = "SECRET-KIND-VALUE-7e1b";
+    const badKind = { ...oneProposal(), target_kind: SENTINEL };
+    const kindError = expectErr(
+      serializeTestRuleProposalReview([badKind] as never, { isProxy }),
+      "MALFORMED_ONTOLOGY",
+      "proposals.0.target_kind",
+    );
+    assert.ok(
+      !kindError.message.includes(SENTINEL),
+      "unsupported target_kind value echoed in error message",
+    );
+
+    const badStatus = { ...oneProposal(), status: SENTINEL };
+    const statusError = expectErr(
+      serializeTestRuleProposalReview([badStatus] as never, { isProxy }),
+      "MALFORMED_ONTOLOGY",
+      "proposals.0.status",
+    );
+    assert.ok(
+      !statusError.message.includes(SENTINEL),
+      "unsupported status value echoed in error message",
     );
   });
 
