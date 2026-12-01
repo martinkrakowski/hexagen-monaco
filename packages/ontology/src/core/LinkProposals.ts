@@ -30,6 +30,7 @@ import {
 import {
   compareCodePoint,
   MAX_IDENTITY_KEYS,
+  proxyGate,
   readBoundedString,
   readDenseArray,
   readIdentifier,
@@ -174,8 +175,16 @@ const POLLUTING_NAMES: readonly string[] = [
 export function refusePollutingOwnKeys(
   obj: unknown,
   path: string,
+  isProxy?: IsProxyDetector,
 ): Result<null> {
   if (obj === null || typeof obj !== "object") return ok(null);
+  // Fail-closed Proxy gate BEFORE any descriptor read: when a detector is
+  // supplied, a Proxy (or a detector that throws) is refused here, so
+  // `Object.getOwnPropertyDescriptor` below can never reach a hostile trap.
+  if (isProxy !== undefined) {
+    const gate = proxyGate(obj, path, isProxy);
+    if (gate) return err(gate);
+  }
   for (const key of POLLUTING_NAMES) {
     let desc: PropertyDescriptor | undefined;
     try {
@@ -427,7 +436,7 @@ export function decodeSchemaSnapshot(
     );
   }
 
-  const rootRefused = refusePollutingOwnKeys(raw, "snapshot");
+  const rootRefused = refusePollutingOwnKeys(raw, "snapshot", isProxy);
   if (!rootRefused.success) return rootRefused;
 
   const sourceRaw = readRequiredField(
@@ -457,6 +466,7 @@ export function decodeSchemaSnapshot(
   const tablesArrayRefused = refusePollutingOwnKeys(
     tablesList.value,
     "snapshot.tables",
+    isProxy,
   );
   if (!tablesArrayRefused.success) return tablesArrayRefused;
 
@@ -466,7 +476,7 @@ export function decodeSchemaSnapshot(
     if (!budget.success) return budget;
     const tablePath = `snapshot.tables[${i}]`;
     const table = tablesList.value[i];
-    const tableRefused = refusePollutingOwnKeys(table, tablePath);
+    const tableRefused = refusePollutingOwnKeys(table, tablePath, isProxy);
     if (!tableRefused.success) return tableRefused;
 
     const nameRaw = readRequiredField(
@@ -496,6 +506,7 @@ export function decodeSchemaSnapshot(
     const columnsArrayRefused = refusePollutingOwnKeys(
       columnsList.value,
       `${tablePath}.columns`,
+      isProxy,
     );
     if (!columnsArrayRefused.success) return columnsArrayRefused;
 
@@ -503,7 +514,7 @@ export function decodeSchemaSnapshot(
     for (let c = 0; c < columnsList.value.length; c++) {
       const columnPath = `${tablePath}.columns[${c}]`;
       const column = columnsList.value[c];
-      const columnRefused = refusePollutingOwnKeys(column, columnPath);
+      const columnRefused = refusePollutingOwnKeys(column, columnPath, isProxy);
       if (!columnRefused.success) return columnRefused;
 
       const columnNameRaw = readRequiredField(
@@ -561,6 +572,7 @@ export function decodeSchemaSnapshot(
       const primaryKeyArrayRefused = refusePollutingOwnKeys(
         primaryKeyList.value,
         `${tablePath}.primary_key`,
+        isProxy,
       );
       if (!primaryKeyArrayRefused.success) return primaryKeyArrayRefused;
       const keys: string[] = [];
@@ -593,6 +605,7 @@ export function decodeSchemaSnapshot(
       const foreignKeysArrayRefused = refusePollutingOwnKeys(
         foreignKeysList.value,
         `${tablePath}.foreign_keys`,
+        isProxy,
       );
       if (!foreignKeysArrayRefused.success) return foreignKeysArrayRefused;
       const fks: SchemaForeignKey[] = [];
@@ -604,7 +617,7 @@ export function decodeSchemaSnapshot(
         // raw foreign-key object are never touched and the successful
         // output never records the array index.
         const fkPath = `${tablePath}.foreign_keys[${f}]`;
-        const fkRefused = refusePollutingOwnKeys(fk, fkPath);
+        const fkRefused = refusePollutingOwnKeys(fk, fkPath, isProxy);
         if (!fkRefused.success) return fkRefused;
 
         const fromColumnRaw = readRequiredField(
@@ -769,8 +782,12 @@ export function proposeLinks(
     try {
       if (cause instanceof OntologyCodecError) return err(cause);
       const message = cause instanceof Error ? cause.message : undefined;
+      // The message is echoed through `safeEcho` (bounded, control-stripped)
+      // and a non-`Error` thrown value never reaches `String(cause)`.
       const detail =
-        typeof message === "string" ? message : "an unreadable thrown value";
+        typeof message === "string"
+          ? safeEcho(message)
+          : "an unreadable thrown value";
       return err(
         new OntologyCodecError(
           "HOSTILE_INPUT",
@@ -810,11 +827,24 @@ function unwrapValidated<T>(wrapper: Validated<T>, path: string): Result<T> {
   try {
     desc = Object.getOwnPropertyDescriptor(wrapper, "value");
   } catch (cause) {
+    // The caught value is untrusted: `instanceof` and `cause.message` are both
+    // guarded, the message is echoed through `safeEcho` (bounded and
+    // control-stripped), and a non-`Error` value never reaches `String(cause)`.
+    let detail: string;
+    try {
+      const message = cause instanceof Error ? cause.message : undefined;
+      detail =
+        typeof message === "string"
+          ? safeEcho(message)
+          : "an unreadable thrown value";
+    } catch {
+      detail = "an unreadable thrown value";
+    }
     return err(
       new OntologyCodecError(
         "HOSTILE_INPUT",
         path,
-        `reflection threw while unwrapping ${path}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        `reflection threw while unwrapping ${path}: ${detail}`,
       ),
     );
   }
