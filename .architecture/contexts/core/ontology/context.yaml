@@ -87,6 +87,20 @@ layers:
       - MAX_DISCOVERY_SOURCE_BYTES
       - ParseSqlDdlOptions
       - parseSqlDdlToSchemaSnapshot
+      - planOntologyChange
+      - serializeOntologyChangePlan
+      - MAX_CHANGE_PLAN_BUDGET_MS
+      - OntologyChangePlanOptions
+      - SerializeOntologyChangePlanOptions
+      - OntologyChangePlanReport
+      - OntologyChangeKind
+      - ArtefactBlastEntry
+      - RlsPolicyBlastEntry
+      - McpToolBlastEntry
+      - KineticActionBlastEntry
+      - CertifiedElementBlastEntry
+      - ChangeConsequence
+      - ChangeConsequenceKind
   infrastructure:
     adapters:
       - decodeOntologyFromNode
