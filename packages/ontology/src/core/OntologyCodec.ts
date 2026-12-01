@@ -54,12 +54,24 @@ import {
 /** Longest fragment of an untrusted string an error message repeats. */
 export const MAX_ECHO_LENGTH = 64;
 
+/**
+ * Hard cap on how many characters of an untrusted string `safeEcho` will
+ * scan. Leading control characters produce no output, so without a scan cap
+ * an overlong string of control characters would drive an unbounded loop
+ * before the first visible character is reached.
+ */
+export const MAX_ECHO_SCAN = 1024;
+
 /** Truncate and strip control characters from an untrusted string for a message. */
 export function safeEcho(value: unknown): string {
   const text = typeof value === "string" ? value : String(typeof value);
+  // Overlong inputs contribute no content at all: return a fixed,
+  // content-free detail before copying any characters out.
+  if (text.length > MAX_ECHO_SCAN) return "...";
+  const scanLength = Math.min(text.length, MAX_ECHO_SCAN);
   let out = "";
   let i = 0;
-  for (; i < text.length && out.length < MAX_ECHO_LENGTH; i++) {
+  for (; i < scanLength && out.length < MAX_ECHO_LENGTH; i++) {
     const code = text.charCodeAt(i);
     if (
       code < 0x20 ||
@@ -782,7 +794,12 @@ export interface OntologyDecodeOptions {
 }
 
 interface SemanticEnv {
-  readonly knownBoundedContexts: ReadonlySet<string>;
+  /**
+   * The membership function captured from a data descriptor during options
+   * validation — never re-read from `knownBoundedContexts` at query time, so
+   * an inherited getter cannot run per membership check.
+   */
+  readonly has: (value: string) => boolean;
 }
 
 function registerUniqueName(
@@ -814,22 +831,45 @@ function validateBoundedContexts(
   env: SemanticEnv,
 ): Result<void> {
   for (const entity of doc.entities) {
-    if (
-      entity.bounded_context !== undefined &&
-      !env.knownBoundedContexts.has(entity.bounded_context)
-    ) {
-      return err(
-        new OntologyCodecError(
-          "UNKNOWN_BOUNDED_CONTEXT",
-          `entities[${entity.name}].bounded_context`,
-          `bounded_context "${safeEcho(entity.bounded_context)}" is not a known bounded context`,
-        ),
-      );
+    if (entity.bounded_context !== undefined) {
+      let known = true;
+      try {
+        known = env.has(entity.bounded_context);
+      } catch {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            `entities[${entity.name}].bounded_context`,
+            "membership check threw while reading knownBoundedContexts",
+          ),
+        );
+      }
+      if (!known) {
+        return err(
+          new OntologyCodecError(
+            "UNKNOWN_BOUNDED_CONTEXT",
+            `entities[${entity.name}].bounded_context`,
+            `bounded_context "${safeEcho(entity.bounded_context)}" is not a known bounded context`,
+          ),
+        );
+      }
     }
   }
   for (const action of doc.kinetic_actions) {
     // GUARD (break-and-restore target): knownBoundedContexts membership.
-    if (!env.knownBoundedContexts.has(action.bounded_context)) {
+    let known = true;
+    try {
+      known = env.has(action.bounded_context);
+    } catch {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          `kinetic_actions[${action.name}].bounded_context`,
+          "membership check threw while reading knownBoundedContexts",
+        ),
+      );
+    }
+    if (!known) {
       return err(
         new OntologyCodecError(
           "UNKNOWN_BOUNDED_CONTEXT",
@@ -1973,6 +2013,276 @@ function readLink(
 }
 
 /**
+ * Descriptor-only validation of the `options` bag of the public decode entry
+ * points. The bag must be a plain non-null object; `isProxy`,
+ * `knownBoundedContexts` and `parse` are read through their own data
+ * descriptors only (accessors are refused, getters are never invoked), any
+ * own prototype-polluting key is refused by direct descriptor lookup, and
+ * `knownBoundedContexts` must be a non-null object whose `has` is a function
+ * (checked inside a trap-catching guard). Every refusal is a typed Result.
+ */
+export interface ValidatedDecodeOptions {
+  readonly isProxy: IsProxyDetector | undefined;
+  readonly knownBoundedContexts: ReadonlySet<string>;
+  /**
+   * The membership function captured from a DATA descriptor along the
+   * `knownBoundedContexts` lookup chain. The membership check calls this
+   * captured function, never `knownBoundedContexts.has(...)` — re-reading the
+   * property per query could re-run an inherited getter.
+   */
+  readonly has: (value: string) => boolean;
+  readonly parse: ((text: string) => unknown) | undefined;
+}
+
+export function validateDecodeOptions(
+  options: unknown,
+  path: string,
+  requireParse: boolean,
+  trustedIsProxy?: IsProxyDetector,
+): Result<ValidatedDecodeOptions> {
+  // Out-of-band Proxy gate: a trusted detector supplied by the host adapter
+  // runs BEFORE any reflection on the bag (Array.isArray, the prototype read,
+  // any descriptor read), so a Proxy that reports Object.prototype and
+  // ordinary-looking descriptors is refused before its traps can run. The
+  // detector carried inside the bag cannot provide this gate — reading it is
+  // itself reflection.
+  if (trustedIsProxy !== undefined) {
+    const gate = proxyGate(options, path, trustedIsProxy);
+    if (gate) return err(gate);
+  }
+  let isArray = false;
+  try {
+    isArray =
+      options !== null && typeof options === "object" && Array.isArray(options);
+  } catch {
+    // A revoked Proxy makes even `Array.isArray` throw; refuse it as a typed
+    // Result instead of letting the exception escape.
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while inspecting ${path}`,
+      ),
+    );
+  }
+  if (options === null || typeof options !== "object" || isArray) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path} must be a plain object, not ${
+          options === null ? "null" : isArray ? "an array" : typeof options
+        }`,
+      ),
+    );
+  }
+  const bag = options as object;
+  // Plainness check with the prototype read inside a trap-catching guard: a
+  // non-plain prototype (class instance, exotic object, throwing Proxy) is
+  // refused before any descriptor read.
+  let plain = false;
+  try {
+    const proto = Object.getPrototypeOf(bag);
+    plain = proto === Object.prototype || proto === null;
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while reading the prototype of ${path}`,
+      ),
+    );
+  }
+  if (!plain) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path} must be a plain object (non-plain prototype)`,
+      ),
+    );
+  }
+  for (const key of POLLUTING_KEYS) {
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(bag, key);
+    } catch {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          `reflection threw while probing "${key}" at ${path} (hostile Proxy trap)`,
+        ),
+      );
+    }
+    if (desc !== undefined) {
+      return err(
+        new OntologyCodecError(
+          "PROTOTYPE_POLLUTION",
+          path,
+          `refusing own key "${key}" at ${path}`,
+        ),
+      );
+    }
+  }
+  const values: Record<string, unknown> = {};
+  for (const key of ["isProxy", "knownBoundedContexts", "parse"] as const) {
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(bag, key);
+    } catch {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          `reflection threw while reading "${key}" at ${path}`,
+        ),
+      );
+    }
+    if (desc === undefined) continue;
+    if ("get" in desc || "set" in desc) {
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          `field "${key}" of ${path} is an accessor (getters are never invoked)`,
+        ),
+      );
+    }
+    values[key] = desc.value;
+  }
+  // With no trusted detector supplied out of band, the detector carried in
+  // the bag itself gates the bag before any further reflection on it: a
+  // transparent Proxy options bag (an ordinary-looking prototype and
+  // ordinary-looking descriptors) is refused before the
+  // `knownBoundedContexts` walk and any other nested read.
+  if (trustedIsProxy === undefined && typeof values["isProxy"] === "function") {
+    const bagGate = proxyGate(bag, path, values["isProxy"] as IsProxyDetector);
+    if (bagGate) return err(bagGate);
+  }
+  if (
+    values["isProxy"] !== undefined &&
+    typeof values["isProxy"] !== "function"
+  ) {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path}.isProxy must be a function Proxy detector when provided`,
+      ),
+    );
+  }
+  if (requireParse && typeof values["parse"] !== "function") {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path}.parse must be a function parser`,
+      ),
+    );
+  }
+  const known = values["knownBoundedContexts"];
+  if (known === undefined || known === null || typeof known !== "object") {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path}.knownBoundedContexts is required and must be a non-null object`,
+      ),
+    );
+  }
+  // A trusted Proxy gate (when a detector was supplied out of band) runs
+  // BEFORE the set is inspected at all. Without a trusted detector, the
+  // detector carried in the bag itself — read above through its own data
+  // descriptor — gates the set instead. `has` is then resolved through DATA
+  // descriptors along the WHOLE lookup chain — own first, then every
+  // prototype level: an accessor at any level is refused without invoking
+  // the getter (an inherited getter returning a permissive function must not
+  // satisfy the check), and the resolved function value is captured once so
+  // the membership check never re-reads the property. The walk is bounded: a
+  // chain that repeats a level or exceeds the depth limit is refused instead
+  // of never terminating.
+  const knownDetector: IsProxyDetector | undefined =
+    trustedIsProxy ??
+    (typeof values["isProxy"] === "function"
+      ? (values["isProxy"] as IsProxyDetector)
+      : undefined);
+  if (knownDetector !== undefined) {
+    const knownGate = proxyGate(
+      known,
+      `${path}.knownBoundedContexts`,
+      knownDetector,
+    );
+    if (knownGate) return err(knownGate);
+  }
+  let has: unknown;
+  try {
+    let resolved: PropertyDescriptor | undefined;
+    const seenLevels = new Set<object>();
+    let depth = 0;
+    for (
+      let level: object | null = known as object;
+      level !== null;
+      level = Object.getPrototypeOf(level)
+    ) {
+      if (seenLevels.has(level) || ++depth > 32) {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            path,
+            `${path}.knownBoundedContexts prototype chain is cyclic or exceeds the depth limit`,
+          ),
+        );
+      }
+      seenLevels.add(level);
+      const desc = Object.getOwnPropertyDescriptor(level, "has");
+      if (desc === undefined) continue;
+      if ("get" in desc || "set" in desc) {
+        return err(
+          new OntologyCodecError(
+            "HOSTILE_INPUT",
+            path,
+            `field "has" of ${path}.knownBoundedContexts is an accessor along the lookup chain (getters are never invoked)`,
+          ),
+        );
+      }
+      resolved = desc;
+      break;
+    }
+    has = resolved === undefined ? undefined : resolved.value;
+  } catch {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `reflection threw while reading "has" of ${path}.knownBoundedContexts`,
+      ),
+    );
+  }
+  if (typeof has !== "function") {
+    return err(
+      new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        `${path}.knownBoundedContexts.has must be a function`,
+      ),
+    );
+  }
+  return ok({
+    isProxy: values["isProxy"] as IsProxyDetector | undefined,
+    knownBoundedContexts: known as ReadonlySet<string>,
+    // The captured function is invoked with `known` as its receiver: a
+    // prototype-level method such as `Set.prototype.has` requires `this` to
+    // be the set, and a detached call would throw on every membership check.
+    has: (value: string): boolean =>
+      Boolean(
+        (has as (this: unknown, value: string) => unknown).call(known, value),
+      ),
+    parse: values["parse"] as ((text: string) => unknown) | undefined,
+  });
+}
+
+/**
  * Decode UNTRUSTED ontology input at the trust boundary. Never throws;
  * returns a typed Result with a validated, semantically-checked document.
  */
@@ -1980,7 +2290,27 @@ export function decodeOntology(
   raw: unknown,
   options: OntologyDecodeOptions,
 ): Result<Validated<OntologyDocument>> {
-  const isProxy = options?.isProxy;
+  // Source-size budget: an oversized string input is refused BEFORE any
+  // reflection or parse work. `utf8ByteLength` exits early above the cap.
+  if (
+    typeof raw === "string" &&
+    utf8ByteLength(raw) > MAX_ONTOLOGY_SOURCE_BYTES
+  ) {
+    return err(
+      new OntologyCodecError(
+        "BOUNDS_EXCEEDED",
+        "ontology",
+        `ontology input exceeds MAX_ONTOLOGY_SOURCE_BYTES (${MAX_ONTOLOGY_SOURCE_BYTES})`,
+      ),
+    );
+  }
+  const validatedOptions = validateDecodeOptions(
+    options,
+    "decodeOntology.options",
+    false,
+  );
+  if (!validatedOptions.success) return validatedOptions;
+  const isProxy = validatedOptions.value.isProxy;
   const counter: NodeCounter = { count: 0 };
 
   const rootResult = readPlainObject(raw, 8, "ontology", isProxy, counter);
@@ -2246,7 +2576,7 @@ export function decodeOntology(
   };
 
   const semantics = validateOntologySemantics(doc, {
-    knownBoundedContexts: options.knownBoundedContexts,
+    has: validatedOptions.value.has,
   });
   if (!semantics.success) return semantics;
 
@@ -2277,8 +2607,15 @@ export function decodeOntology(
  */
 export const MAX_ONTOLOGY_SOURCE_BYTES = 256 * 1024;
 
-/** UTF-8 byte length of a string, computed without materializing bytes. */
-function utf8ByteLength(text: string): number {
+/**
+ * UTF-8 byte length of a string, computed without materializing bytes.
+ * Counting stops as soon as the running total passes `limit`, so an overlong
+ * string is refused in bounded time regardless of its declared length.
+ */
+function utf8ByteLength(
+  text: string,
+  limit: number = MAX_ONTOLOGY_SOURCE_BYTES,
+): number {
   let bytes = 0;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -2298,6 +2635,7 @@ function utf8ByteLength(text: string): number {
     } else {
       bytes += 3;
     }
+    if (bytes > limit) return bytes;
   }
   return bytes;
 }
@@ -2319,6 +2657,12 @@ export function decodeOntologySource(
   text: string,
   options: OntologySourceDecodeOptions,
 ): Result<Validated<OntologyDocument>> {
+  const validatedOptions = validateDecodeOptions(
+    options,
+    "decodeOntologySource.options",
+    true,
+  );
+  if (!validatedOptions.success) return validatedOptions;
   if (typeof text !== "string") {
     return err(
       new OntologyCodecError(
@@ -2338,15 +2682,30 @@ export function decodeOntologySource(
       ),
     );
   }
+  const parse = validatedOptions.value.parse as (text: string) => unknown;
   let parsed: unknown;
   try {
-    parsed = options.parse(text);
+    parsed = parse(text);
   } catch (cause) {
+    // The caught value is untrusted: `instanceof` reads the prototype chain
+    // (a Proxy whose getPrototypeOf trap throws must not escape) and
+    // `Error.message` itself can be a throwing getter. Every check runs
+    // inside a nested guard that falls back to a fixed, content-free detail.
+    let detail: string;
+    try {
+      const message = cause instanceof Error ? cause.message : undefined;
+      detail =
+        typeof message === "string"
+          ? safeEcho(message)
+          : "an unreadable thrown value";
+    } catch {
+      detail = "an unreadable thrown value";
+    }
     return err(
       new OntologyCodecError(
         "MALFORMED_ONTOLOGY",
         "ontology",
-        `the injected parser threw: ${safeEcho(cause instanceof Error ? cause.message : cause)}`,
+        `the injected parser threw: ${detail}`,
       ),
     );
   }
@@ -2500,13 +2859,14 @@ function validatedValue(doc: Validated<OntologyDocument>): OntologyDocument {
 function cloneValidatedAst(
   ast: OntologyDocument,
   path: string,
+  isProxy?: IsProxyDetector,
 ): OntologyDocument {
   try {
     // Getters are never invoked: an accessor anywhere in the tree is refused
     // before the clone, so structuredClone cannot reach one. This scan is
     // itself untrusted input — any throw (a hostile Proxy trap) is refused
     // below with the same HOSTILE_INPUT.
-    assertPlainData(ast, path, new Set(), 0, { nodes: 0 });
+    assertPlainData(ast, path, new Set(), 0, { nodes: 0 }, isProxy);
     return structuredClone(ast);
   } catch {
     throw new OntologyCodecError(
@@ -2523,6 +2883,7 @@ function assertPlainData(
   seen: Set<object>,
   depth: number,
   counts: { nodes: number },
+  isProxy?: IsProxyDetector,
 ): void {
   // Bounds are checked BEFORE any descent, so a forged deep / wide tree is
   // refused instead of exhausting the stack or the clock.
@@ -2544,6 +2905,15 @@ function assertPlainData(
   if (value === null || typeof value !== "object") {
     return;
   }
+  // Fail-closed Proxy gate BEFORE any reflection on the value (the prototype
+  // read, Reflect.ownKeys, every descriptor read — including on the array
+  // path, whose `length` / index checks are reached only through ownKeys): a
+  // trusted detector supplied by the normalisation entry point refuses a
+  // hostile Proxy before its traps can run.
+  if (isProxy !== undefined) {
+    const gate = proxyGate(value, path, isProxy);
+    if (gate) throw gate;
+  }
   // structuredClone would copy Map, Set, ArrayBuffer, typed arrays, Date and
   // class instances without the walk seeing their contents, so anything whose
   // prototype is not exactly a plain (or array) prototype is refused.
@@ -2563,10 +2933,107 @@ function assertPlainData(
     return;
   }
   seen.add(value);
+  // Array `length` is validated by descriptor BEFORE the own-key enumeration
+  // below: the enumeration materialises the full key list, so a forged
+  // length (missing, accessor, non-safe-integer, or one that would exceed
+  // the remaining node budget) is refused first.
+  if (Array.isArray(value)) {
+    let lenDesc: PropertyDescriptor | undefined;
+    try {
+      lenDesc = Reflect.getOwnPropertyDescriptor(value, "length");
+    } catch {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+    if (lenDesc === undefined || "get" in lenDesc || "set" in lenDesc) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+    const len = lenDesc.value;
+    if (typeof len !== "number" || !Number.isSafeInteger(len) || len < 0) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+    if (counts.nodes + len > MAX_CLONE_NODES) {
+      throw new OntologyCodecError(
+        "HOSTILE_INPUT",
+        path,
+        "document is not plain data",
+      );
+    }
+  }
   for (const key of Reflect.ownKeys(value)) {
-    // Array `length` is a non-enumerable own key BY DESIGN; skipping it here
-    // does not weaken the refusal below for real non-enumerable data fields.
+    // Array `length` is a non-enumerable own key BY DESIGN; skipping the
+    // generic handling below does not weaken the refusal — the length itself
+    // is validated here by descriptor BEFORE the clone: a missing or accessor
+    // length, a non-safe-integer length, a length that would exceed the
+    // remaining node budget, or a sparse (holed) array is refused, so
+    // structuredClone can never see a forged array shape.
     if (Array.isArray(value) && key === "length") {
+      let lenDesc: PropertyDescriptor | undefined;
+      try {
+        lenDesc = Reflect.getOwnPropertyDescriptor(value, "length");
+      } catch {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          "document is not plain data",
+        );
+      }
+      if (lenDesc === undefined || "get" in lenDesc || "set" in lenDesc) {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          "document is not plain data",
+        );
+      }
+      const len = lenDesc.value;
+      if (typeof len !== "number" || !Number.isSafeInteger(len) || len < 0) {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          "document is not plain data",
+        );
+      }
+      if (counts.nodes + len > MAX_CLONE_NODES) {
+        throw new OntologyCodecError(
+          "HOSTILE_INPUT",
+          path,
+          "document is not plain data",
+        );
+      }
+      for (let i = 0; i < len; i++) {
+        let indexDesc: PropertyDescriptor | undefined;
+        try {
+          indexDesc = Reflect.getOwnPropertyDescriptor(value, String(i));
+        } catch {
+          throw new OntologyCodecError(
+            "HOSTILE_INPUT",
+            path,
+            "document is not plain data",
+          );
+        }
+        if (
+          indexDesc === undefined ||
+          "get" in indexDesc ||
+          "set" in indexDesc
+        ) {
+          throw new OntologyCodecError(
+            "HOSTILE_INPUT",
+            path,
+            "document is not plain data",
+          );
+        }
+      }
       continue;
     }
     // structuredClone silently drops symbol-keyed properties, so they must
@@ -2607,7 +3074,7 @@ function assertPlainData(
           "document is not plain data",
         );
       }
-      assertPlainData(descriptor.value, path, seen, depth + 1, counts);
+      assertPlainData(descriptor.value, path, seen, depth + 1, counts, isProxy);
     }
   }
 }
@@ -3121,8 +3588,13 @@ function normalizeKineticAction(
  */
 export function normalizeOntologyAst(
   doc: Validated<OntologyDocument>,
+  options?: { isProxy?: IsProxyDetector },
 ): Validated<OntologyDocument> {
-  const ast = cloneValidatedAst(validatedValue(doc), "ontology");
+  const ast = cloneValidatedAst(
+    validatedValue(doc),
+    "ontology",
+    options?.isProxy,
+  );
   // Node budget for the normalisation walk: mirrored from writeLeafArray so
   // an oversized leaf-array total is refused with BOUNDS_EXCEEDED here too.
   const budget: SerializeBudget = { nodes: 0 };
@@ -3893,7 +4365,14 @@ function writeDocument(
  * `OntologyCodecError` (BOUNDS_EXCEEDED or HOSTILE_INPUT) if such a cast is
  * handed in.
  */
-export function serializeOntologyAst(doc: Validated<OntologyDocument>): string {
-  const ast = cloneValidatedAst(validatedValue(doc), "ontology");
+export function serializeOntologyAst(
+  doc: Validated<OntologyDocument>,
+  options?: { isProxy?: IsProxyDetector },
+): string {
+  const ast = cloneValidatedAst(
+    validatedValue(doc),
+    "ontology",
+    options?.isProxy,
+  );
   return writeDocument(ast, "", 0, { nodes: 0 }, "ontology");
 }
