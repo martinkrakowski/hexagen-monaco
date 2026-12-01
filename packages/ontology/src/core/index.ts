@@ -48,4 +48,5 @@ export * from "./StoredProcedureExtractor.js";
 export * from "./OntologyChangePlan.js";
 export * from "./SupabaseSourceReader.js";
 export * from "./BlastRadiusPolicy.js";
+export * from "./AgentAccessIntrospection.js";
 export * from "./HandoverPack.js";
