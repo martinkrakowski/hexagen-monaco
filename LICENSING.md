@@ -4,14 +4,15 @@ Hexagen-Monaco is licensed in three tiers. Each directory that carries its own
 `LICENSE` file is licensed as that file says; everything else is covered by the
 root [`LICENSE`](./LICENSE).
 
-| Tier                         | Licence (SPDX)                                  | Where                                                                                                                                     |
-| ---------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Command-line toolchain       | `FSL-1.1-ALv2`                                  | `packages/sync` (`@hexagen-monaco/sync`), `tools/arch-linter` (`@hexagen-monaco/arch-linter`), `packages/ontology`, `packages/mcp-server` |
-| Contract schemas             | `Apache-2.0`                                    | the `*.schema.json` files in `docs/kernel`                                                                                                |
-| Platform and generator packs | Proprietary, all rights reserved (`UNLICENSED`) | the web app (`apps/web`), the terminal app (`apps/tui`), every other package under `packages/` and `shared/`, and the hosted services     |
+| Tier                         | Licence (SPDX)                                  | Where                                                                                                                                                        |
+| ---------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Command-line toolchain       | `FSL-1.1-ALv2`                                  | `packages/sync` (`@hexagen-monaco/sync`), `tools/arch-linter` (`@hexagen-monaco/arch-linter`), `packages/ontology`, `packages/mcp-server`                    |
+| Contract schemas             | `Apache-2.0`                                    | the `*.schema.json` files in `docs/kernel`                                                                                                                   |
+| Platform and generator packs | Proprietary, all rights reserved (`UNLICENSED`) | the web app (`apps/web`), the terminal app (`apps/tui`), `tools/orchestration`, every other package under `packages/` and `shared/`, and the hosted services |
 
-`tools/orchestration` (`@hexagen-monaco/orchestration`) is not part of the
-arrangement above; it keeps the licence in its own `LICENSE` file.
+`tools/orchestration` (`@hexagen-monaco/orchestration`) is in the proprietary tier
+(`UNLICENSED`, `"private": true`), like the other platform packages. Version
+0.2.0, already published, keeps the licence it was released under.
 
 **Versions already published keep the licence they were released under.** The
 terms above apply to new versions only. Nothing published earlier is relicensed,

@@ -32,3 +32,10 @@ holds the package-to-licence map.
 - `scripts/prepare-publish-package.js` keeps refusing a package with no
   `LICENSE` of its own.
 - A package placed in a tier changes tier only by a new ADR.
+
+## Amendment (2026-12-03, owner)
+
+`tools/orchestration` (`@hexagen-monaco/orchestration`) is placed in the proprietary
+tier (`UNLICENSED`, `"private": true`), with the proprietary text in its `LICENSE`.
+The already-published 0.2.0 keeps its original licence; the change applies to new
+versions only.

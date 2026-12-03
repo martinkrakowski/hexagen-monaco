@@ -2,7 +2,8 @@
   "name": "@hexagen/orchestration",
   "version": "0.2.0",
   "description": "Wave orchestration tooling: wave events, plan verification and review, status, gate and project health",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "UNLICENSED",
+  "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.7.0"
