@@ -9,6 +9,24 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
+## 0.18.0
+
+**Incremental `hexagen sync --check` with `--since <git-ref>` and input-hash caching.**
+`sync --check` now supports `--since <git-ref>` to scope drift verification to
+bounded contexts affected since a git reference, and caches input/output SHA-256
+digests across runs so unchanged modules are skipped. Any unreadable, stale, or
+invalid cache or git ref fails closed to a full check, and output remains
+byte-identical to a full check on the same tree.
+
+**Minor, not patch.** Adds the `--since <git-ref>` CLI option on `hexagen sync`;
+existing `--check` and `--check --json` output schemas and exit codes are
+unchanged.
+
+### `hexagen sync`
+
+- Added `--since <git-ref>` to scope `sync --check` to changed modules with automatic full fallback on global config changes or ref resolution errors (#907).
+- Added a fail-closed input-hash cache for `sync --check` and avoided redundant `ts-morph` port analysis when existing stubs are preserved (#907).
+
 ## 0.17.2
 
 **Tightened emitted codec bounds and runtime module validation.** Emitted string and array bounds use the same upper limits as the generated sample synthesis, `codec.runtimeModule` accepts only a package specifier, and error messages bound how much of a key or kind they repeat. The generated codec test pins one refusal reason for a Proxy.

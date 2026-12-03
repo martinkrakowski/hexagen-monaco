@@ -49,6 +49,15 @@ import {
   validateManifest,
   type InitOptions,
 } from "./sync-engine-init.js";
+import {
+  CheckCacheStore,
+  computeGlobalInputs,
+  computeManifestHash,
+  loadCheckCache,
+  resolveSinceScope,
+  type CacheGeneratorBuckets,
+} from "./incremental/index.js";
+import { resolveToolchainVersion } from "./toolchain-version.js";
 
 const execAsync = promisify(exec);
 
@@ -90,6 +99,23 @@ export class SyncEngine {
   private workspaceRoot: string = "";
   private readonly options?: SyncEngineOptions;
 
+  // === Incremental `--check` state (issue #907) ============================
+  /**
+   * The input-hash cache, non-null only on an eligible `--check` run
+   * (`check` flag, self-regen, dry-run, no force/forceRoot/--only, manifest
+   * present, header gates loadable). `cacheActive` distinguishes "disabled"
+   * from "enabled but empty" so the save at the end of the run happens only
+   * when a store actually exists.
+   */
+  private checkCache: CheckCacheStore | null = null;
+  private cacheActive = false;
+  /**
+   * `--since` scoping: `null` = not scoped (full check / fallback); a set =
+   * modules with changed files since the ref, which are FORCE re-verified
+   * (cache bypassed); every other module relies on the fail-closed cache.
+   */
+  private sinceModules: Set<string> | null = null;
+
   constructor(flags: SyncFlags, options?: SyncEngineOptions) {
     this.partialConfig = flags;
     this.options = options;
@@ -121,6 +147,133 @@ export class SyncEngine {
     if (result.error) {
       this.failures.push({ row, message: result.error.message });
     }
+  }
+
+  // === Incremental `--check` helpers (issue #907) ==========================
+
+  /**
+   * Initialize the incremental-check state for THIS run: the input-hash
+   * cache (only on an eligible `--check` run) and the `--since` scope. Both
+   * fail closed — any anomaly disables the optimization or widens the scope
+   * to a full check; neither can ever shrink the work being verified below
+   * what its own verification supports.
+   */
+  private async initIncrementalCheck(): Promise<void> {
+    this.checkCache = null;
+    this.cacheActive = false;
+    this.sinceModules = null;
+    const {
+      logger,
+      dryRun,
+      mode,
+      check,
+      since,
+      force,
+      forceRoot,
+      only,
+    } = this.partialConfig;
+
+    // `--since` without `--check` cannot scope anything (a real sync must
+    // regenerate every module) — say so instead of silently ignoring it.
+    if (since && check !== true) {
+      logger.warn("--since requires --check — ignored");
+    }
+
+    // Cache eligibility (dispatch §2.B): --check only, self-regen dry-run,
+    // never under force/forceRoot/--only (they change per-file outcomes, so
+    // a cached skip could diverge from the real result), never on a
+    // manifest-missing run.
+    if (mode !== "self-regen" || !dryRun || check !== true) return;
+    if (force || forceRoot || (only && only.length > 0)) {
+      logger.debug(
+        "sync-check cache disabled: --force/--force-root/--only change per-file outcomes",
+      );
+    } else if (!this.manifestMissing) {
+      try {
+        const store = await loadCheckCache({
+          workspaceRoot: this.workspaceRoot,
+          logger,
+          toolchainVersion: resolveToolchainVersion(),
+          manifestHash: computeManifestHash(this.manifest),
+          globalInputs: await computeGlobalInputs(this.workspaceRoot),
+        });
+        this.checkCache = store;
+        this.cacheActive = true;
+      } catch (err) {
+        // Fail closed: a cache that cannot even be loaded costs nothing —
+        // the run proceeds as a full check.
+        logger.warn(
+          `sync-check cache unavailable (full check): ${err instanceof Error ? err.message : err}`,
+        );
+        this.checkCache = null;
+      }
+    }
+
+    if (since && !this.manifestMissing) {
+      const moduleNames = (this.manifest.bounded_contexts ?? [])
+        .map((m) => m?.name)
+        .filter((n): n is string => typeof n === "string" && n.length > 0);
+      const scope = await resolveSinceScope({
+        gitRef: since,
+        workspaceRoot: this.workspaceRoot,
+        moduleNames,
+        logger,
+      });
+      if (scope.kind === "full") {
+        // Fail closed (dispatch §2.A): a ref error widens to a full check,
+        // it never skips work.
+        logger.warn(
+          `--since ${JSON.stringify(since)}: falling back to a full check — ${scope.reason}`,
+        );
+      } else {
+        this.sinceModules = new Set(scope.modules);
+        logger.info(
+          `--since ${JSON.stringify(since)}: re-verifying ${scope.modules.length} changed module(s), cache-guarding the rest`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Reconstruct per-generator results from a validated cache entry, or
+   * `null` when the module must run its generators for real: cache disabled,
+   * the module is in the `--since` affected set (forced re-verification), no
+   * entry survived validation, or the entry lacks any requested bucket.
+   */
+  private async lookupCachedBuckets(
+    moduleName: string,
+    keys: readonly string[],
+  ): Promise<Record<string, GeneratorResult> | null> {
+    if (!this.cacheActive || !this.checkCache) return null;
+    if (this.sinceModules?.has(moduleName)) return null;
+    const entry = await this.checkCache.lookup(moduleName);
+    if (!entry) return null;
+    const out: Record<string, GeneratorResult> = {};
+    for (const key of keys) {
+      const buckets: CacheGeneratorBuckets | undefined = entry.generators[key];
+      if (!buckets) return null; // incomplete entry — run the real generators
+      const rebuilt = createEmptyResult();
+      rebuilt.unchanged.push(...buckets.unchanged);
+      rebuilt.skipped.push(...buckets.skipped);
+      out[key] = rebuilt;
+    }
+    this.getConfig().logger.debug(
+      `check cache hit for ${moduleName}: skipping ${keys.join(", ")}`,
+    );
+    return out;
+  }
+
+  /**
+   * Record a module's clean, converged generator results into the cache.
+   * Only zero-drift units are accepted (check-cache enforces it); a dirty or
+   * failed unit is simply not cached and will re-run next time.
+   */
+  private async recordModuleCache(
+    moduleName: string,
+    generators: Record<string, GeneratorResult>,
+  ): Promise<void> {
+    if (!this.checkCache) return;
+    await this.checkCache.record(this.workspaceRoot, moduleName, generators);
   }
 
   private async ensureDirectories(): Promise<GeneratorResult> {
@@ -186,6 +339,33 @@ export class SyncEngine {
       ) {
         logger.warn(
           `Skipping invalid module name (potential path traversal): ${moduleName}`,
+        );
+        continue;
+      }
+
+      // Issue #907: a validated cache entry replays the module's exact
+      // converged buckets instead of re-running all seven generators (and
+      // the ts-morph port analysis inside stubs). The entry only exists for
+      // zero-drift units whose every recorded input/output hash still
+      // matches, so the replay is byte-equivalent to the full pass — and
+      // `--since`-affected modules bypass it entirely.
+      const cached = await this.lookupCachedBuckets(moduleName, [
+        "Barrels",
+        "package.json",
+        "tsconfig.json",
+        "ESLint",
+        "Stubs",
+        "Codecs",
+      ]);
+      if (cached) {
+        mergeResult(barrels, cached["Barrels"] ?? createEmptyResult());
+        mergeResult(pkgs, cached["package.json"] ?? createEmptyResult());
+        mergeResult(tsconfigs, cached["tsconfig.json"] ?? createEmptyResult());
+        mergeResult(eslint, cached["ESLint"] ?? createEmptyResult());
+        mergeResult(stubs, cached["Stubs"] ?? createEmptyResult());
+        mergeResult(codecs, cached["Codecs"] ?? createEmptyResult());
+        logger.info(
+          `Skipping cached generators for module: ${moduleName} (check cache)`,
         );
         continue;
       }
@@ -256,6 +436,22 @@ export class SyncEngine {
       mergeResult(eslint, eslintResult);
       mergeResult(stubs, stubResult);
       mergeResult(codecs, codecResult);
+
+      // Issue #907: persist the module's converged buckets. check-cache
+      // refuses anything with a planned mutation or an error, so this only
+      // writes zero-drift entries. tsconfig + src/index are recorded as ONE
+      // bucket (they share the "tsconfig.json" summary row).
+      const tsconfigBucket = createEmptyResult();
+      mergeResult(tsconfigBucket, tsResult);
+      mergeResult(tsconfigBucket, srcIndexResult);
+      await this.recordModuleCache(moduleName, {
+        Barrels: barrelResult,
+        "package.json": pkgResult,
+        "tsconfig.json": tsconfigBucket,
+        ESLint: eslintResult,
+        Stubs: stubResult,
+        Codecs: codecResult,
+      });
     }
 
     return {
@@ -452,14 +648,28 @@ export class SyncEngine {
         );
       }
       const moduleDir = path.join(this.workspaceRoot, "packages", moduleName);
-      logger.info(`Generating codec tests for module: ${moduleName}`);
-      const codecTestResult = await generateCodecTests(
-        moduleDir,
-        moduleName,
-        config,
-        this.report,
-      );
-      this.noteFailure("CodecTests", codecTestResult);
+      // Issue #907: cache replay for the CodecTests bucket, same fail-closed
+      // discipline as generateCoreArtifacts.
+      const cachedCodecTests = await this.lookupCachedBuckets(moduleName, [
+        "CodecTests",
+      ]);
+      let codecTestResult: GeneratorResult;
+      if (cachedCodecTests) {
+        codecTestResult =
+          cachedCodecTests["CodecTests"] ?? createEmptyResult();
+      } else {
+        logger.info(`Generating codec tests for module: ${moduleName}`);
+        codecTestResult = await generateCodecTests(
+          moduleDir,
+          moduleName,
+          config,
+          this.report,
+        );
+        this.noteFailure("CodecTests", codecTestResult);
+        await this.recordModuleCache(moduleName, {
+          CodecTests: codecTestResult,
+        });
+      }
       mergeResult(codecTests, codecTestResult);
     }
     return codecTests;
@@ -483,6 +693,11 @@ export class SyncEngine {
     // not carry run-1 failures into run-2's summary.
     this.failures = [];
     this.manifestMissing = false;
+    // Incremental-check state is per-run too (a reused engine must never
+    // consult a previous run's cache verdicts).
+    this.checkCache = null;
+    this.cacheActive = false;
+    this.sinceModules = null;
 
     logger.info(
       dryRun ? "[DRY-RUN MODE] Starting sync..." : "Starting sync...",
@@ -547,6 +762,12 @@ export class SyncEngine {
         manifest: this.manifest,
         journal: this.journal,
       } as const;
+
+      // Issue #907: initialize the incremental-check cache and the --since
+      // scope AFTER the manifest is loaded (both key off it), BEFORE any
+      // generator runs. Fail-closed: any anomaly disables the cache or
+      // widens the scope to a full check.
+      await this.initIncrementalCheck();
 
       if (!dryRun && mode === "self-regen") {
         lockFile = new LockFile(this.workspaceRoot);
@@ -630,13 +851,29 @@ export class SyncEngine {
         ) {
           continue;
         }
-        const moduleDir = path.join(this.workspaceRoot, "packages", moduleName);
-        const pass2 = await generateBarrels(
-          moduleDir,
-          this.fullConfig,
-          this.report,
-        );
-        this.noteFailure("Barrels", pass2);
+        // Issue #907: the pass-2 barrel re-walk is replayed from the cache
+        // for modules whose entry validates; otherwise it runs as before.
+        // mergeBarrelPasses collapses the identical pass-1/pass-2 unchanged
+        // records the same way it does for two real passes.
+        const cachedBarrels = await this.lookupCachedBuckets(moduleName, [
+          "Barrels",
+        ]);
+        let pass2: GeneratorResult;
+        if (cachedBarrels) {
+          pass2 = cachedBarrels["Barrels"] ?? createEmptyResult();
+        } else {
+          const moduleDir = path.join(
+            this.workspaceRoot,
+            "packages",
+            moduleName,
+          );
+          pass2 = await generateBarrels(
+            moduleDir,
+            this.fullConfig,
+            this.report,
+          );
+          this.noteFailure("Barrels", pass2);
+        }
         mergeResult(secondPassBarrels, pass2);
       }
       const barrels = mergeBarrelPasses(firstPassBarrels, secondPassBarrels);
@@ -742,6 +979,30 @@ export class SyncEngine {
         const formatted = value === null ? "skipped" : `${value}ms`;
         logger.info(`• ${label} : ${formatted}`);
       }
+      // Issue #907: persist the cache AFTER the run completed — entries were
+      // only recorded from clean, verified module buckets, and a run that
+      // throws below (or before this point) never writes. `--check`-only:
+      // checkCache is non-null only on an eligible run.
+      // checkCache is non-null only on an eligible run. (Local alias: the
+      // per-run `this.checkCache = null` reset above narrows the property,
+      // so the truthiness test must go through a widened local.)
+      const cache = this.checkCache as CheckCacheStore | null;
+      if (cache) {
+        const keepModules = new Set(
+          (this.manifest.bounded_contexts ?? [])
+            .map((m) => m?.name)
+            .filter(
+              (n): n is string =>
+                typeof n === "string" &&
+                n.length > 0 &&
+                !n.includes("..") &&
+                !n.includes("/") &&
+                !n.startsWith("."),
+            ),
+        );
+        await cache.save(this.workspaceRoot, logger, keepModules);
+      }
+
       return runSummary;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unknown sync error";

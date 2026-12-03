@@ -89,6 +89,24 @@ export interface SyncFlags {
    * the explicit opt-in to write a preview report.
    */
   report?: string;
+  /**
+   * `--check` (CI drift gate): the CLI resolves it to dryRun AND sets this
+   * marker. Only a `--check` run may consult or persist the incremental
+   * input-hash cache (issue #907) — plain `--dry-run` previews never touch
+   * the cache, and real runs never do (they must regenerate regardless).
+   * Optional so hand-built test configs keep working; the engine treats an
+   * unset `check` as `false`.
+   */
+  check?: boolean;
+  /**
+   * `--since <git-ref>`: scope a `--check` run to the bounded contexts with
+   * changed files since the ref. Any resolution failure (bad ref, missing
+   * git, non-git directory, parse error) or a change touching global config
+   * (`.architecture/**`, root config, `apps/**`, unknown packages) fails
+   * CLOSED to a full check — never a skipped-work "converged". Ignored
+   * outside `--check`.
+   */
+  since?: string;
   logger: LoggerPort;
 }
 
@@ -144,6 +162,27 @@ export function parseArgs(rawArgs: string[]): SyncFlags {
       case "--allow-dirty":
         flags.allowDirty = true;
         break;
+
+      case "--check":
+        // Mirror the CLI boundary: --check implies dry-run. The `check`
+        // marker additionally unlocks the incremental input-hash cache
+        // (issue #907) — plain --dry-run never touches the cache.
+        flags.check = true;
+        flags.dryRun = true;
+        break;
+
+      // Same lenient shape as --report (review #315): a malformed optional
+      // flag warns instead of dying — parseArgs serves programmatic/test
+      // callers; the commander front door hard-errors on a missing value.
+      case "--since": {
+        const next = args[i + 1];
+        if (next !== undefined && !next.startsWith("-")) {
+          flags.since = args[++i];
+        } else {
+          flags.logger.warn("--since requires a git ref argument — ignored");
+        }
+        break;
+      }
 
       // Lenient on a missing value (warn + skip) where the commander front
       // door hard-errors on `--report <path>` — deliberate divergence:
