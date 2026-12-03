@@ -76,7 +76,15 @@ const GENERATOR_KEYS: ReadonlySet<string> = new Set(CHECK_CACHE_GENERATOR_KEYS);
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 /** Per-module walk budget (files + dirs) before an entry is refused. */
-const MAX_MODULE_FILES = 20_000;
+export const MAX_MODULE_FILES = 20_000;
+
+/**
+ * Sentinel stored for a global input that EXISTS but could not be read.
+ * It is neither `null` (absent) nor a sha256, so it can never equal a
+ * persisted header value — any unreadable global input fails the header
+ * gate and forces a full check (FIX 2).
+ */
+export const GLOBAL_INPUT_UNREADABLE = "unreadable";
 /** Per-bucket path budget before an entry is refused. */
 const MAX_BUCKET_PATHS = 20_000;
 /** Per-module name bound. */
@@ -130,7 +138,11 @@ export function computeManifestHash(manifest: unknown): string {
 
 /**
  * Hash the root config files that influence generated output. A `null` value
- * means "absent on disk" and must compare equal to a later absent file.
+ * means "absent on disk" and must compare equal to a later absent file. Any
+ * READ ERROR on an existing file (permissions, EISDIR, transient I/O) is NOT
+ * absence: it stores the {@link GLOBAL_INPUT_UNREADABLE} sentinel, which can
+ * never match a persisted `null` or hash — a previously-absent-then-unreadable
+ * global input therefore always discards the cache and forces a full check.
  */
 export async function computeGlobalInputs(
   workspaceRoot: string,
@@ -139,11 +151,25 @@ export async function computeGlobalInputs(
   for (const rel of GLOBAL_INPUT_FILES) {
     try {
       result[rel] = sha256Hex(await fs.readFile(path.join(workspaceRoot, rel)));
-    } catch {
-      result[rel] = null;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      result[rel] = code === "ENOENT" ? null : GLOBAL_INPUT_UNREADABLE;
     }
   }
   return result;
+}
+
+/** The result of a module-directory scan, with an explicit completeness flag. */
+export interface ModuleScan {
+  records: Record<string, CacheFileRecord>;
+  /**
+   * `false` when the walk could NOT see the whole tree: a `readdir` failure
+   * anywhere, or the {@link MAX_MODULE_FILES} budget being exhausted. An
+   * incomplete scan is UNCACHEABLE — `record` refuses it and validation
+   * fails closed — because a file beyond the cutoff could change without
+   * ever appearing in a saved or validation scan (FIX 1).
+   */
+  complete: boolean;
 }
 
 /**
@@ -156,22 +182,29 @@ export async function computeGlobalInputs(
 export async function scanModuleDir(
   workspaceRoot: string,
   moduleName: string,
-): Promise<Record<string, CacheFileRecord>> {
+): Promise<ModuleScan> {
   const moduleRoot = path.join(workspaceRoot, "packages", moduleName);
   const modulePrefix = `packages/${moduleName}/`;
   const records: Record<string, CacheFileRecord> = {};
   const EXCLUDED = new Set(["node_modules", ".turbo", "dist", "coverage"]);
   let count = 0;
+  let complete = true;
 
   const walk = async (dir: string, rel: string): Promise<void> => {
+    if (!complete) return;
     let entries;
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
     } catch {
-      return; // unreadable/missing dir — partial view, validation decides
+      // unreadable/missing dir — a partial view can never be cached
+      complete = false;
+      return;
     }
     for (const entry of entries) {
-      if (count >= MAX_MODULE_FILES) return;
+      if (count >= MAX_MODULE_FILES) {
+        complete = false; // truncated walk — an uncacheable partial scan
+        return;
+      }
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         if (EXCLUDED.has(entry.name)) continue;
@@ -200,7 +233,7 @@ export async function scanModuleDir(
   };
 
   await walk(moduleRoot, "");
-  return records;
+  return { records, complete };
 }
 
 /**
@@ -409,7 +442,9 @@ export class CheckCacheStore {
     entry: CacheModuleEntry,
   ): Promise<CacheModuleEntry | null> {
     try {
-      const current = await scanModuleDir(this.workspaceRoot, moduleName);
+      const scan = await scanModuleDir(this.workspaceRoot, moduleName);
+      if (!scan.complete) return null; // partial view — fail closed (FIX 1)
+      const current = scan.records;
       for (const [rel, hash] of Object.entries(entry.outputs)) {
         const rec = current[rel];
         if (!rec || rec.kind !== "file" || rec.hash !== hash) {
@@ -471,7 +506,14 @@ export class CheckCacheStore {
     }
 
     try {
-      const scanned = await scanModuleDir(workspaceRoot, moduleName);
+      const scan = await scanModuleDir(workspaceRoot, moduleName);
+      if (!scan.complete) return null; // partial view — uncacheable (FIX 1)
+      const scanned = scan.records;
+      // FIX 3: per-generator recording calls (core buckets first, then the
+      // CodecTests pass) must MERGE into the module entry, not overwrite it —
+      // an overwrite would drop the core buckets and force them to re-run on
+      // every warm cache, forever defeating the acceleration.
+      const existing = this.data.modules[moduleName];
       const outputs: Record<string, string> = {};
       const inputs: Record<string, CacheFileRecord> = {};
       const outputSet = new Set<string>();
@@ -504,11 +546,33 @@ export class CheckCacheStore {
         if (outputSet.has(rel) || inputSet.has(rel)) continue;
         inputs[rel] = rec;
       }
+      // Merge the previously-recorded entry (if any): outputs win over
+      // inputs everywhere, since a file recorded as a generated target must
+      // stay one for bucket validation to hold.
+      if (existing) {
+        for (const [rel, hash] of Object.entries(existing.outputs)) {
+          if (!outputSet.has(rel)) {
+            outputs[rel] = hash;
+            outputSet.add(rel);
+          }
+        }
+        for (const [rel, rec] of Object.entries(existing.inputs)) {
+          if (!outputSet.has(rel) && !inputSet.has(rel)) {
+            inputs[rel] = rec;
+            inputSet.add(rel);
+          }
+        }
+        for (const rel of Object.keys(inputs)) {
+          if (outputSet.has(rel)) delete inputs[rel];
+        }
+      }
       if (Object.keys(inputs).length + Object.keys(outputs).length > MAX_MODULE_FILES) {
         return null;
       }
 
-      const bucketMap: Record<string, CacheGeneratorBuckets> = {};
+      const bucketMap: Record<string, CacheGeneratorBuckets> = {
+        ...existing?.generators,
+      };
       for (const [gen, result] of Object.entries(generators)) {
         bucketMap[gen] = {
           unchanged: result.unchanged.map((p) => toRel(p) ?? "").filter(Boolean),

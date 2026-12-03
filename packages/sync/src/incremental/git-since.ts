@@ -82,9 +82,11 @@ const GLOBAL_ROOT_FILES: ReadonlySet<string> = new Set([
  *
  * NUL-separated records; each record is `XY <path>` (two status chars, one
  * space, then the path). Rename/copy records (`R`/`C` in either column) carry
- * the ORIGINAL path as a second NUL-separated token, which is consumed and
- * skipped here (the new path was already recorded; the old path no longer
- * exists on disk).
+ * the ORIGINAL path as a second NUL-separated token; BOTH paths are kept —
+ * the destination (new file) AND the origin (old path). The origin may live
+ * in a package that is not a bounded context (e.g. an uncommitted rename out
+ * of `packages/unknown/...`), and dropping it would silently skip the full
+ * fallback that such a change requires (FIX 4).
  *
  * Throws on a malformed record — the caller fails closed to a full check
  * rather than guess at partial output.
@@ -106,10 +108,12 @@ export function parseStatusPorcelainZ(stdout: string): string[] {
     paths.push(token.slice(3));
     if (xy.includes("R") || xy.includes("C")) {
       // Rename/copy: the NEXT token is the paired original path — consume it
-      // so it is not misread as an independent record.
+      // as a changed path too (it is not an independent record), so scope
+      // mapping sees the origin as well as the destination.
       if (i + 1 >= tokens.length || tokens[i + 1].length === 0) {
         throw new Error("git status rename record without a paired path");
       }
+      paths.push(tokens[i + 1]);
       i++;
     }
   }

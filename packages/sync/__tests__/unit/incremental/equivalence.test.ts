@@ -24,6 +24,10 @@ import { SyncEngine } from "../../../src/sync-engine.js";
 import type { SyncFlags } from "../../../src/config.js";
 import type { SyncRunSummary } from "../../../src/results.js";
 import { buildSyncCheckJson } from "../../../src/commands/sync/check-json.js";
+import {
+  CHECK_CACHE_GENERATOR_KEYS,
+  cacheFilePath,
+} from "../../../src/incremental/check-cache.js";
 
 const silentLogger = {
   error: () => {},
@@ -151,7 +155,11 @@ function git(root: string, ...args: string[]): void {
 
 async function runEngine(
   root: string,
-  opts: { since?: string; real?: boolean } = {},
+  opts: {
+    since?: string;
+    real?: boolean;
+    logger?: SyncFlags["logger"];
+  } = {},
 ): Promise<SyncRunSummary> {
   const flags: SyncFlags = {
     dryRun: !opts.real,
@@ -162,7 +170,7 @@ async function runEngine(
     check: !opts.real,
     since: opts.since,
     mode: "self-regen",
-    logger: silentLogger,
+    logger: opts.logger ?? silentLogger,
   };
   const engine = new SyncEngine(flags, { targetRoot: root, noPreflight: true });
   return engine.run();
@@ -329,6 +337,52 @@ describe("sync --check equivalence: full vs warm-cache vs --since", () => {
     await fs.writeFile(testPath, `${before}// hand-edited\n`);
     await commitDrift(root, "drift: hand-edit generated codec test");
     await expectEquivalence(root, { expectDrift: true });
+  });
+
+  it("a warm cache actually HITS: core generators are not re-run and the persisted entry carries every bucket (FIX 3)", async () => {
+    const root = await createConvergedFixture("hexagen-eq-cache-hit-");
+    // Cold run: populates and persists the cache.
+    await runEngine(root);
+
+    // Warm run with a capturing logger: the engine must log real cache hits
+    // for the core generators AND the CodecTests pass (the latter is a
+    // debug-level line).
+    const infos: string[] = [];
+    const capturing = {
+      ...silentLogger,
+      info: (msg: string) => {
+        infos.push(msg);
+      },
+      debug: (msg: string) => {
+        infos.push(msg);
+      },
+    };
+    await runEngine(root, { logger: capturing });
+    assert.ok(
+      infos.some((m) =>
+        m.includes("Skipping cached generators for module: app (check cache)"),
+      ),
+      `the warm run must hit the cache for the core generators; got:\n${infos.join("\n")}`,
+    );
+    assert.ok(
+      infos.some((m) => m.includes("check cache hit for app: skipping CodecTests")),
+      `the warm run must hit the cache for the CodecTests pass; got:\n${infos.join("\n")}`,
+    );
+
+    // The persisted entry must carry ALL generator buckets — a record that
+    // overwrote instead of merging would leave only the last writer's bucket
+    // and force a permanent warm-cache re-run of the core generators.
+    const persisted = JSON.parse(
+      await fs.readFile(cacheFilePath(root), "utf8"),
+    ) as { modules: Record<string, { generators: Record<string, unknown> }> };
+    const entry = persisted.modules["app"];
+    assert.ok(entry, "the app module must be persisted in the cache");
+    for (const key of CHECK_CACHE_GENERATOR_KEYS) {
+      assert.ok(
+        key in entry.generators,
+        `the persisted entry must carry the "${key}" bucket (have: ${Object.keys(entry.generators).join(", ")})`,
+      );
+    }
   });
 
   it("drift: --since re-verifies the changed module when its sources move", async () => {

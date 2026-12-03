@@ -15,6 +15,8 @@ import path from "node:path";
 import { afterEach, describe, it } from "vitest";
 import {
   CHECK_CACHE_SCHEMA_VERSION,
+  GLOBAL_INPUT_UNREADABLE,
+  MAX_MODULE_FILES,
   CheckCacheStore,
   cacheFilePath,
   computeGlobalInputs,
@@ -436,9 +438,10 @@ describe("scanModuleDir / isSafeRelPath helpers", () => {
       "{}",
     );
     const scanned = await scanModuleDir(ws, "alpha");
-    assert.ok("packages/alpha/src/thing.ts" in scanned);
-    assert.ok(!("packages/alpha/dist/a.js" in scanned));
-    assert.ok(!("packages/alpha/tsconfig.tsbuildinfo" in scanned));
+    assert.ok("packages/alpha/src/thing.ts" in scanned.records);
+    assert.ok(!("packages/alpha/dist/a.js" in scanned.records));
+    assert.ok(!("packages/alpha/tsconfig.tsbuildinfo" in scanned.records));
+    assert.equal(scanned.complete, true);
   });
 
   it("isSafeRelPath rejects traversal, absolute and control-character paths", () => {
@@ -495,5 +498,138 @@ describe("scanModuleDir / isSafeRelPath helpers", () => {
       ws,
     );
     assert.ok(store);
+  });
+
+  it("a global input that exists but is UNREADABLE is never treated as absent (FIX 2)", async () => {
+    const ws = await makeWorkspace();
+    // A directory named like a config file: reading it fails with EISDIR —
+    // a read ERROR, not absence.
+    await fs.rm(path.join(ws, "turbo.json"), { force: true });
+    await fs.mkdir(path.join(ws, "turbo.json"));
+    const inputs = await computeGlobalInputs(ws);
+    assert.equal(inputs["turbo.json"], GLOBAL_INPUT_UNREADABLE);
+    assert.notEqual(inputs["turbo.json"], null);
+
+    // The sentinel can never satisfy the header gate: record + save with the
+    // file absent, then make it unreadable — the reloaded store must discard
+    // everything instead of matching "absent".
+    const store = await load(ws);
+    await store.record(ws, "alpha", {
+      Codecs: {
+        created: [],
+        skipped: [],
+        updated: [],
+        deleted: [],
+        unchanged: [],
+        totalOps: 0,
+      },
+    });
+    await store.save(ws, silentLogger);
+    await fs.rm(path.join(ws, "turbo.json"), { recursive: true, force: true });
+    await fs.mkdir(path.join(ws, "turbo.json"));
+    const reloaded = await load(ws);
+    assert.equal(
+      await reloaded.lookup("alpha"),
+      null,
+      "an unreadable global input must fail the header gate and force a full check",
+    );
+  });
+});
+
+describe("scanModuleDir incompleteness is uncacheable (FIX 1)", () => {
+  it("a walk truncated at MAX_MODULE_FILES flags itself incomplete and record refuses it", async () => {
+    const ws = await makeWorkspace();
+    // Push the module past the per-module walk budget with flat files.
+    const extra = MAX_MODULE_FILES + 1 - 3; // 3 entries already in the fixture
+    const dir = path.join(ws, "packages", "alpha", "bulk");
+    await fs.mkdir(dir, { recursive: true });
+    for (let i = 0; i < extra; i += 500) {
+      await Promise.all(
+        Array.from({ length: Math.min(500, extra - i) }, (_, k) =>
+          fs.writeFile(path.join(dir, `f${i + k}.ts`), "x\n"),
+        ),
+      );
+    }
+
+    const scan = await scanModuleDir(ws, "alpha");
+    assert.equal(
+      scan.complete,
+      false,
+      "a scan truncated at the file budget must be flagged incomplete",
+    );
+    assert.ok(Object.keys(scan.records).length <= MAX_MODULE_FILES);
+
+    const store = await load(ws);
+    const recorded = await store.record(ws, "alpha", {
+      Barrels: {
+        created: [],
+        skipped: [],
+        updated: [],
+        deleted: [],
+        unchanged: [path.join(ws, "packages", "alpha", "src", "index.ts")],
+        totalOps: 0,
+      },
+    });
+    assert.equal(
+      recorded,
+      null,
+      "record must refuse an incomplete scan — it can never be cached",
+    );
+    assert.equal(await store.lookup("alpha"), null);
+  });
+});
+
+describe("CheckCacheStore.record merges generator buckets (FIX 3)", () => {
+  it("a second record call for the same module keeps the first call's buckets", async () => {
+    const ws = await makeWorkspace();
+    const store = await load(ws);
+    const core = await store.record(ws, "alpha", {
+      Barrels: {
+        created: [],
+        skipped: [path.join(ws, "packages", "alpha", "src", "thing.ts")],
+        updated: [],
+        deleted: [],
+        unchanged: [path.join(ws, "packages", "alpha", "src", "index.ts")],
+        totalOps: 0,
+      },
+    });
+    assert.ok(core, "the core record must succeed");
+    const codecTests = await store.record(ws, "alpha", {
+      CodecTests: {
+        created: [],
+        skipped: [],
+        updated: [],
+        deleted: [],
+        unchanged: [],
+        totalOps: 0,
+      },
+    });
+    assert.ok(codecTests, "the CodecTests record must succeed");
+
+    // Same-run view AND the persisted shape: the entry must carry BOTH the
+    // core buckets and CodecTests — an overwrite would strand the core
+    // generators into a permanent warm-cache re-run.
+    const entry = await store.lookup("alpha");
+    assert.ok(entry);
+    assert.deepEqual(Object.keys(entry.generators).sort(), [
+      "Barrels",
+      "CodecTests",
+    ]);
+    assert.equal(entry.generators["Barrels"]?.unchanged.length, 1);
+
+    await store.save(ws, silentLogger);
+    const reloaded = await load(ws);
+    const persisted = await reloaded.lookup("alpha");
+    assert.ok(persisted);
+    assert.deepEqual(Object.keys(persisted.generators).sort(), [
+      "Barrels",
+      "CodecTests",
+    ]);
+    // The bucket's output must still validate against the merged outputs map.
+    assert.equal(
+      persisted.generators["Barrels"]?.unchanged[0],
+      "packages/alpha/src/index.ts",
+    );
+    assert.ok(persisted.outputs["packages/alpha/src/index.ts"]);
   });
 });

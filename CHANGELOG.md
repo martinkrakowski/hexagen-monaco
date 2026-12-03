@@ -26,6 +26,7 @@ unchanged.
 
 - Added `--since <git-ref>` to scope `sync --check` to changed modules with automatic full fallback on global config changes or ref resolution errors (#907).
 - Added a fail-closed input-hash cache for `sync --check` and avoided redundant `ts-morph` port analysis when existing stubs are preserved (#907).
+- Hardened the check cache: incomplete module scans (walk budget exceeded or unreadable directories) and read errors on global config files are never cached or replayed — both fail closed to a full check; per-generator records now merge instead of overwriting, so warm caches actually skip the core generators; and `--since` rename parsing keeps both the origin and destination paths so renames out of non-bounded-context packages trigger the full fallback (#907).
 
 ## 0.17.2
 

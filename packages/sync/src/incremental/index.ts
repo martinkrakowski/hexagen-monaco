@@ -16,6 +16,8 @@ export {
   CHECK_CACHE_GENERATOR_KEYS,
   CHECK_CACHE_MAX_BYTES,
   CHECK_CACHE_SCHEMA_VERSION,
+  GLOBAL_INPUT_UNREADABLE,
+  MAX_MODULE_FILES,
   CheckCacheStore,
   cacheFilePath,
   computeGlobalInputs,
@@ -28,4 +30,5 @@ export {
   type CacheModuleEntry,
   type CheckCacheData,
   type LoadCheckCacheOptions,
+  type ModuleScan,
 } from "./check-cache.js";

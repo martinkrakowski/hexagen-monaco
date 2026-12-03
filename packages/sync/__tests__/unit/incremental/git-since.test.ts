@@ -145,6 +145,29 @@ describe("resolveSinceScope — scoped mapping", () => {
     const result = await resolve(repo, "HEAD", ["alpha"]);
     assert.deepEqual(result, { kind: "scoped", modules: [] });
   });
+
+  it("an uncommitted rename OUT of a non-bounded-context package falls back to a full check (the origin path must survive parsing)", async () => {
+    const repo = await makeGitRepo();
+    // Track a file in a package that is NOT a bounded context, then stage a
+    // rename into a known context. `git status -z` emits the destination and
+    // the origin as a paired record; dropping the origin would scope the run
+    // to `alpha` alone and hide the unknown-package deletion.
+    await fs.mkdir(path.join(repo, "packages", "unknown"), { recursive: true });
+    await fs.writeFile(path.join(repo, "packages", "unknown", "x.ts"), "x\n");
+    execFileSync("git", ["-C", repo, "add", "-A"]);
+    execFileSync("git", ["-C", repo, "commit", "-qm", "unknown baseline"]);
+    await fs.mkdir(path.join(repo, "packages", "alpha"), { recursive: true });
+    execFileSync("git", [
+      "-C",
+      repo,
+      "mv",
+      "packages/unknown/x.ts",
+      "packages/alpha/y.ts",
+    ]);
+
+    const result = await resolve(repo, "HEAD", ["alpha"]);
+    expectFull(result, /packages\/unknown/);
+  });
 });
 
 describe("resolveSinceScope — global invalidation triggers (full fallback)", () => {
@@ -313,11 +336,16 @@ describe("porcelain -z parsers", () => {
     assert.throws(() => parseDiffNameOnlyZ("a.ts\0\0b.ts\0"));
   });
 
-  it("parses status records and consumes rename pairs", () => {
+  it("parses status records keeping BOTH rename paths (destination and origin)", () => {
     const out = parseStatusPorcelainZ(
       "?? new.ts\0 M edited.ts\0R  renamed.ts\0original.ts\0",
     );
-    assert.deepEqual(out, ["new.ts", "edited.ts", "renamed.ts"]);
+    assert.deepEqual(out, [
+      "new.ts",
+      "edited.ts",
+      "renamed.ts",
+      "original.ts",
+    ]);
   });
 
   it("throws on malformed status records", () => {
