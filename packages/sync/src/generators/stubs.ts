@@ -265,9 +265,42 @@ export async function generateStubs(
       // `subdir` comes RESOLVED from the emission plan (package-root-relative,
       // configured or conventional `src/...` folder included) — see A2.
       const filePath = path.join(moduleDir, subdir, filename);
+
+      // Issue #907: adapter/use-case content costs a ts-morph analysis
+      // (analyzePortFile instantiates a Project on every memo miss). When
+      // the stub ALREADY exists on disk, writeStubFile returns "skipped"
+      // without ever using the generated content — so under a normal
+      // (non-force-root) run the whole analysis is wasted work. Probe the
+      // target first and skip content generation entirely; writeStubFile
+      // still owns the outcome (its own stat, debug log and report record),
+      // so the emitted result is identical. --force-root keeps the old
+      // behavior verbatim, and an out-of-scope target skips through
+      // writeStubFile's own --only gate exactly as before.
+      let skipContentGeneration = false;
+      if (
+        (kind === "adapter" || kind === "useCase") &&
+        !config.forceRoot &&
+        isInScope(filePath, config)
+      ) {
+        try {
+          await fs.stat(filePath);
+          skipContentGeneration = true;
+        } catch (err) {
+          if (
+            !(err instanceof Error) ||
+            (err as NodeJS.ErrnoException).code !== "ENOENT"
+          ) {
+            throw err;
+          }
+        }
+      }
+
       let content: string;
 
-      if (kind === "adapter" || kind === "useCase") {
+      if (skipContentGeneration) {
+        // Never used: writeStubFile returns "skipped" for an existing stub.
+        content = "";
+      } else if (kind === "adapter" || kind === "useCase") {
         // The related port is an out-port for adapters, an in-port for use-cases;
         // resolve its naming template so its declared names can be normalized the
         // same way its files are (see tryAnalyzeRelatedPort).

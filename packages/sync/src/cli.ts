@@ -75,6 +75,10 @@ function buildProgram(): Command {
       "--json",
       "With --check: print one JSON summary line on stdout (schemaVersion 1); every log line goes to stderr",
     )
+    .option(
+      "--since <ref>",
+      "With --check: verify only the bounded contexts with files changed since a git ref (diff vs the ref plus uncommitted/untracked files). Any ref-resolution failure or change to global config (.architecture/**, root config, apps/**, unknown packages) falls back to a full check.",
+    )
     .option("--force", "Overwrite non-generated files in packages")
     .option(
       "--force-root",
@@ -111,6 +115,8 @@ function buildProgram(): Command {
         forceRoot: options.forceRoot ?? false,
         allowDirty: options.allowDirty ?? false,
         strict: options.strict ?? false,
+        check,
+        since: options.since as string | undefined,
         only: options.only as string[] | undefined,
         report: options.report as string | undefined,
         mode: "self-regen" as const,
