@@ -1016,6 +1016,6 @@ The source `packages/sync/package.json` is never mutated by this process.
 
 ## License
 
-Licensed under the Source-Available Evaluation License. See [LICENSE](./LICENSE).
+Licensed under the Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2). See [LICENSE](./LICENSE). Versions published before this change keep the licence they were released under.
 
 The Hexagen-Monaco name is a trademark of Krakowski Cloud Solutions, LLC.

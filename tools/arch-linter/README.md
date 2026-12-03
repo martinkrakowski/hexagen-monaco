@@ -268,6 +268,6 @@ cleanly and is treated as a legitimate empty config, not an error.
 
 ## License
 
-Licensed under the Functional Source License, Version 1.1, Apache 2.0 Future License (FSL-1.1-Apache-2.0). See [LICENSE](./LICENSE). Internal use — including commercial internal use — is permitted; competing use is not. Each published version converts to Apache-2.0 two years after it is made available. Published tarballs ≤0.9.0 remain under the evaluation license forever.
+Licensed under the Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2). See [LICENSE](./LICENSE). Internal use, including commercial internal use, is permitted; competing use is not. Each published version converts to Apache-2.0 two years after it is made available. Versions published before this change keep the licence they were released under.
 
 The Hexagen-Monaco name is a trademark of Krakowski Cloud Solutions, LLC.

@@ -3,7 +3,7 @@
   "version": "0.17.2",
   "type": "module",
   "description": "Hexagen add-on template system — registry, question engine, file emitter, and dependency resolution",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "UNLICENSED",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {

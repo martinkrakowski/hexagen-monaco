@@ -1,7 +1,7 @@
 # ADR-0061: Three-Layer Fair-Source License Split
 
 **Date:** 2026-08-17
-**Status:** Superseded by ADR-0066 (2026-08-23) — see the amendment at the end of this document
+**Status:** Superseded by ADR-0066 (2026-08-23), itself superseded by ADR-0073 (2026-12-03) — see the amendment at the end of this document
 **Type:** Licensing
 **Runbook ID:** D-1
 **Relates to:** ADR-0060 (D-3 — business, the prerequisite), ADR-0062 (D-2 public copy), [`2026-08-17-fde-gtm-development-runbook.md`](../../docs/planning/2026-08-17-fde-gtm-development-runbook.md) Phase −1 D-1, [`2026-08-17-positioning-plan-independent-review.md`](../../docs/planning/2026-08-17-positioning-plan-independent-review.md) §7 and §8

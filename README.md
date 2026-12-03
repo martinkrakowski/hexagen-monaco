@@ -5,8 +5,9 @@
 # Hexagen-Monaco <br> Governance Engine for Human and Agentic Systems
 
 [![Architectural Integrity Check](https://github.com/martinkrakowski/hexagen-monaco/actions/workflows/sync-integrity.yml/badge.svg)](https://github.com/martinkrakowski/hexagen-monaco/actions/workflows/sync-integrity.yml)
-[![License: FSL-1.1-Apache-2.0 (wedge)](<https://img.shields.io/badge/License-FSL--1.1--Apache--2.0%20(wedge)-blue.svg>)](./tools/arch-linter/LICENSE)
-[![License: Source-Available (platform)](<https://img.shields.io/badge/License-Source--Available%20(platform)-orange.svg>)](./LICENSE)
+[![License: FSL-1.1-ALv2 (toolchain)](<https://img.shields.io/badge/License-FSL--1.1--ALv2%20(toolchain)-blue.svg>)](./tools/arch-linter/LICENSE)
+[![License: Apache-2.0 (schemas)](<https://img.shields.io/badge/License-Apache--2.0%20(schemas)-blue.svg>)](./docs/kernel/LICENSE)
+[![License: Proprietary (platform)](<https://img.shields.io/badge/License-Proprietary%20(platform)-orange.svg>)](./LICENSE)
 
 **Architecture should compile**
 
@@ -411,13 +412,15 @@ Generation stays. If you installed the CLI to scaffold Hexagonal monorepos, that
 
 ## License
 
-Hexagen-Monaco is a three-layer product (ADR-0061, ADR-0066).
+Hexagen-Monaco is licensed in three tiers (ADR-0073). [`LICENSING.md`](./LICENSING.md) maps every package to its licence.
 
-**Wedge.** `@hexagen-monaco/arch-linter` and the future adopt / bootstrap / report commands and CI action are licensed under the [Functional Source License, Version 1.1, Apache 2.0 Future License](./tools/arch-linter/LICENSE) (FSL-1.1-Apache-2.0; SPDX identifier `FSL-1.1-ALv2`). Internal use — including commercial internal use — is permitted. Offering a competing product or service on the wedge is not. Each published version converts to Apache-2.0 two years after it is made available.
+**Command-line toolchain.** `@hexagen-monaco/sync`, `@hexagen-monaco/arch-linter`, the ontology compiler and the MCP server are licensed under the [Functional Source License, Version 1.1, ALv2 Future License](./tools/arch-linter/LICENSE) (SPDX identifier `FSL-1.1-ALv2`). Internal use, including commercial internal use, is permitted. Offering a competing product or service on them is not. Each version converts to Apache-2.0 two years after it is made available.
 
-**Platform.** `@hexagen-monaco/sync` (the generator), the web app, staged generation, hosted history, and the agent-constraint pack remain proprietary under the [Source-Available Evaluation License](./LICENSE). New packages default to this license unless they are deliberately placed in the wedge.
+**Contract schemas.** The JSON schemas in [`docs/kernel`](./docs/kernel/LICENSE) are licensed under Apache-2.0.
 
-Already-published npm tarballs at version 0.9.0 and earlier stay on the evaluation license forever. From 0.11.0, the wedge packages ship under FSL-1.1-Apache-2.0.
+**Platform and generator packs.** The web app, hosted services and generator packs are proprietary; all rights reserved.
+
+Versions published before this change keep the licence they were released under.
 
 The **Hexagen-Monaco** name is a trademark of Krakowski Cloud Solutions, LLC and is independent of the code licenses.
 
