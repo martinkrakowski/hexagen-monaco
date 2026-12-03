@@ -2,6 +2,8 @@
 
 ## Status
 
+**Superseded by ADR-0073 (2026-12-03).**
+
 Accepted. **Supersedes ADR-0061** on wedge membership: that ADR placed
 `packages/sync` in the wedge under FSL; this one keeps it proprietary. The
 supersession was not recorded in either document until 2026-08-23, during

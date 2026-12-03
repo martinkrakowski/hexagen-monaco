@@ -1,6 +1,7 @@
 {
   "name": "@hexagen/mcp-server",
   "version": "0.17.2",
+  "license": "FSL-1.1-ALv2",
   "private": true,
   "type": "module",
   "main": "dist/index.js",

@@ -3,7 +3,7 @@
   "version": "0.17.2",
   "type": "module",
   "description": "HexaGen Sync Engine — Generate and sync modular monorepos",
-  "license": "UNLICENSED",
+  "license": "FSL-1.1-ALv2",
   "engines": {
     "node": ">=22.7.0"
   },

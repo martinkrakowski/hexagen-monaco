@@ -1,40 +1,23 @@
-This is the proprietary platform license for Hexagen-Monaco (the web
-application, hosted services, `@hexagen-monaco/sync`, and any package that
-does not carry its own LICENSE file). The fair-source wedge is
-`@hexagen-monaco/arch-linter` only; it is licensed separately under
-FSL-1.1-Apache-2.0 (SPDX identifier FSL-1.1-ALv2) -- see
-`tools/arch-linter/LICENSE` (ADR-0066).
+Hexagen-Monaco
 
-KRAKOWSKI CLOUD SOLUTIONS LLC - SOURCE-AVAILABLE EVALUATION LICENSE
+Copyright 2026 Krakowski Cloud Solutions, LLC. All rights reserved.
 
-Copyright (c) 2026 Krakowski Cloud Solutions, LLC
-All rights reserved.
+This file covers the Hexagen-Monaco web application, the hosted services,
+the generator packs and every other part of this repository that does not
+carry a LICENSE file of its own. Those parts are proprietary. No licence to
+use, copy, modify or distribute them is granted by this file or by their
+presence in this repository.
 
-1. GRANT OF LICENSE
-Krakowski Cloud Solutions, LLC ("Licensor") grants you a non-exclusive, non-transferable, worldwide, royalty-free limited license to download, view, modify, 
-and compile the source code of this software ("Software") strictly for the following purposes:
+Parts of this repository are licensed separately, each by the LICENSE file
+in its own directory:
 
-  a. Personal or internal evaluation.
-  b. Non-commercial academic research.
-  c. Local testing and development that is not connected to a commercial production environment.
+  - FSL-1.1-ALv2 (Functional Source License, Version 1.1, ALv2 Future
+    License): the command-line toolchain, in packages/sync, tools/arch-linter,
+    packages/ontology and packages/mcp-server.
+  - Apache-2.0: the contract schemas, in docs/kernel.
 
-2. RESTRICTIONS
-Without prior written commercial authorization from the Licensor, you may NOT:
-  a. Deploy, execute, or utilize the Software in any commercial production environment.
-  b. Use the Software to provide a commercial service, SaaS, or managed service to third parties.
-  c. Distribute, sublicense, or sell the Software or derivative works based on the Software.
-  d. Remove or alter any copyright, trademark, or other proprietary notices from the Software.
+LICENSING.md maps every package to its licence. Versions published before
+this arrangement keep the licence they were released under.
 
-3. COMMERCIAL LICENSING
-For use in a production environment, commercial deployments, or access to enterprise features, a separate commercial license must be purchased from Krakowski Cloud Solutions, LLC.
-
-4. OWNERSHIP
-This is a license agreement and not an agreement for sale. The Licensor reserves all rights not expressly granted to you in this License. 
-The Software and all intellectual property rights therein are owned exclusively by Krakowski Cloud Solutions, LLC.
-
-5. DISCLAIMER OF WARRANTY
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, 
-INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. 
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, 
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+The Hexagen-Monaco name is a trademark of Krakowski Cloud Solutions, LLC and
+is independent of the licences above.
