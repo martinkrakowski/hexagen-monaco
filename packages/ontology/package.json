@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/ontology",
-  "version": "0.17.3",
+  "version": "0.17.4",
   "license": "FSL-1.1-ALv2",
   "description": "Domain ontology contract, AST and boundary codec",
   "main": "dist/index.js",

@@ -9,7 +9,7 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
-## Unreleased
+## 0.17.4
 
 **Codec generators accept up to 256 ports per context.** The per-context and per-direction port bounds (`MAX_PORTS_PER_CONTEXT`, `MAX_PORTS_PER_DIRECTION`) were 64, which made `sync:check` fail for a context declaring 79 application in-ports. Both are now 256 and remain hard bounds: a longer list is still refused.
 

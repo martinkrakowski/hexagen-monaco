@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/sync",
-  "version": "0.17.3",
+  "version": "0.17.4",
   "type": "module",
   "description": "HexaGen Sync Engine — Generate and sync modular monorepos",
   "license": "FSL-1.1-ALv2",
