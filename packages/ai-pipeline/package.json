@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/ai-pipeline",
-  "version": "0.17.2",
+  "version": "0.17.3",
   "license": "UNLICENSED",
   "description": "NL-to-DomainCommand parser and intent processing for AI-driven architecture modification",
   "main": "dist/index.js",

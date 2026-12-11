@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/core-domain",
-  "version": "0.17.2",
+  "version": "0.17.3",
   "license": "UNLICENSED",
   "description": "Deterministic semantic kernel - MVK contracts and rule execution manifests",
   "main": "dist/index.js",

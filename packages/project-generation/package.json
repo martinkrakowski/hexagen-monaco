@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/project-generation",
-  "version": "0.17.2",
+  "version": "0.17.3",
   "license": "UNLICENSED",
   "main": "dist/index.js",
   "source": "./src/index.ts",
