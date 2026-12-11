@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/mcp-server",
-  "version": "0.17.3",
+  "version": "0.17.4",
   "license": "FSL-1.1-ALv2",
   "private": true,
   "type": "module",
