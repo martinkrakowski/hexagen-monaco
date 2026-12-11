@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/shared",
-  "version": "0.17.2",
+  "version": "0.17.3",
   "type": "module",
   "description": "HexaGen shared types and utilities",
   "license": "UNLICENSED",
