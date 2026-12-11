@@ -13,6 +13,8 @@ is the guard working, not a fault to bypass.
 
 **Licensing for new versions.** The command-line toolchain (`sync`, `arch-linter`, the ontology compiler, the MCP server) is licensed under FSL-1.1-ALv2, the contract schemas under Apache-2.0, and the platform and generator packs are proprietary. Versions published before this change keep the licence they were released under. See `LICENSING.md` and ADR-0073.
 
+**`hexagen arch validate` honours `ARCH_LINTER_TIMEOUT_MS`.** It used a fixed 30 s budget, so a loaded host ended the linter early and reported that nothing was checked. It now uses the same budget as `hexagen sync` (default 60 s).
+
 ## 0.17.2
 
 **Tightened emitted codec bounds and runtime module validation.** Emitted string and array bounds use the same upper limits as the generated sample synthesis, `codec.runtimeModule` accepts only a package specifier, and error messages bound how much of a key or kind they repeat. The generated codec test pins one refusal reason for a Proxy.
