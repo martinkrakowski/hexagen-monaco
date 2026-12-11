@@ -14,7 +14,10 @@ import { describe, expect, it, afterEach } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { generateCodecs } from "../../src/generators/codecs.js";
+import {
+  generateCodecs,
+  MAX_PORTS_PER_DIRECTION,
+} from "../../src/generators/codecs.js";
 import { SyncEngine } from "../../src/sync-engine.js";
 import type { SyncConfig } from "../../src/config.js";
 import type { Manifest } from "../../src/types/manifest.js";
@@ -382,6 +385,53 @@ describe("generateCodecs — emission and traversal", () => {
     // Contractless port was skipped without error.
     expect(result.created.some((p) => p.includes("NoContracts"))).toBe(false);
     expect(result.created.some((p) => p.includes("Notify"))).toBe(false);
+  });
+
+  it("refuses more than MAX_PORTS_PER_DIRECTION ports in one direction with BOUNDS_EXCEEDED and emits nothing", async () => {
+    fixtureRoot = await createFixture(["alpha"]);
+    const ports = Array.from(
+      { length: MAX_PORTS_PER_DIRECTION + 1 },
+      (_v, i) => ({
+        name: `op-${i}`,
+        contracts: { request: REQUEST_SCHEMA },
+      }),
+    );
+    expect(MAX_PORTS_PER_DIRECTION).toBe(256);
+    const result = await generateCodecs(
+      path.join(fixtureRoot, "packages", "alpha"),
+      "alpha",
+      makeConfig(
+        fixtureRoot,
+        makeManifest({ inPorts: ports }),
+        createSpyLogger(),
+      ),
+    );
+    expectErrCode(result, "BOUNDS_EXCEEDED");
+    expect((result.error as Error).message).toContain(
+      "layers.application.ports.in",
+    );
+    expect(result.created).toEqual([]);
+    expect(result.totalOps).toBe(0);
+  });
+
+  it("accepts 79 ports in one direction and emits one codec per port", async () => {
+    fixtureRoot = await createFixture(["alpha"]);
+    const ports = Array.from({ length: 79 }, (_v, i) => ({
+      name: `op-${i}`,
+      contracts: { request: REQUEST_SCHEMA },
+    }));
+    const result = await generateCodecs(
+      path.join(fixtureRoot, "packages", "alpha"),
+      "alpha",
+      makeConfig(
+        fixtureRoot,
+        makeManifest({ inPorts: ports }),
+        createSpyLogger(),
+      ),
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.created).toHaveLength(79);
+    expect(result.totalOps).toBe(79);
   });
 
   it("refuses sparse arrays with holes, accessor getters, and throwing Proxy traps in manifest ports with HOSTILE_INPUT", async () => {

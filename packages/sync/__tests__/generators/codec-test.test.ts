@@ -217,6 +217,7 @@ describe("generateCodecTests refusals", () => {
       makeConfig(workspaceRoot, makeManifest({ inPorts: ports })),
     );
     assert.equal(result.error, undefined);
+    assert.equal(result.created.length, 79);
   });
 
   // ---------------------------------------------------------------------------
@@ -488,6 +489,10 @@ describe("generateCodecTests refusals", () => {
       ),
     );
     expectGenErrCode(hugeResult, "HOSTILE_INPUT");
+    assert.match(
+      (hugeResult.error as Error).message,
+      /MAX_PORTS_PER_CONTEXT|ports/,
+    );
 
     // Prototype-polluting key (own "__proto__" via JSON.parse).
     const polluting = JSON.parse(
