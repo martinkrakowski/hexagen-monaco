@@ -8,7 +8,7 @@
 // array-likes are refused, and bounds are enforced before iterating.
 //
 // Cost bound: O(C + P * N) — MAX_BOUNDED_CONTEXTS=64 contexts, at most
-// MAX_PORTS_PER_DIRECTION=64 ports per direction, and MAX_TOTAL_NODES=512
+// MAX_PORTS_PER_DIRECTION=256 ports per direction, and MAX_TOTAL_NODES=512
 // schema nodes per port contract.
 
 import fs from "node:fs/promises";
@@ -52,7 +52,7 @@ const isProxyDetector: IsProxyDetector = types.isProxy;
 
 /** Hard traversal bounds for the manifest walk (see header cost bound). */
 export const MAX_BOUNDED_CONTEXTS = 64;
-export const MAX_PORTS_PER_DIRECTION = 64;
+export const MAX_PORTS_PER_DIRECTION = 256;
 
 export async function generateCodecs(
   moduleDir: string,

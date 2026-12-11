@@ -108,7 +108,7 @@ export class CodecTestGeneratorError extends Error {
 }
 
 /** Hard traversal bounds (see the module-header cost bounds). */
-export const MAX_PORTS_PER_CONTEXT = 64;
+export const MAX_PORTS_PER_CONTEXT = 256;
 export const MAX_BOUNDED_CONTEXTS = 64;
 export const MAX_SAMPLE_CONTRACT_DEPTH = 8;
 export const MAX_CONTRACT_FIELDS = 64;

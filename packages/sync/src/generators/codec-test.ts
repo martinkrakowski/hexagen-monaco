@@ -17,7 +17,7 @@
 // production tsconfig (`include: ["src/**/*"]`) never see it, while Vitest
 // and tsconfig.test.json execute and typecheck it.
 //
-// Cost bound: O(contexts × ports × schema nodes) — at most 64 contexts, 64
+// Cost bound: O(contexts × ports × schema nodes) — at most 64 contexts, 256
 // ports per direction, and the synthesizer's own global node/byte budgets
 // per contract; `moduleName`, port names and `runtimeModule` are validated
 // against path traversal / control characters BEFORE any `path.join` or
