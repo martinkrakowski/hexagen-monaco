@@ -15,6 +15,12 @@ const execPromise = promisify(exec);
 export const DEFAULT_ARCH_LINTER_TIMEOUT_MS = 60_000;
 
 /**
+ * Default budget for `hexagen arch validate`, which runs standalone and often
+ * on a loaded host where the linter alone can take close to a minute.
+ */
+export const DEFAULT_ARCH_VALIDATE_TIMEOUT_MS = 300_000;
+
+/**
  * Resolves the arch-linter exec timeout. Honours a positive, finite
  * ARCH_LINTER_TIMEOUT_MS override; falls back to the default for unset or
  * malformed values. Never returns a zero/negative budget — child_process
@@ -22,12 +28,11 @@ export const DEFAULT_ARCH_LINTER_TIMEOUT_MS = 60_000;
  */
 export function resolveLinterTimeoutMs(
   env: NodeJS.ProcessEnv = process.env,
+  fallback: number = DEFAULT_ARCH_LINTER_TIMEOUT_MS,
 ): number {
   const raw = env.ARCH_LINTER_TIMEOUT_MS;
   const parsed = raw === undefined ? NaN : Number(raw);
-  return Number.isFinite(parsed) && parsed > 0
-    ? parsed
-    : DEFAULT_ARCH_LINTER_TIMEOUT_MS;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 /**

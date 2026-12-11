@@ -13,7 +13,7 @@ is the guard working, not a fault to bypass.
 
 **Licensing for new versions.** The command-line toolchain (`sync`, `arch-linter`, the ontology compiler, the MCP server) is licensed under FSL-1.1-ALv2, the contract schemas under Apache-2.0, and the platform and generator packs are proprietary. Versions published before this change keep the licence they were released under. See `LICENSING.md` and ADR-0073.
 
-**`hexagen arch validate` honours `ARCH_LINTER_TIMEOUT_MS`.** It used a fixed 30 s budget, so a loaded host ended the linter early and reported that nothing was checked. It now uses the same budget as `hexagen sync` (default 60 s).
+**`hexagen arch validate` honours `ARCH_LINTER_TIMEOUT_MS`.** It used a fixed 30 s budget, so a loaded host ended the linter early and reported that nothing was checked. It now honours `ARCH_LINTER_TIMEOUT_MS` as `hexagen sync` does, and its default is 300 s (arch validate default 300 s; sync stays at 60 s).
 
 ## 0.17.2
 

@@ -38,7 +38,7 @@ vi.mock("../../../src/commands/shared/project-root.js", () => ({
 
 const { validateCommand } =
   await import("../../../src/commands/arch/validate.js");
-const { DEFAULT_ARCH_LINTER_TIMEOUT_MS } =
+const { DEFAULT_ARCH_LINTER_TIMEOUT_MS, resolveLinterTimeoutMs } =
   await import("../../../src/linter.js");
 
 const LINE =
@@ -74,11 +74,15 @@ describe("arch validate linter timeout", () => {
     assert.equal(process.exitCode, 0);
   });
 
-  it("arch validate default timeout is 60000 (the same default as sync)", async () => {
+  it("arch validate default timeout is 300000", async () => {
     vi.stubEnv("ARCH_LINTER_TIMEOUT_MS", undefined);
     await validateCommand({ json: true });
+    assert.equal(execState.calls[0]!.opts.timeout, 300_000);
+  });
+
+  it("sync's default timeout is still 60000", () => {
     assert.equal(DEFAULT_ARCH_LINTER_TIMEOUT_MS, 60_000);
-    assert.equal(execState.calls[0]!.opts.timeout, 60_000);
+    assert.equal(resolveLinterTimeoutMs({}), 60_000);
   });
 
   // Sync does not treat a malformed value as a usage error: it falls back to
@@ -89,7 +93,7 @@ describe("arch validate linter timeout", () => {
       execState.calls = [];
       vi.stubEnv("ARCH_LINTER_TIMEOUT_MS", raw);
       await validateCommand({ json: true });
-      assert.equal(execState.calls[0]!.opts.timeout, 60_000, `raw=${raw}`);
+      assert.equal(execState.calls[0]!.opts.timeout, 300_000, `raw=${raw}`);
     }
   });
 

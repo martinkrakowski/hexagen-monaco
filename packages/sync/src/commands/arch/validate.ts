@@ -4,7 +4,10 @@ import {
   archLinterCommand,
   resolveArchLinterBin,
 } from "../../arch-linter-bin.js";
-import { resolveLinterTimeoutMs } from "../../linter.js";
+import {
+  DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
+  resolveLinterTimeoutMs,
+} from "../../linter.js";
 import { findProjectRoot } from "../shared/project-root.js";
 import {
   classifyLintRun,
@@ -45,8 +48,11 @@ export async function validateCommand(
         // classification reads the JSON line; the rendering reads stderr.
         const result = await execAsync(archLinterCommand(bin) + " --json", {
           cwd: workspaceRoot,
-          // Same budget as `hexagen sync` (ARCH_LINTER_TIMEOUT_MS, default 60 s).
-          timeout: resolveLinterTimeoutMs(),
+          // ARCH_LINTER_TIMEOUT_MS as for `hexagen sync`; arch validate default 300 s.
+          timeout: resolveLinterTimeoutMs(
+            process.env,
+            DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
+          ),
           maxBuffer: 32 * 1024 * 1024,
         });
         linterExit = 0;
