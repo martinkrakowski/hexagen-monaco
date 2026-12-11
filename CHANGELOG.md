@@ -11,6 +11,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+**Codec generators accept up to 256 ports per context.** The per-context and per-direction port bounds (`MAX_PORTS_PER_CONTEXT`, `MAX_PORTS_PER_DIRECTION`) were 64, which made `sync:check` fail for a context declaring 79 application in-ports. Both are now 256 and remain hard bounds: a longer list is still refused.
+
 ## 0.17.3
 
 **Licensing for new versions.** The command-line toolchain (`sync`, `arch-linter`, the ontology compiler, the MCP server) is licensed under FSL-1.1-ALv2, the contract schemas under Apache-2.0, and the platform and generator packs are proprietary. Versions published before this change keep the licence they were released under. See `LICENSING.md` and ADR-0073.

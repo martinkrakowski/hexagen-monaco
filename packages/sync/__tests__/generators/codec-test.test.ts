@@ -29,6 +29,7 @@ import { types } from "node:util";
 import { generateCodecTests } from "../../src/generators/codec-test.js";
 import {
   CodecTestGeneratorError,
+  MAX_PORTS_PER_CONTEXT,
   synthesizeValidSample,
 } from "../../src/domain/services/codec-sample-synthesizer.js";
 import { SyncEngine } from "../../src/sync-engine.js";
@@ -203,6 +204,20 @@ describe("generateCodecTests refusals", () => {
       expectGenErrCode(result, "MALFORMED_CONTRACT");
       assert.equal(result.totalOps, 0, "a refusal plans zero ops");
     }
+  });
+
+  it("accepts a context declaring 79 application in-ports", async () => {
+    const ports = Array.from({ length: 79 }, (_v, i) => ({
+      name: `op-${i}`,
+      contracts: { request: SIMPLE_REQUEST },
+    }));
+    const result = await generateCodecTests(
+      modulePath,
+      moduleName,
+      makeConfig(workspaceRoot, makeManifest({ inPorts: ports })),
+    );
+    assert.equal(result.error, undefined);
+    assert.equal(result.created.length, 79);
   });
 
   // ---------------------------------------------------------------------------
@@ -459,9 +474,12 @@ describe("generateCodecTests refusals", () => {
     }
 
     // Huge length on an input array (ports list beyond MAX_PORTS_PER_CONTEXT).
-    const manyPorts = Array.from({ length: 65 }, (_v, i) => ({
-      name: `p${i}`,
-    }));
+    const manyPorts = Array.from(
+      { length: MAX_PORTS_PER_CONTEXT + 1 },
+      (_v, i) => ({
+        name: `p${i}`,
+      }),
+    );
     const hugeResult = await generateCodecTests(
       modulePath,
       moduleName,
@@ -471,6 +489,10 @@ describe("generateCodecTests refusals", () => {
       ),
     );
     expectGenErrCode(hugeResult, "HOSTILE_INPUT");
+    assert.match(
+      (hugeResult.error as Error).message,
+      /MAX_PORTS_PER_CONTEXT|ports/,
+    );
 
     // Prototype-polluting key (own "__proto__" via JSON.parse).
     const polluting = JSON.parse(
