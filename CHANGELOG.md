@@ -15,6 +15,8 @@ is the guard working, not a fault to bypass.
 
 **New optional manifest key: `monorepo.license`.** It sets the `license` field of the generated `package.json` files (root, packages and built-in apps). `private` stays `true`, and a `license` a package already has is kept. Without the key the generated files are unchanged.
 
+**New Next.js apps start at `^15.5.31`.** The built-in app template declared `^15.0.0`. The major version is the same, and the `package.json` of an existing app is left alone.
+
 **The generated `.gitignore` covers more.** New projects also ignore private keys and credential files, SQLite files, `*.tsbuildinfo`, `next-env.d.ts`, all local Yarn state, test reports, tool caches, editor files, `.worktrees/`, personal agent settings and `SYNC-MIGRATION-REPORT.md`. `.npmrc`, `.crt` certificates and shared `.vscode` settings stay visible. A `.pem` file is ignored even when it holds a public certificate; add a `!` line to commit one. An existing `.gitignore` is never changed without `--force-root`, and a `rootFiles.gitignore` template in the manifest still replaces the whole file. A project with the old generated file sees the difference as drift under `sync --check --check-root` until it adopts the new one or sets that template.
 
 ## 0.19.0

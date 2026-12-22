@@ -138,7 +138,11 @@ describe("apps", () => {
         "package.json name uses {system}/{appName}",
       );
       const deps = pkg.dependencies as Record<string, string>;
-      assert.ok(deps.next, "next.js dependency present");
+      assert.equal(
+        deps.next,
+        "^15.5.31",
+        "next.js dependency declares the current lower bound",
+      );
       assert.ok(deps.react, "react dependency present");
       // Build-verify regression: without the React type defs the template's own
       // `tsc --noEmit` typecheck fails ("Could not find a declaration file for

@@ -22,7 +22,7 @@ const NEXTJS_PACKAGE_JSON_TEMPLATE = `{
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "next": "^15.0.0",
+    "next": "^15.5.31",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
