@@ -15,6 +15,8 @@ is the guard working, not a fault to bypass.
 
 **New optional manifest key: `monorepo.license`.** It sets the `license` field of the generated `package.json` files (root, packages and built-in apps). `private` stays `true`, and a `license` a package already has is kept. Without the key the generated files are unchanged.
 
+**New Next.js apps start at `^15.5.31`.** The built-in app template declared `^15.0.0`. The major version is the same, and the `package.json` of an existing app is left alone.
+
 ## 0.19.0
 
 Exit codes are unchanged, and JSON output only gained keys. A project that passes with 0.18.0 passes with this version, with one exception: `hexagen-lint --strict-assumptions` now also counts module loads in the domain layer that no rule can judge, such as `import(name)`. A project that uses that flag and has such a call exits 1 until it is changed.
