@@ -102,6 +102,11 @@ export interface ArchInvariantsConfig {
 
 export interface MonorepoConfig {
   packageManager?: string;
+  /**
+   * `license` for generated package.json files (an SPDX expression,
+   * `UNLICENSED`, or `SEE LICENSE IN <file>`). Absent = no `license` field.
+   */
+  license?: string;
   linker?: string;
   buildTool?: string;
   workspaces?: string[];

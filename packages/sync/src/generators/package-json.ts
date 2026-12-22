@@ -8,6 +8,7 @@ import {
   type GeneratorResult,
 } from "../results.js";
 import { isInScope, safeWriteFileAtomic } from "../fs-utils.js";
+import { resolveLicense } from "./license.js";
 import {
   expandDependsOn,
   resolveScope,
@@ -49,6 +50,8 @@ export async function generatePackageJson(
     : "generated-project";
   const dependsOnDeps = context ? expandDependsOn(context, scope) : {};
 
+  const license = config.manifest ? resolveLicense(config.manifest) : undefined;
+
   const pkgPath = path.join(modulePath, "package.json");
 
   const dependencies: Record<string, string> = {
@@ -61,6 +64,7 @@ export async function generatePackageJson(
     name: `@${scope}/${moduleName}`,
     version: "0.1.0",
     private: true,
+    ...(license === undefined ? {} : { license }),
     type: "module",
     main: "dist/index.js",
     types: "dist/index.d.ts",

@@ -52,6 +52,24 @@ npx hexagen sync
 
 Consult `npx hexagen arch --help` for the full list of manifest operations.
 
+### License in generated `package.json` files
+
+Generated `package.json` files are `"private": true` and carry no `license`
+field. To add one, set the optional `monorepo.license` key in the manifest to an
+SPDX expression, `UNLICENSED`, or `SEE LICENSE IN <file>`:
+
+```yaml
+monorepo:
+  license: Apache-2.0
+```
+
+It is written to the root, every `packages/*` and every `apps/*` `package.json`;
+`private` stays `true`. A `license` that a package already has is kept. In an
+existing project, `hexagen sync` adds it to `packages/*` only: the root file and
+app files are yours after generation, so add the field there by hand. A template
+of your own (`monorepo.rootFiles.packageJson`, or an app framework's
+`packageJson`) is written as it is.
+
 ### Machine-readable output
 
 `hexagen arch validate --json` prints exactly one JSON line on stdout, with the

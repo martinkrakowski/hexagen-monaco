@@ -9,6 +9,10 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
+## Unreleased
+
+**New optional manifest key: `monorepo.license`.** It sets the `license` field of the generated `package.json` files (root, packages and built-in apps). `private` stays `true`, and a `license` a package already has is kept. Without the key the generated files are unchanged.
+
 ## 0.19.0
 
 Exit codes are unchanged, and JSON output only gained keys. A project that passes with 0.18.0 passes with this version, with one exception: `hexagen-lint --strict-assumptions` now also counts module loads in the domain layer that no rule can judge, such as `import(name)`. A project that uses that flag and has such a call exits 1 until it is changed.
