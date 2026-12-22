@@ -32,6 +32,7 @@ import { runReportCommand } from "./commands/report/index.js";
 import { resolveToolchainVersion } from "./toolchain-version.js";
 import type { SyncRunSummary } from "./results.js";
 import { buildSyncCheckJson } from "./commands/sync/check-json.js";
+import { describeProtectedRoot } from "./commands/sync/protected-root.js";
 import type { LoggerPort } from "@hexagen/shared";
 
 function createLogger(toStderr = false): LoggerPort {
@@ -76,6 +77,10 @@ function buildProgram(): Command {
       "--json",
       "With --check: print one JSON summary line on stdout (schemaVersion 1); every log line goes to stderr",
     )
+    .option(
+      "--check-root",
+      "With --check: also exit non-zero when a protected root file (turbo.json, tsconfig.base.json, .gitignore, .architecture/invariants/*, …) differs from the generated content. Writes nothing.",
+    )
     .option("--force", "Overwrite non-generated files in packages")
     .option(
       "--force-root",
@@ -103,6 +108,12 @@ function buildProgram(): Command {
       const json = options.json ?? false;
       if (json && !check) {
         console.error("--json is only supported together with --check.");
+        process.exitCode = 2;
+        return;
+      }
+      const checkRoot = options.checkRoot ?? false;
+      if (checkRoot && !check) {
+        console.error("--check-root is only supported together with --check.");
         process.exitCode = 2;
         return;
       }
@@ -146,6 +157,11 @@ function buildProgram(): Command {
           );
           process.exitCode = 1;
         }
+        const protectedRoot = summary.protectedRoot ?? [];
+        if (check && !summary.manifestMissing && protectedRoot.length > 0) {
+          console.error(describeProtectedRoot(protectedRoot, checkRoot));
+          if (checkRoot) process.exitCode = 1;
+        }
       } catch (err) {
         const message =
           err instanceof Error ? err.message : "Unknown fatal error";
@@ -156,7 +172,9 @@ function buildProgram(): Command {
 
       if (json) {
         process.stdout.write(
-          JSON.stringify(buildSyncCheckJson(summary, fatalMessage)) + "\n",
+          JSON.stringify(
+            buildSyncCheckJson(summary, fatalMessage, { checkRoot }),
+          ) + "\n",
         );
       }
     });

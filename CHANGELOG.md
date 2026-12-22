@@ -11,6 +11,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+**New: `hexagen sync --check --check-root`.** `sync --check` does not count a difference in a protected root file (`turbo.json`, `tsconfig.base.json`, `.gitignore`, `.architecture/invariants/*` and the others `sync` never overwrites) as drift, because projects may edit them. With `--check-root`, off by default, such a difference exits 1. Nothing is written. Without the flag the exit code is unchanged, the check now ends with a note that names the files, and the JSON line gains `protectedRoot`.
+
 **New optional manifest key: `monorepo.license`.** It sets the `license` field of the generated `package.json` files (root, packages and built-in apps). `private` stays `true`, and a `license` a package already has is kept. Without the key the generated files are unchanged.
 
 ## 0.19.0

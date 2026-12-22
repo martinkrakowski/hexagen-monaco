@@ -69,6 +69,9 @@ const TSCONFIG = path.join(PACKAGE_ROOT, "tsconfig.json");
  * Lane HX2 (2026-11-02): added `DriftAction`, `DriftFile` and
  * `buildDriftFiles` — the per-file drift report backing the new `files` key
  * of `sync --check --json`. Additive; the schema version stays 1.
+ *
+ * 2026-12-22: added `ProtectedRootFile`, the entry type of
+ * `SyncRunSummary.protectedRoot` (`sync --check --check-root`).
  */
 const EXPECTED_PUBLIC_SURFACE: readonly string[] = [
   "AclDefinition",
@@ -98,6 +101,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly string[] = [
   "PlaneType",
   "PortDefinition",
   "PortOwnershipRecord",
+  "ProtectedRootFile",
   "Relationship",
   "RelationshipPattern",
   "RelationshipRole",

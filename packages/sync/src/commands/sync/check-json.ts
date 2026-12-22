@@ -1,4 +1,8 @@
-import type { DriftFile, SyncRunSummary } from "../../results.js";
+import type {
+  DriftFile,
+  ProtectedRootFile,
+  SyncRunSummary,
+} from "../../results.js";
 
 /**
  * Schema version of the machine-readable line `hexagen sync --check --json`
@@ -11,10 +15,10 @@ export const SYNC_CHECK_JSON_SCHEMA_VERSION = 1;
 export type SyncCheckStatus = "converged" | "drift" | "could-not-run";
 
 /**
- * The one JSON line `hexagen sync --check --json` writes to stdout. Ten
- * keys, `files` last, documented in this order; `pending`, `errors`,
- * `manifestMissing`, `timingsMs` and `files` are `null` only on the fatal
- * path, where no summary exists to report. On the non-fatal paths `files`
+ * The one JSON line `hexagen sync --check --json` writes to stdout. Eleven
+ * keys, `protectedRoot` last, documented in this order; `pending`, `errors`,
+ * `manifestMissing`, `timingsMs`, `files` and `protectedRoot` are `null` only
+ * on the fatal path, where no summary exists to report. On the non-fatal paths `files`
  * is an array (empty when converged), sorted and workspace-relative.
  */
 export interface SyncCheckJson {
@@ -48,6 +52,18 @@ export interface SyncCheckJson {
    * path. `[]` when converged.
    */
   files: DriftFile[] | null;
+  /**
+   * Protected root files that differ from the generated output, sorted, or
+   * `null` on the fatal path. Listed with or without `--check-root`; only that
+   * flag makes them `drift`. Never counted in `pending`, which is what a plain
+   * `sync` would change.
+   */
+  protectedRoot: ProtectedRootFile[] | null;
+}
+
+export interface SyncCheckJsonOptions {
+  /** `--check-root`: a differing protected root file is `drift`. */
+  checkRoot?: boolean;
 }
 
 /**
@@ -60,7 +76,8 @@ export interface SyncCheckJson {
  *    `null`, `reason` = the error message (or "sync produced no summary");
  * 2. `manifestMissing` → `could-not-run`, `reason` "manifest not found";
  * 3. `errors > 0` → `could-not-run`, `reason` "<n> generator failure(s)";
- * 4. `totalOps > 0` → `drift`;
+ * 4. `totalOps > 0`, or `checkRoot` and a differing protected root file →
+ *    `drift`;
  * 5. otherwise → `converged`.
  *
  * `exitCode` is the process exit code: `0` only for `converged`, `1`
@@ -70,6 +87,7 @@ export interface SyncCheckJson {
 export function buildSyncCheckJson(
   summary: SyncRunSummary | undefined,
   fatalMessage: string | undefined,
+  options: SyncCheckJsonOptions = {},
 ): SyncCheckJson {
   if (summary === undefined || fatalMessage !== undefined) {
     return {
@@ -83,6 +101,7 @@ export function buildSyncCheckJson(
       reason: fatalMessage ?? "sync produced no summary",
       timingsMs: null,
       files: null,
+      protectedRoot: null,
     };
   }
 
@@ -97,6 +116,8 @@ export function buildSyncCheckJson(
     total: summary.totalOps,
   };
 
+  const protectedRoot = summary.protectedRoot ?? [];
+
   if (summary.manifestMissing) {
     return {
       schemaVersion: SYNC_CHECK_JSON_SCHEMA_VERSION,
@@ -109,6 +130,7 @@ export function buildSyncCheckJson(
       reason: "manifest not found",
       timingsMs,
       files: summary.files ?? [],
+      protectedRoot,
     };
   }
 
@@ -124,10 +146,12 @@ export function buildSyncCheckJson(
       reason: `${summary.errors} generator failure(s)`,
       timingsMs,
       files: summary.files ?? [],
+      protectedRoot,
     };
   }
 
-  if (summary.totalOps > 0) {
+  const rootDrift = options.checkRoot === true && protectedRoot.length > 0;
+  if (summary.totalOps > 0 || rootDrift) {
     return {
       schemaVersion: SYNC_CHECK_JSON_SCHEMA_VERSION,
       command: "sync --check",
@@ -139,6 +163,7 @@ export function buildSyncCheckJson(
       reason: null,
       timingsMs,
       files: summary.files ?? [],
+      protectedRoot,
     };
   }
 
@@ -153,5 +178,6 @@ export function buildSyncCheckJson(
     reason: null,
     timingsMs,
     files: summary.files ?? [],
+    protectedRoot,
   };
 }

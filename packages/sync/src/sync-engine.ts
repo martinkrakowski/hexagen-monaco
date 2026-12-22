@@ -32,6 +32,7 @@ import {
   buildDriftFiles,
   createEmptyResult,
   type GeneratorResult,
+  type ProtectedRootFile,
   type SyncRunSummary,
 } from "./results.js";
 import type { Manifest } from "./types/manifest.js";
@@ -42,6 +43,7 @@ import {
   type GeneratorResults,
   mergeResult,
   mergeBarrelPasses,
+  buildProtectedRootFiles,
 } from "./sync-engine-helpers.js";
 import {
   findWorkspaceRoot,
@@ -541,11 +543,13 @@ export class SyncEngine {
       this.manifestMissing = loaded.manifestMissing;
       validateManifest(this.manifest, this.partialConfig);
 
+      const protectedRoot: ProtectedRootFile[] = [];
       this.fullConfig = {
         ...this.partialConfig,
         workspaceRoot: this.workspaceRoot,
         manifest: this.manifest,
         journal: this.journal,
+        protectedRoot,
       } as const;
 
       if (!dryRun && mode === "self-regen") {
@@ -681,6 +685,7 @@ export class SyncEngine {
         runSummary.totalOps += r.totalOps;
       }
       runSummary.files = buildDriftFiles(rows, this.workspaceRoot);
+      runSummary.protectedRoot = buildProtectedRootFiles(protectedRoot);
 
       if (mode === "self-regen") {
         const linterStart = Date.now();

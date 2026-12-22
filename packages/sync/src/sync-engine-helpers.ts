@@ -1,4 +1,8 @@
-import { createEmptyResult, type GeneratorResult } from "./results.js";
+import {
+  createEmptyResult,
+  type GeneratorResult,
+  type ProtectedRootFile,
+} from "./results.js";
 
 export interface GeneratorResults {
   rootFiles: GeneratorResult;
@@ -105,4 +109,23 @@ export function mergeBarrelPasses(
     combined.summary = secondPass.summary;
   }
   return combined;
+}
+
+/**
+ * A deleted SETUP.md is the documented end state of a one-time bootstrap doc,
+ * so its absence is not a difference anybody has to repair.
+ */
+const DELETABLE_ROOT_FILES: ReadonlySet<string> = new Set(["SETUP.md"]);
+
+/** Normalize, filter, de-duplicate and sort the recorded protected root files. */
+export function buildProtectedRootFiles(
+  recorded: readonly ProtectedRootFile[],
+): ProtectedRootFile[] {
+  const byPath = new Map<string, ProtectedRootFile>();
+  for (const { path: filePath, action } of recorded) {
+    const relPath = filePath.replaceAll("\\", "/");
+    if (action === "create" && DELETABLE_ROOT_FILES.has(relPath)) continue;
+    byPath.set(relPath, { path: relPath, action });
+  }
+  return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
 }

@@ -70,6 +70,17 @@ export interface DriftFile {
 }
 
 /**
+ * One protected root file whose content differs from the generated output (or
+ * that is missing), as recorded by `safeWriteFileAtomic`. A plain `sync` never
+ * changes these files, so they are not drift ops; `sync --check --check-root`
+ * is the opt-in that fails on them.
+ */
+export interface ProtectedRootFile {
+  path: string;
+  action: "create" | "update";
+}
+
+/**
  * Run-level aggregate returned by `SyncEngine.run()` (PR-B2). Counts sum every
  * generator's buckets; `totalOps` is the number of actual (real run) or planned
  * (--dry-run) mutations — creates + updates + deletes. A converged tree
@@ -123,6 +134,13 @@ export interface SyncRunSummary {
    * workspace-relative. Absent when built without the engine's rows.
    */
   files?: DriftFile[];
+  /**
+   * Protected root files that differ from the generated output, sorted by path
+   * and workspace-relative. Never part of `totalOps` or `files`: a plain
+   * `sync` leaves them alone. Empty under `--force-root`, where they are
+   * ordinary ops.
+   */
+  protectedRoot?: ProtectedRootFile[];
 }
 
 /**
