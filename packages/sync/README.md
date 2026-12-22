@@ -101,6 +101,77 @@ pending change is `"drift"`; otherwise `"converged"`. `exitCode` is `0` only
 for `converged`, and `1` otherwise — the exit codes are unchanged. `--json`
 without `--check` is a usage error: exit 2, nothing on stdout.
 
+### Unimplemented scaffolds: `hexagen arch holes`
+
+`hexagen sync` emits ports, use cases, adapters and domain types as scaffolds.
+`hexagen arch holes` lists the ones nobody has implemented yet, with file,
+context and the port or use case they stand for:
+
+```bash
+npx hexagen arch holes                    # list; exit 0
+npx hexagen arch holes --json             # one JSON line on stdout
+npx hexagen arch holes --strict           # refuse any hole; exit 1
+npx hexagen arch holes --update-ceiling   # commit today's count as the ceiling
+npx hexagen arch holes --base origin/main # also refuse a ceiling raised on this branch
+```
+
+A scaffold counts when it still has the `@generated` comment on top **and** its
+body is still what the generator wrote: a method that only refuses, an empty
+port or class, or an untouched template. The words "Not implemented" alone never
+count, so a guard in a finished class, a comment and a refusal in your own words
+are not holes. Tests and test doubles are not read.
+
+- A scaffold body without the `@generated` comment is listed as "not counted":
+  the command cannot tell whether it was left like that on purpose.
+- If your manifest has its own `generator.sync.stubs.templates`, start each with
+  a `// @generated …` comment. A template without one is named in the output,
+  because its stubs cannot be counted.
+- A declared file that does not exist is drift, which `hexagen sync --check`
+  reports.
+
+**The ceiling.** `.architecture/scaffold-ceiling.json` holds the number of holes
+the project accepts for now. With the file present, a higher count exits 1. It
+may only go down: `--update-ceiling` never writes a higher number, and
+`--base <ref>` refuses a ceiling raised or removed since the branch left `<ref>`.
+Without the file, and without `--strict`, holes are listed and nothing fails.
+
+Exit codes: `0` nothing refused, `1` refused (by `--strict`, the ceiling or
+`--base`), `2` could not run (no or a broken manifest or ceiling file, a file
+that does not parse, an unknown ref, a usage error, or no file to read at all).
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "arch holes",
+  "status": "holes",
+  "exitCode": 0,
+  "total": 1,
+  "ceiling": null,
+  "baseCeiling": null,
+  "strict": false,
+  "filesScanned": 42,
+  "holes": [
+    {
+      "file": "packages/billing/src/infrastructure/adapters/LedgerAdapter.adapter.ts",
+      "line": 12,
+      "context": "billing",
+      "kind": "adapter",
+      "name": "LedgerAdapter",
+      "implements": ["LedgerPort"],
+      "members": ["post"],
+      "shape": "refusing-members"
+    }
+  ],
+  "unmarked": [],
+  "templatesWithoutMarker": [],
+  "reason": null
+}
+```
+
+`status` is one of `"clean" | "holes" | "refused" | "could-not-run"`. `holes`
+means there are some and nothing refused them. `reason` is set for `refused` and
+`could-not-run`; the counts and lists are `null` when it could not run.
+
 ### Generator identity
 
 Hexagen-written manifests carry an identity marker: `generator.name: "@hexagen-monaco/sync"`
