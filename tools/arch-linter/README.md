@@ -56,11 +56,18 @@ npx hexagen-lint --update-baseline
 # Explicit ratchet (the default when a baseline file is present).
 # 0.11.0 contract — not on the published 0.9.0 tarball:
 #   --pr-diff           only this PR's new findings vs the base-branch baseline
-#   --base-ref <ref>    git ref for --pr-diff (or GITHUB_BASE_REF)
-#   --staged            only findings on git-staged files
+#   --base-ref <ref>    git ref for --pr-diff (or GITHUB_BASE_REF); a branch, or a full commit hash
+#   --fail-on-loosened  with --pr-diff: exit 1 when the change loosens its own rules
+#   --staged            only findings on git-staged files (a partial check, no verdict)
 #   --json              one machine-readable JSON line on stdout (schemaVersion 1)
 #   --comment-file PATH write a PR comment body (empty when clean)
 npx hexagen-lint --ratchet --pr-diff
+
+# What the verdict rests on: the counts are always printed, this lists the entries
+npx hexagen-lint --assumptions
+
+# Fail (exit 1) when an assumption a project can fix does not hold
+npx hexagen-lint --strict-assumptions
 ```
 
 Each baseline entry may carry optional `reason` and `expires` (`YYYY-MM-DD`).
@@ -90,12 +97,77 @@ over an empty run.
 
 With `--json`, stdout carries exactly one JSON line with these keys, in this
 order: `schemaVersion`, `fresh`, `baselined`, `stale`, `expired`, `introduced`,
-`baselineGrowth`, `filesScanned`. On exit `2` (could not run) no JSON line is
+`baselineGrowth`, `filesScanned`, `assumptions`, `rulesLoosened`, `importForms`. On exit `2` (could not run) no JSON line is
 printed. `schemaVersion` changes only when a key is removed or changes type;
 additive keys keep the version unchanged.
 
 If you also use `@hexagen-monaco/sync`, `hexagen sync` runs the linter for you —
 invoking `hexagen-lint` directly is for standalone or CI checks.
+
+### Rules loosened
+
+A run judges the tree by the rules as they are now, so a change that edits the
+rules is judged by its own edit. Under `--pr-diff` the linter also compares the
+rules with the base ref and lists what they permit that the base's did not:
+
+| `kind`            | Reported when                                                                                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allow-list`      | An entry was added to `global_whitelist`, `package_rules`, `domain_package_allowlist`, a convention's consumers or the marker exclusions, or was widened |
+| `edge-permitted`  | A context gained a `depends_on` target, a context became a shared kernel, or a layer's `allowed_imports` grew                                            |
+| `rule-off`        | An opt-in rule, a convention, a `cannot_import` or a required transport was dropped, or a directory left the domain or application layer                 |
+| `path-excluded`   | An `ignore` pattern was added, or a context left the manifest or moved while its directory is still there                                                |
+| `baseline-growth` | A baseline entry was added, or its expiry was moved later or dropped                                                                                     |
+
+These are not violations and do not change the exit code; a new dependency is
+ordinary work. They are warnings, a section of the `--comment-file` body, and
+`rulesLoosened: { compared, reason, entries }` on the `--json` line, each entry
+with `kind`, `source`, `subject` and `change`. `compared: false` means the
+rule files were not compared, and `reason` says why; baseline entries may still be
+listed. `--fail-on-loosened` exits `1` when the list is not empty.
+
+A base rule file that cannot be read or parsed, or is a link that cannot be
+followed, is a warning and `compared: false`, so the change that repairs it can
+pass. With `--fail-on-loosened` it exits `2`. A base with no manifest had no rules
+to loosen and passes either way. A base ref that git cannot resolve exits `2` in
+both cases, as `--pr-diff` always has.
+
+Entries are compared by effect: reordering, tightening, or moving a grant from
+one list to another reports nothing. Two things are outside the comparison:
+`tsconfig` path mappings, and keys no rule reads. The comparison is with the tip
+of the base ref, so a branch that is behind a base whose rules were tightened
+shows the difference until it is updated.
+
+`classifyRulesLoosened` and `classifyBaselineLoosened` are exported for callers
+that already hold both rule sets.
+
+### What a verdict rests on
+
+Every run prints one `Assumptions:` line with counts, zeros included, and
+`--json` carries the entries under `assumptions`:
+
+| Key                  | What it holds                                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `coverage`           | `full`, or `partial` under `--staged`                                                                                        |
+| `summary`            | The counts on the `Assumptions:` line, without its closing hint                                                              |
+| `baseRef`            | `{ compared, ref }`. With `compared: false`, empty `introduced` / `baselineGrowth` arrays mean "not compared", not "none"    |
+| `baselineAccepted`   | Baseline entries that suppressed a finding in this run, with their `reason` and `expires`                                    |
+| `allowListEntries`   | Every exception `linter-config.yaml` puts in force                                                                           |
+| `rulesOff`           | Opt-in rules that are off, and the config that turns each on                                                                 |
+| `rulesInactive`      | Rules that cannot report anything under the settings in force, and which settings those are                                  |
+| `ruleFilesMissing`   | `layer-rules.yaml` / `linter-config.yaml` when absent, and what applies instead                                              |
+| `unknownConfigKeys`  | Keys in `linter-config.yaml` no rule reads: a typo, or a key at the wrong indent                                             |
+| `moduleRootsMissing` | Modules the manifest declares whose root directory was not found, with the path that was looked for. Also a warning          |
+| `modulesSkipped`     | Checks that did not run for one module, and why                                                                              |
+| `ignoredPaths`       | `layout.yaml` `ignore` patterns with the number of source files each hides. `filesHidden` is the total, counting a file once |
+| `computedImports`    | `import(…)` and `require(…)` calls in the domain layer no rule can judge: a computed path, or a `require` of unknown origin  |
+| `neverChecked`       | Scope left out by a recorded decision: applications, which the generator does not emit                                       |
+| `strict`             | `{ enabled, failures }` for `--strict-assumptions`                                                                           |
+
+None of this changes the exit code by default. A context may be declared before
+its directory exists, so a missing root warns. With `--strict-assumptions` the
+run exits `1` when a module root or a rule file is missing, a config key is
+unknown, a module's check was skipped, or a domain import cannot be judged
+(`computedImports`). Accepted baseline entries, allow-list entries and opt-in rules left off are choices, and never fail.
 
 ---
 
@@ -114,6 +186,44 @@ Reading your manifest and the optional invariant files, the linter enforces:
 
 TypeScript analysis resolves sources via `tsconfig.base.json` at the project
 root.
+
+### Import forms
+
+The import rules above read `import … from "x"` declarations. The same rules, with
+the same grants, are also applied to the other ways a file depends on a module:
+
+- a re-export: `export { a } from "x"`, `export * from "x"`;
+- a dynamic import with a literal path: `import("x")`;
+- a type query: `import("x").T`, `typeof import("x")`;
+- `import a = require("x")` and `require("x")`.
+
+A re-export of a package the context may import is therefore allowed, and a
+finding has the rule id and baseline key an import of the same module would have.
+By default such a finding is a **warning** and an entry in `importForms.findings`
+on the `--json` line, so upgrading does not fail a project that was green. To make
+them violations:
+
+```yaml
+# .architecture/invariants/linter-config.yaml
+import_forms:
+  enforce: true
+```
+
+Then fix them, or accept the existing ones with `--update-baseline`.
+
+A path that is computed (`import(name)`) cannot be judged by any rule. In the
+domain layer such calls are listed under `assumptions.computedImports`, and
+`--strict-assumptions` fails on them. Parentheses, `as`, `satisfies` and `!` around
+a literal path do not make it computed.
+
+`require` is the module loader when it is Node's own or comes from `createRequire`
+of `node:module`, under any import name. A function a project declares itself and
+calls `require` is left out. When its origin is neither, for example a parameter or
+the result of another function, the call is listed like a computed path.
+
+Not read: `module.require`, the loader under another name
+(`const load = createRequire(…)`), a loader called without a name of its own
+(`createRequire(…)("x")`), and paths assembled from constants.
 
 ### Context-declaration accuracy
 

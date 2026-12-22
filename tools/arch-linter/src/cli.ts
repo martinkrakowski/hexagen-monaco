@@ -5,6 +5,11 @@ import * as fs from "fs";
 import { Project } from "ts-morph";
 import path from "node:path";
 import { createConsoleLogger } from "./logger.js";
+import {
+  collectOtherReferences,
+  type ModuleReference,
+  type ReferenceForm,
+} from "./module-references.js";
 import { isFileUnderModule } from "./module-file-scope.js";
 // Manifest validation uses the schema from @hexagen/project-configuration
 // (packages/project-configuration/src/domain/model/manifest-schema/manifest-schema.ts)
@@ -13,9 +18,13 @@ import { isFileUnderModule } from "./module-file-scope.js";
 import { mergeSplitManifest } from "@hexagen/project-configuration/server";
 import type { Manifest } from "@hexagen/sync";
 import type { LinterConfig } from "./subpath-violation.js";
-import { isSubpathViolation } from "./subpath-violation.js";
+import {
+  describeSubpathViolation,
+  isSubpathViolation,
+} from "./subpath-violation.js";
 import {
   buildManifestImportGrants,
+  describeCrossPackageViolation,
   isCrossPackageViolation,
   resolveImportedWorkspace,
 } from "./cross-package-violation.js";
@@ -48,6 +57,7 @@ import {
 } from "./context-declaration-violation.js";
 import type { LayerRules } from "./layer-import-violation.js";
 import {
+  describeLayerImportViolation,
   getLayerAllowedImports,
   importPathSatisfiesLayers,
   isSharedKernelAllowed,
@@ -69,6 +79,7 @@ import {
   parseBaseline,
   partitionAgainstBaseline,
   serializeBaseline,
+  violationKey,
 } from "./ratchet-baseline.js";
 import {
   computePrDiff,
@@ -82,6 +93,22 @@ import {
   showFileAtRef,
   stagedFiles,
 } from "./git-ops.js";
+import { readBaseRules } from "./base-rules.js";
+import {
+  classifyBaselineLoosened,
+  classifyRulesLoosened,
+  resolveWorkspacesDir,
+  type RuleLoosening,
+} from "./rules-loosened.js";
+import {
+  LINTER_CONFIG_FILE,
+  buildVerdictAssumptions,
+  formatAssumptionDetails,
+  formatStrictFailures,
+  type ModuleRootMissing,
+  type ModuleSkip,
+  type RuleFileMissing,
+} from "./verdict-assumptions.js";
 
 const logger = createConsoleLogger(process.argv.includes("--json"));
 
@@ -229,6 +256,20 @@ void RATCHET;
 const STAGED = process.argv.includes("--staged");
 const PR_DIFF = process.argv.includes("--pr-diff");
 const JSON_MODE = process.argv.includes("--json");
+// `--assumptions` prints every entry behind the one-line summary.
+// `--strict-assumptions` fails (exit 1) on the ones a project can fix.
+const SHOW_ASSUMPTIONS = process.argv.includes("--assumptions");
+const STRICT_ASSUMPTIONS = process.argv.includes("--strict-assumptions");
+// Rules this change loosens are reported under `--pr-diff`; failing on them is
+// opt-in. A flag, not a config key: a key would be one more rule the change
+// itself could edit, and a project could never loosen anything on purpose.
+const FAIL_ON_LOOSENED = process.argv.includes("--fail-on-loosened");
+if (FAIL_ON_LOOSENED && !PR_DIFF) {
+  logger.error(
+    "FATAL ERROR: --fail-on-loosened requires --pr-diff. Refusing to pass a comparison that never ran.",
+  );
+  process.exit(EXIT_COULD_NOT_RUN);
+}
 const baseRefArgIndex = process.argv.indexOf("--base-ref");
 const baseRefArg =
   baseRefArgIndex !== -1 ? process.argv[baseRefArgIndex + 1] : undefined;
@@ -279,21 +320,13 @@ try {
 // dependency-free mirror of @hexagen/sync's resolveScope).
 const SCOPE = `@${resolveLintScope(manifest)}`;
 
-let workspacesDir = "packages";
-if (
-  manifest.monorepo?.workspaces &&
-  Array.isArray(manifest.monorepo.workspaces)
-) {
-  const pkgWorkspace = manifest.monorepo.workspaces.find(
-    (w: string) => w.includes("/*") && !w.includes("apps/"),
-  );
-  if (pkgWorkspace) {
-    workspacesDir = pkgWorkspace.split("/")[0];
-  }
-}
+const workspacesDir = resolveWorkspacesDir(manifest);
 const PKG_ROOT_PATH = path.join(ROOT_DIR, workspacesDir);
 
 // ─── Load Optional Configs ──────────────────────────────────────────────────
+
+/** Invariants files that are absent; what runs instead goes into the verdict. */
+const ruleFilesMissing: RuleFileMissing[] = [];
 
 const readUtf8 = (p: string) => fsPromises.readFile(p, "utf8");
 
@@ -331,8 +364,18 @@ function useOptionalConfig<T>(
   }
 }
 
+const layerRulesLoad = await loadOptionalYamlConfig<LayerRules>(
+  LAYER_RULES_PATH,
+  readUtf8,
+);
+if (layerRulesLoad.kind === "missing") {
+  ruleFilesMissing.push({
+    file: ".architecture/invariants/layer-rules.yaml",
+    effect: "layer imports are checked against the built-in defaults",
+  });
+}
 const layerRules = useOptionalConfig(
-  await loadOptionalYamlConfig<LayerRules>(LAYER_RULES_PATH, readUtf8),
+  layerRulesLoad,
   LAYER_RULES_PATH,
   "layer-rules.yaml",
 );
@@ -391,8 +434,18 @@ const layoutLayers = resolveLayoutLayers(layoutConfig);
 const DOMAIN_LAYER = layoutLayers.domain;
 const APPLICATION_LAYER = layoutLayers.application;
 
+const linterConfigLoad = await loadOptionalYamlConfig<LinterConfig>(
+  LINTER_CONFIG_PATH,
+  readUtf8,
+);
+if (linterConfigLoad.kind === "missing") {
+  ruleFilesMissing.push({
+    file: LINTER_CONFIG_FILE,
+    effect: "imports are checked against the manifest and built-in defaults",
+  });
+}
 const linterConfig = useOptionalConfig(
-  await loadOptionalYamlConfig<LinterConfig>(LINTER_CONFIG_PATH, readUtf8),
+  linterConfigLoad,
   LINTER_CONFIG_PATH,
   "linter-config.yaml",
 );
@@ -406,6 +459,9 @@ const linterConfig = useOptionalConfig(
  * declares its manifest to be a curated registry gets the rule.
  */
 const ENFORCE_CONTEXT_DECLARATIONS = contextDeclarationsEnforced(linterConfig);
+
+/** Opt-in, same shape: see `import_forms` in LinterConfig. */
+const ENFORCE_IMPORT_FORMS = linterConfig.import_forms?.enforce === true;
 
 const layoutLoad = await loadLayoutConfig(LAYOUT_PATH, readUtf8);
 let layout: LayoutConfig | undefined;
@@ -635,10 +691,38 @@ function layoutTargetLayerAllowed(
   return false;
 }
 
+/** A finding on a re-export, a dynamic import or another non-import form. */
+interface OtherFormFinding {
+  form: ReferenceForm;
+  line: number;
+  violation: ViolationRecord;
+}
+
+/** What the scan could not evaluate or does not enforce; reported with the verdict. */
+interface ScanCoverage {
+  otherForms: OtherFormFinding[];
+  computedImports: { file: string; line: number }[];
+  modulesSkipped: ModuleSkip[];
+  moduleRootsMissing: ModuleRootMissing[];
+  /** ignore pattern -> files it hides. */
+  hiddenByPattern: Map<string, Set<string>>;
+}
+
 function checkArchitecturalIntegrity(): {
   errors: ViolationRecord[];
   filesScanned: number;
+  coverage: ScanCoverage;
 } {
+  const otherForms: OtherFormFinding[] = [];
+  const coverage: ScanCoverage = {
+    otherForms,
+    computedImports: [],
+    modulesSkipped: [],
+    moduleRootsMissing: [],
+    hiddenByPattern: new Map(
+      (layout?.ignore ?? []).map((pattern) => [pattern, new Set<string>()]),
+    ),
+  };
   const errors: ViolationRecord[] = [];
   const warnings: string[] = [];
   const modules: readonly {
@@ -696,7 +780,7 @@ function checkArchitecturalIntegrity(): {
 
   const allSourceFiles = project.getSourceFiles();
   if (allSourceFiles.length === 0) {
-    return { errors: [], filesScanned: 0 };
+    return { errors: [], filesScanned: 0, coverage };
   }
 
   modules.forEach((moduleInfo) => {
@@ -705,7 +789,14 @@ function checkArchitecturalIntegrity(): {
 
     // Generated repos declare contexts before the directory exists.
     // Per-module absence is not fatal; abortIfVacuous catches a fully empty scan.
+    // It is not silent either (finding 0002): the module and the path that was
+    // looked for are named, and `--strict-assumptions` turns them into a failure.
     if (!fs.existsSync(modulePath)) {
+      const root = toRelativePosix(modulePath);
+      coverage.moduleRootsMissing.push({ module: moduleName, root });
+      warnings.push(
+        `Module '${moduleName}' was not evaluated: its root directory was not found at ${root}.\n  Declared in: ${CONTEXT_FILE_BY_NAME.get(moduleName) ?? toRelativePosix(MANIFEST_PATH)}`,
+      );
       return;
     }
 
@@ -722,7 +813,12 @@ function checkArchitecturalIntegrity(): {
       if (filePath.includes("/dist/") || filePath.includes("\\dist\\")) {
         return false;
       }
-      return !isIgnoredFile(filePath);
+      if (!isIgnoredFile(filePath)) return true;
+      const relative = toRelativePosix(filePath);
+      for (const [pattern, files] of coverage.hiddenByPattern) {
+        if (matchesIgnorePattern(relative, [pattern])) files.add(relative);
+      }
+      return false;
     });
 
     if (checkedModuleSourceFiles.length === 0) {
@@ -772,11 +868,48 @@ function checkArchitecturalIntegrity(): {
 
       const isTestDbl = isTestDoubleOrTest(filePath);
 
-      const imports = file.getImportDeclarations();
-      imports.forEach((imp) => {
-        const moduleSpecifier = imp.getModuleSpecifierValue();
+      if (isTestDbl) return;
 
-        if (isTestDbl) return;
+      const ctxLayers = layout?.contexts?.[moduleName]?.layers;
+      const fileLayer = ctxLayers
+        ? resolveFileHexagonalLayer(filePath, {
+            contextRootAbs: modulePath,
+            layerDirs: ctxLayers,
+            layerNames: LAYER_NAMES,
+          })
+        : filePath.includes(`/${DOMAIN_LAYER}/`)
+          ? "domain"
+          : filePath.includes(`/${APPLICATION_LAYER}/`)
+            ? "application"
+            : null;
+
+      // An import declaration's findings are violations. The same finding for
+      // another form of reference becomes one with `import_forms.enforce: true`;
+      // until then it is reported only, so a project that is green today is
+      // still green after upgrading.
+      const reportedByImport = new Set<string>();
+      const checkReference = ({
+        form,
+        specifier: moduleSpecifier,
+        line,
+        target,
+      }: ModuleReference): void => {
+        const report = (finding: ViolationRecord) => {
+          const key = violationKey(finding);
+          if (form === "import") {
+            reportedByImport.add(key);
+            errors.push(finding);
+          } else if (!reportedByImport.has(key)) {
+            otherForms.push({
+              form,
+              line,
+              violation: {
+                ...finding,
+                message: `${finding.message}\n  Import form: ${form}, line ${line}`,
+              },
+            });
+          }
+        };
 
         const matchedScope =
           matchingImportScope(moduleSpecifier, importScopes) ?? SCOPE;
@@ -788,13 +921,19 @@ function checkArchitecturalIntegrity(): {
           linterConfig,
         );
         if (subpathResult?.violation) {
+          const detail = describeSubpathViolation(
+            moduleName,
+            moduleSpecifier,
+            subpathResult.subpathType,
+            linterConfig,
+          );
           const message =
             subpathResult.enforcement === "error"
-              ? `Subpath Violation in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n Package '${moduleName}' cannot import '${moduleSpecifier}' (${subpathResult.subpathType} subpath, enforcement: error)`
-              : `Subpath Warning in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n Package '${moduleName}' imports '${moduleSpecifier}' (${subpathResult.subpathType} subpath, enforcement: warn)`;
+              ? `Subpath Violation in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n ${detail}`
+              : `Subpath Warning in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n ${detail}`;
 
           if (subpathResult.enforcement === "error") {
-            errors.push(
+            report(
               record("subpath-convention", filePath, moduleSpecifier, message),
             );
           } else {
@@ -807,9 +946,7 @@ function checkArchitecturalIntegrity(): {
         const unscopedCandidate = scopedImport
           ? null
           : unscopedContextImport(moduleSpecifier, contextNames);
-        const resolvedImportPath = imp
-          .getModuleSpecifierSourceFile()
-          ?.getFilePath();
+        const resolvedImportPath = target()?.getFilePath();
         const unscopedImport =
           unscopedCandidate &&
           resolvedPathIsWorkspaceImport(resolvedImportPath, contextRoots)
@@ -839,33 +976,19 @@ function checkArchitecturalIntegrity(): {
               manifestGrants,
             )
           ) {
-            errors.push(
+            report(
               record(
                 "cross-package-import",
                 filePath,
                 moduleSpecifier,
                 `Boundary Violation in [${moduleName}]:
   File: ${path.relative(ROOT_DIR, filePath)}
-  Illegal import from another module: '${moduleSpecifier}'
-  Not declared in '${moduleName}' depends_on (manifest) nor allowed by linter-config (global_whitelist / package_rules).
+  ${describeCrossPackageViolation(moduleName, moduleSpecifier, importedPkg, crossPkgScope, linterConfig, manifestGrants)}
               `.trim(),
               ),
             );
           }
         }
-
-        const ctxLayers = layout?.contexts?.[moduleName]?.layers;
-        const fileLayer = ctxLayers
-          ? resolveFileHexagonalLayer(filePath, {
-              contextRootAbs: modulePath,
-              layerDirs: ctxLayers,
-              layerNames: LAYER_NAMES,
-            })
-          : filePath.includes(`/${DOMAIN_LAYER}/`)
-            ? "domain"
-            : filePath.includes(`/${APPLICATION_LAYER}/`)
-              ? "application"
-              : null;
 
         if (fileLayer === "domain") {
           const allowed = getLayerAllowedImports(
@@ -905,10 +1028,10 @@ function checkArchitecturalIntegrity(): {
               layerDirs: ctxLayers,
             });
             if (crossLayer) {
-              errors.push(domainFinding(crossLayer.detail, crossLayer.rule));
+              report(domainFinding(crossLayer.detail, crossLayer.rule));
             }
           } else {
-            const sourceFile = imp.getModuleSpecifierSourceFile();
+            const sourceFile = target();
             if (sourceFile) {
               const importPath = sourceFile.getFilePath();
               const isAllowed =
@@ -919,9 +1042,13 @@ function checkArchitecturalIntegrity(): {
                   workspacesDir,
                 ) || layoutTargetLayerAllowed(importPath, allowed);
               if (!isAllowed && !importPath.includes("/node_modules/")) {
-                errors.push(
+                report(
                   domainFinding(
-                    `Cannot import from outside allowed layers: '${moduleSpecifier}'`,
+                    describeLayerImportViolation(
+                      "domain",
+                      moduleSpecifier,
+                      allowed,
+                    ),
                     "domain-layer-import",
                   ),
                 );
@@ -937,7 +1064,7 @@ function checkArchitecturalIntegrity(): {
               ? undefined
               : checkNodeBuiltinInLayer("domain", moduleSpecifier);
             if (builtin) {
-              errors.push(domainFinding(builtin.detail, builtin.rule));
+              report(domainFinding(builtin.detail, builtin.rule));
             } else if (!isColocatedTest && !scopedImport && !unscopedImport) {
               const npmPackage = checkNpmPackageInDomain({
                 moduleSpecifier,
@@ -946,7 +1073,7 @@ function checkArchitecturalIntegrity(): {
                 allowlist: linterConfig.domain_package_allowlist,
               });
               if (npmPackage) {
-                errors.push(domainFinding(npmPackage.detail, npmPackage.rule));
+                report(domainFinding(npmPackage.detail, npmPackage.rule));
               }
             }
           }
@@ -996,9 +1123,7 @@ function checkArchitecturalIntegrity(): {
               layerNames: LAYER_NAMES,
             });
             if (crossLayer) {
-              errors.push(
-                applicationFinding(crossLayer.detail, crossLayer.rule),
-              );
+              report(applicationFinding(crossLayer.detail, crossLayer.rule));
             }
             return;
           }
@@ -1009,10 +1134,10 @@ function checkArchitecturalIntegrity(): {
             ? undefined
             : checkNodeBuiltinInLayer("application", moduleSpecifier);
           if (builtin) {
-            errors.push(applicationFinding(builtin.detail, builtin.rule));
+            report(applicationFinding(builtin.detail, builtin.rule));
           }
 
-          const sourceFile = imp.getModuleSpecifierSourceFile();
+          const sourceFile = target();
           if (sourceFile) {
             const importPath = sourceFile.getFilePath();
             const isAllowed =
@@ -1024,16 +1149,37 @@ function checkArchitecturalIntegrity(): {
                 isSharedKernelAllowed(layerRules),
               ) || layoutTargetLayerAllowed(importPath, allowed);
             if (!isAllowed && !importPath.includes("/node_modules/")) {
-              errors.push(
+              report(
                 applicationFinding(
-                  `Cannot import from outside allowed layers: '${moduleSpecifier}'`,
+                  describeLayerImportViolation(
+                    "application",
+                    moduleSpecifier,
+                    allowed,
+                  ),
                   "application-layer-import",
                 ),
               );
             }
           }
         }
-      });
+      };
+
+      file.getImportDeclarations().forEach((declaration) =>
+        checkReference({
+          form: "import",
+          specifier: declaration.getModuleSpecifierValue(),
+          line: declaration.getStartLineNumber(),
+          target: () => declaration.getModuleSpecifierSourceFile(),
+        }),
+      );
+      const other = collectOtherReferences(file);
+      other.references.forEach(checkReference);
+      if (fileLayer === "domain") {
+        const relative = toRelativePosix(filePath);
+        other.computed.forEach((line) =>
+          coverage.computedImports.push({ file: relative, line }),
+        );
+      }
     });
 
     moduleSourceFiles.forEach((file) => {
@@ -1105,12 +1251,24 @@ function checkArchitecturalIntegrity(): {
     if (!fs.existsSync(modulePath)) return;
 
     const pkgJsonPath = path.join(modulePath, "package.json");
-    if (!fs.existsSync(pkgJsonPath)) return;
+    const skipMarkerCheck = (reason: string) => {
+      if (!linterConfig.subpath_conventions?.server?.require_marker) return;
+      coverage.modulesSkipped.push({
+        module: moduleName,
+        check: "server-marker-missing",
+        reason,
+      });
+    };
+    if (!fs.existsSync(pkgJsonPath)) {
+      skipMarkerCheck(`no ${toRelativePosix(pkgJsonPath)}`);
+      return;
+    }
 
     let packageJson: { name?: string; exports?: Record<string, unknown> };
     try {
       packageJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
     } catch {
+      skipMarkerCheck(`${toRelativePosix(pkgJsonPath)} could not be parsed`);
       return;
     }
 
@@ -1170,6 +1328,15 @@ function checkArchitecturalIntegrity(): {
     }
   }
 
+  for (const { violation } of otherForms) {
+    if (ENFORCE_IMPORT_FORMS) errors.push(violation);
+    else {
+      warnings.push(
+        `Not enforced (import_forms.enforce is off): ${violation.message}`,
+      );
+    }
+  }
+
   if (warnings.length > 0) {
     // Header widened from "Subpath convention warnings": this channel already
     // carried server-marker warnings too, and now also carries advisory
@@ -1178,10 +1345,65 @@ function checkArchitecturalIntegrity(): {
     warnings.forEach((w) => logger.warn(` - ${w}`));
   }
 
-  return { errors, filesScanned };
+  return { errors, filesScanned, coverage };
 }
 
 // ─── Ratchet reporting ──────────────────────────────────────────────────────
+
+/** `--pr-diff`: what this change's rules permit that the base's did not. */
+interface RulesLoosened {
+  /**
+   * False means the rule files were not compared, so a list without them says
+   * nothing. Baseline entries are compared separately and may still be listed.
+   */
+  compared: boolean;
+  reason: string | null;
+  entries: RuleLoosening[];
+}
+
+/** Why the rules could not be compared. Fatal only when the caller asked for a verdict. */
+function rulesNotCompared(baseRef: string, message: string): RulesLoosened {
+  if (FAIL_ON_LOOSENED) {
+    logger.error(
+      `FATAL ERROR: --fail-on-loosened could not compare the architecture rules with ${baseRef}`,
+    );
+    logger.error(`  ${message}`);
+    logger.error("  Refusing to pass a comparison that never ran.");
+    process.exit(EXIT_COULD_NOT_RUN);
+  }
+  // Without the flag the comparison only reports. Stopping here would also
+  // block the change that repairs a broken rule file.
+  return {
+    compared: false,
+    reason: `could not read the rules at ${baseRef}: ${message}`,
+    entries: [],
+  };
+}
+
+async function compareRulesWithBase(baseRef: string): Promise<RulesLoosened> {
+  const base = await readBaseRules(
+    ROOT_DIR,
+    baseRef,
+    toRelativePosix(MANIFEST_PATH),
+  );
+  if (base.kind === "error") return rulesNotCompared(baseRef, base.message);
+  if (base.kind === "absent") {
+    return {
+      compared: false,
+      reason: `no architecture manifest at ${baseRef}, so there were no rules to loosen`,
+      entries: [],
+    };
+  }
+  return {
+    compared: true,
+    reason: null,
+    entries: classifyRulesLoosened({
+      base: base.rules,
+      head: { manifest, linterConfig, layerRules, layout },
+      pathExists: (relative) => fs.existsSync(path.join(ROOT_DIR, relative)),
+    }),
+  };
+}
 
 /**
  * Apply the ratchet and decide the exit code.
@@ -1193,17 +1415,29 @@ function checkArchitecturalIntegrity(): {
  * decreasing by review, and failing here would block the very PR that fixed
  * something until it also re-ran the tool.
  */
-function reportAndExit(
+async function reportAndExit(
   violations: ViolationRecord[],
   filesScanned: number,
-): void {
-  const { fresh, baselined, stale, expired } = partitionAgainstBaseline(
+  coverage: ScanCoverage,
+  /** Every finding of the scan. Differs from `violations` under `--staged`. */
+  allViolations: ViolationRecord[],
+): Promise<void> {
+  const { fresh, baselined, expired } = partitionAgainstBaseline(
     violations,
     baselineEntries,
   );
+  // Judged on the whole scan: an entry whose finding sits in an unstaged file
+  // still reproduces, and must not be named as one to delete.
+  const { stale } = partitionAgainstBaseline(allViolations, baselineEntries);
 
   let introduced: ViolationRecord[] = [];
   let baselineGrowth: BaselineEntry[] = [];
+  let comparedRef: string | null = null;
+  let rulesLoosened: RulesLoosened = {
+    compared: false,
+    reason: "run without --pr-diff",
+    entries: [],
+  };
 
   if (PR_DIFF) {
     const baseRef = resolveBaseRef(baseRefArg);
@@ -1251,8 +1485,17 @@ function reportAndExit(
         baseBaseline,
         renames,
       });
+      comparedRef = baseRef;
       introduced = pr.introduced;
       baselineGrowth = pr.baselineGrowth;
+      rulesLoosened = await compareRulesWithBase(baseRef);
+      rulesLoosened.entries.push(
+        ...classifyBaselineLoosened(
+          pr.remappedBase,
+          baselineEntries,
+          baselineRel,
+        ),
+      );
       if (renames.length > 0) {
         logger.info(
           `Ratchet --pr-diff: remapped ${renames.length} rename(s) against ${baseRef}.`,
@@ -1266,9 +1509,40 @@ function reportAndExit(
       introduced,
       baselineGrowth,
       expired,
+      // Added baseline entries have a section of their own.
+      loosened: rulesLoosened.entries.filter(
+        (l) => l.kind !== "baseline-growth" || l.change !== "entry added",
+      ),
     });
     fs.writeFileSync(commentFileArg, body ?? "", "utf8");
   }
+
+  const hiddenFiles = new Set(
+    [...coverage.hiddenByPattern.values()].flatMap((files) => [...files]),
+  );
+  const assumptions = buildVerdictAssumptions({
+    coverage: STAGED ? "partial" : "full",
+    scope: SCOPE,
+    linterConfig,
+    layerRules,
+    applicationLayer: APPLICATION_LAYER,
+    baseRef: { compared: comparedRef !== null, ref: comparedRef },
+    baselined,
+    baselineEntries,
+    ruleFilesMissing,
+    modulesSkipped: coverage.modulesSkipped,
+    moduleRootsMissing: coverage.moduleRootsMissing,
+    computedImports: coverage.computedImports,
+    ignoredPaths: [...coverage.hiddenByPattern].map(([pattern, files]) => ({
+      pattern,
+      filesHidden: files.size,
+    })),
+    filesHidden: hiddenFiles.size,
+    applications: (manifest.apps ?? []).flatMap((app) =>
+      typeof app?.name === "string" ? [app.name] : [],
+    ),
+    strict: STRICT_ASSUMPTIONS,
+  });
 
   if (JSON_MODE) {
     process.stdout.write(
@@ -1287,6 +1561,17 @@ function reportAndExit(
         // for every run that read findings. Carrying it in the payload is
         // the only way a machine reader can see it.
         filesScanned,
+        // What the verdict rests on. Additive (ADR-0072 §4).
+        assumptions,
+        rulesLoosened,
+        importForms: {
+          enforced: ENFORCE_IMPORT_FORMS,
+          findings: coverage.otherForms.map(({ form, line, violation }) => ({
+            form,
+            line,
+            ...violation,
+          })),
+        },
       })}\n`,
     );
   }
@@ -1296,6 +1581,13 @@ function reportAndExit(
   logger.info(
     `Ratchet: ${baselined.length} suppressed / ${stale.length} stale / ${fresh.length} fresh (${path.relative(ROOT_DIR, BASELINE_PATH)})`,
   );
+
+  logger.info(
+    `Assumptions: ${assumptions.summary}${SHOW_ASSUMPTIONS ? "" : " (details: --assumptions)"}`,
+  );
+  if (SHOW_ASSUMPTIONS) {
+    formatAssumptionDetails(assumptions).forEach((line) => logger.info(line));
+  }
 
   if (stale.length > 0) {
     logger.warn(
@@ -1330,6 +1622,41 @@ function reportAndExit(
     );
   }
 
+  const failOnLoosened = FAIL_ON_LOOSENED && rulesLoosened.entries.length > 0;
+  if (rulesLoosened.entries.length > 0) {
+    const print = (message: string) =>
+      failOnLoosened ? logger.error(message) : logger.warn(message);
+    print(
+      `Rules loosened: ${rulesLoosened.entries.length} against ${comparedRef}. Not violations: this change alters what the rules permit.`,
+    );
+    rulesLoosened.entries.forEach((l) =>
+      print(` - [${l.kind}] ${l.subject}: ${l.change} (${l.source})`),
+    );
+  } else if (rulesLoosened.compared) {
+    logger.info(`Rules loosened: 0 against ${comparedRef}.`);
+  }
+  if (PR_DIFF && !rulesLoosened.compared) {
+    logger.warn(`Rules loosened: not compared (${rulesLoosened.reason}).`);
+  }
+
+  // Before the violation banner: readers of stderr take everything after it as
+  // part of the violation list.
+  if (assumptions.strict.failures > 0) {
+    logger.error(
+      `--strict-assumptions: ${assumptions.strict.failures} ${assumptions.strict.failures === 1 ? "assumption does" : "assumptions do"} not hold:`,
+    );
+    formatStrictFailures(assumptions).forEach((line) =>
+      logger.error(` - ${line}`),
+    );
+  }
+
+  // Said on a failing run too, so before the banner for the same reason.
+  if (STAGED) {
+    logger.info(
+      "Partial check, no verdict: --staged reports findings on staged files only. Run without --staged for the whole tree.",
+    );
+  }
+
   if (fresh.length > 0) {
     logger.error("Architectural Integrity Check Failed. Found violations:");
     fresh.forEach((e) => logger.error(` - ${e.message}`));
@@ -1340,9 +1667,17 @@ function reportAndExit(
     }
   }
 
-  if (fresh.length > 0 || expired.length > 0 || baselineGrowth.length > 0) {
+  if (
+    fresh.length > 0 ||
+    expired.length > 0 ||
+    baselineGrowth.length > 0 ||
+    assumptions.strict.failures > 0 ||
+    failOnLoosened
+  ) {
     process.exit(1);
   }
+
+  if (STAGED) return;
 
   // Name what was actually checked (RCA #8: the old blanket "compliant
   // with manifest.yaml" claimed manifest governance the linter didn't do).
@@ -1403,7 +1738,8 @@ logger.info(`Project root: ${ROOT_DIR}`);
 logger.info(`Scope: ${SCOPE}`);
 const integrity = checkArchitecturalIntegrity();
 const filesScanned = integrity.filesScanned;
-let foundViolations = integrity.errors;
+const allViolations = integrity.errors;
+let foundViolations = allViolations;
 abortIfVacuous(filesScanned);
 if (STAGED) {
   let staged: string[];
@@ -1422,5 +1758,10 @@ if (STAGED) {
 if (UPDATE_BASELINE) {
   writeBaseline(foundViolations);
 } else {
-  reportAndExit(foundViolations, filesScanned);
+  await reportAndExit(
+    foundViolations,
+    filesScanned,
+    integrity.coverage,
+    allViolations,
+  );
 }

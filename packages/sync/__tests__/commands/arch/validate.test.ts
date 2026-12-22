@@ -8,7 +8,7 @@ import { validateCommand } from "../../../src/commands/arch/validate.js";
 /**
  * The one machine-readable line the real linter prints in --json mode.
  * validateCommand always invokes the linter with --json (H2a review fix 1b),
- * so the fake emits it by default; `emitJsonLine: false` simulates a linter
+ * so the fake emits it by default; `jsonLine: false` simulates a linter
  * that crashes or prints nothing.
  * `exitCode` 0 = compliant, 1 = violations, anything else = could not run.
  */
@@ -18,17 +18,17 @@ const FAKE_LINT_LINE =
 async function installFakeLinter(
   dir: string,
   exitCode = 0,
-  emitJsonLine = true,
+  jsonLine: string | false = FAKE_LINT_LINE,
 ): Promise<void> {
   const isWin = process.platform === "win32";
   const binName = isWin ? "hexagen-lint.cmd" : "hexagen-lint";
   const binPath = path.join(dir, "node_modules", ".bin", binName);
   await fs.mkdir(path.dirname(binPath), { recursive: true });
 
-  const payload = emitJsonLine ? FAKE_LINT_LINE : "";
+  const payload = jsonLine === false ? "" : jsonLine;
   const body = isWin
     ? `@echo off\r\n${payload ? `echo ${payload}\r\n` : ""}exit /b ${exitCode}\r\n`
-    : `#!/bin/sh\n${payload ? `echo '${payload}'\n` : ""}exit ${exitCode}\n`;
+    : `#!/bin/sh\necho "$@" > linter-args\n${payload ? `echo '${payload}'\n` : ""}exit ${exitCode}\n`;
 
   await fs.writeFile(binPath, body);
   if (!isWin) {
@@ -78,7 +78,7 @@ async function withHarness<T>(
   tempDir: string,
   exitCode: number,
   fn: (capture: Capture) => Promise<T>,
-  emitJsonLine = true,
+  jsonLine: string | false = FAKE_LINT_LINE,
 ): Promise<T> {
   const originalCwd = process.cwd;
   const originalConsoleLog = console.log;
@@ -112,7 +112,7 @@ async function withHarness<T>(
     (process.cwd as () => string) = () => tempDir;
     process.exitCode = undefined;
 
-    await installFakeLinter(tempDir, exitCode, emitJsonLine);
+    await installFakeLinter(tempDir, exitCode, jsonLine);
     return await fn(capture);
   } finally {
     process.cwd = originalCwd;
@@ -128,11 +128,11 @@ async function withHarness<T>(
 async function runWithProject<T>(
   exitCode: number,
   fn: (capture: Capture) => Promise<T>,
-  emitJsonLine = true,
+  jsonLine: string | false = FAKE_LINT_LINE,
 ): Promise<T> {
   const tempDir = await makeTempProject();
   try {
-    return await withHarness(tempDir, exitCode, fn, emitJsonLine);
+    return await withHarness(tempDir, exitCode, fn, jsonLine);
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });
   }
@@ -144,6 +144,100 @@ describe("validateCommand", () => {
       await validateCommand();
       assert.equal(process.exitCode, 0);
       assert.ok(logs.join("\n").includes("Architecture is compliant"));
+    });
+  });
+
+  it("human mode prints the assumptions line and names a missing module root", async () => {
+    const line = JSON.stringify({
+      ...JSON.parse(FAKE_LINT_LINE),
+      assumptions: {
+        summary: "1 module root not found",
+        moduleRootsMissing: [{ module: "orders", root: "packages/orders" }],
+      },
+    });
+    await runWithProject(
+      0,
+      async ({ logs, warnings }) => {
+        await validateCommand();
+        assert.equal(process.exitCode, 0);
+        assert.ok(logs.includes("Assumptions: 1 module root not found"));
+        assert.match(warnings.join("\n"), /'orders'.*packages\/orders/);
+      },
+      line,
+    );
+  });
+
+  it("--base-ref reaches the linter, and loosened rules are named on a compliant run", async () => {
+    const line = JSON.stringify({
+      ...JSON.parse(FAKE_LINT_LINE),
+      rulesLoosened: {
+        compared: true,
+        reason: null,
+        entries: [
+          {
+            kind: "edge-permitted",
+            source: ".architecture/manifest.yaml",
+            subject: "billing",
+            change: "depends_on permits orders",
+          },
+        ],
+      },
+    });
+    await runWithProject(
+      0,
+      async ({ warnings }) => {
+        await validateCommand({ baseRef: "origin/main" });
+        assert.equal(process.exitCode, 0);
+        assert.match(
+          warnings.join("\n"),
+          /Rule loosened: \[edge-permitted\] billing: depends_on permits orders/,
+        );
+        if (process.platform !== "win32") {
+          const args = await fs.readFile(
+            path.join(process.cwd(), "linter-args"),
+            "utf8",
+          );
+          assert.equal(args.trim(), "--json --pr-diff --base-ref origin/main");
+        }
+      },
+      line,
+    );
+  });
+
+  it("--base-ref refuses a value that is not a plain ref, without running the linter", async () => {
+    for (const baseRef of ["main; echo x", "$(id)", "--json", ""]) {
+      await runWithProject(0, async ({ stdoutLines }) => {
+        await validateCommand({ json: true, baseRef });
+        assert.equal(process.exitCode, 2, baseRef);
+        const parsed = JSON.parse(stdoutLines[0]) as { reason: string };
+        assert.match(parsed.reason, /--base-ref is not a branch/);
+        await assert.rejects(fs.stat(path.join(process.cwd(), "linter-args")));
+      });
+    }
+  });
+
+  it("--base-ref says when the rules could not be compared, and stays compliant", async () => {
+    const line = JSON.stringify({
+      ...JSON.parse(FAKE_LINT_LINE),
+      rulesLoosened: { compared: false, reason: "broken base", entries: [] },
+    });
+    await runWithProject(
+      0,
+      async ({ warnings }) => {
+        await validateCommand({ baseRef: "origin/main" });
+        assert.equal(process.exitCode, 0);
+        assert.match(warnings.join("\n"), /not compared.*broken base/);
+      },
+      line,
+    );
+  });
+
+  it("--base-ref with a linter that predates the comparison could not run", async () => {
+    await runWithProject(0, async ({ stdoutLines }) => {
+      await validateCommand({ json: true, baseRef: "origin/main" });
+      assert.equal(process.exitCode, 2);
+      const parsed = JSON.parse(stdoutLines[0]) as { reason: string };
+      assert.match(parsed.reason, /did not compare the rules/);
     });
   });
 

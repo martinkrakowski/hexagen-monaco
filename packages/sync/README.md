@@ -67,9 +67,29 @@ linter's own logs relayed to stderr:
   "expired": 0,
   "baselineGrowth": 0,
   "filesScanned": 12,
-  "reason": null
+  "reason": null,
+  "baseCompared": false,
+  "assumptions": { "summary": "0 baseline entries accepted, …", "…": "…" },
+  "rulesLoosened": {
+    "compared": false,
+    "reason": "run without --pr-diff",
+    "entries": []
+  }
 }
 ```
+
+`baselineGrowth` is `0` both when nothing grew and when no base ref was
+compared. `baseCompared` tells the two apart: `true`, `false`, or `null` when the
+installed linter does not say. `assumptions` is the linter's own object, passed
+through: the exceptions in force and what was not evaluated (see the
+arch-linter README).
+
+`--base-ref <ref>` (a branch, tag or commit hash) also compares the baseline and
+the architecture rules with that ref. Baseline growth fails as it does in the
+linter; rules the change loosens are listed in `rulesLoosened` and as warnings,
+and do not change the exit code. A ref git cannot resolve is `could-not-run`, exit 2. When the ref resolves but its rule files cannot be read, the check still runs
+and `rulesLoosened` has `compared: false` with the `reason`, also shown as a
+warning.
 
 Exit codes: `0` compliant, `1` violations, `2` could not run (a broken manifest,
 a missing linter, a timeout, or an unreadable `--json` line). `status` is one of
@@ -101,6 +121,78 @@ pending change is `"drift"`; otherwise `"converged"`. `exitCode` is `0` only
 for `converged`, and `1` otherwise — the exit codes are unchanged. `--json`
 without `--check` is a usage error: exit 2, nothing on stdout.
 
+### Unimplemented scaffolds: `hexagen arch holes`
+
+`hexagen sync` emits ports, use cases, adapters and domain types as scaffolds.
+`hexagen arch holes` lists the ones nobody has implemented yet, with file,
+context and the port or use case they stand for:
+
+```bash
+npx hexagen arch holes                    # list; exit 0
+npx hexagen arch holes --json             # one JSON line on stdout
+npx hexagen arch holes --strict           # refuse any hole; exit 1
+npx hexagen arch holes --update-ceiling   # commit today's count as the ceiling
+npx hexagen arch holes --base origin/main # also refuse a ceiling raised on this branch
+```
+
+A scaffold counts when it still has the `@generated` comment on top **and** its
+body is still what the generator wrote: a method that only refuses, an empty
+port or class, or an untouched template. The words "Not implemented" alone never
+count, so a guard in a finished class, a comment and a refusal in your own words
+are not holes. Tests and test doubles are not read.
+
+- A scaffold body without the `@generated` comment is listed as "not counted":
+  the command cannot tell whether it was left like that on purpose.
+- If your manifest has its own `generator.sync.stubs.templates`, start each with
+  a `// @generated …` comment. A template without one is named in the output,
+  because its stubs cannot be counted.
+- A declared file that does not exist is drift, which `hexagen sync --check`
+  reports.
+
+**The ceiling.** `.architecture/scaffold-ceiling.json` holds the number of holes
+the project accepts for now. With the file present, a higher count exits 1. It
+may only go down: `--update-ceiling` never writes a higher number than it read
+(run one at a time), and `--base <ref>` refuses a ceiling raised or removed since
+the branch left `<ref>`.
+Without the file, and without `--strict`, holes are listed and nothing fails.
+
+Exit codes: `0` nothing refused, `1` refused (by `--strict`, the ceiling or
+`--base`), `2` could not run (no or a broken manifest or ceiling file, a file
+that does not parse, an unknown ref, a usage error, or no file to read at all).
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "arch holes",
+  "status": "holes",
+  "exitCode": 0,
+  "total": 1,
+  "ceiling": null,
+  "baseCeiling": null,
+  "strict": false,
+  "filesScanned": 42,
+  "holes": [
+    {
+      "file": "packages/billing/src/infrastructure/adapters/LedgerAdapter.adapter.ts",
+      "line": 12,
+      "context": "billing",
+      "kind": "adapter",
+      "name": "LedgerAdapter",
+      "implements": ["LedgerPort"],
+      "members": ["post"],
+      "shape": "refusing-members"
+    }
+  ],
+  "unmarked": [],
+  "templatesWithoutMarker": [],
+  "reason": null
+}
+```
+
+`status` is one of `"clean" | "holes" | "refused" | "could-not-run"`. `holes`
+means there are some and nothing refused them. `reason` is set for `refused` and
+`could-not-run`; the counts and lists are `null` when it could not run.
+
 ### Generator identity
 
 Hexagen-written manifests carry an identity marker: `generator.name: "@hexagen-monaco/sync"`
@@ -114,6 +206,66 @@ valid (legacy). A consumer reads `.architecture/manifest.yaml`, then the file
 ```bash
 npx hexagen manifest migrate --dry-run
 ```
+
+### Contract or implementation: `hexagen arch diff --base <ref>`
+
+Without `--base`, `hexagen arch diff` compares the ports and contexts of an
+unsplit manifest with the last commit, a file or stdin. With `--base` it
+classifies everything changed since `HEAD` left `<ref>`, uncommitted and
+untracked files included, as "implementation only" or "changes a contract":
+
+```bash
+npx hexagen arch diff --base origin/main
+npx hexagen arch diff --base origin/main --json
+```
+
+These count as a contract, each listed with its file:
+
+| Area                 | What                                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `in-port`/`out-port` | a port file whose declarations changed, or a port added, removed or changed in the manifest (split or not)      |
+| `manifest`           | any other file under `.architecture/` except documentation                                                      |
+| `public-exports`     | the declarations a package file exports, a new entry point, or any `package.json` field not known to be private |
+| `architecture-rules` | `.architecture/invariants/`, `.architecture/layout.yaml`, lint configuration                                    |
+| `baseline`           | a baseline or ceiling file in `.architecture/`                                                                  |
+| `unknown`            | anything it cannot judge: JavaScript or data in a package, compiler settings, a lockfile, an unreadable file    |
+
+**When it cannot tell, it says "changes a contract", never the reverse.** An
+exported function without a return type is one such case: its type is inferred
+from its body, so a changed body counts. Every changed export of a package
+counts, also one its entry point does not re-export. A new file counts when
+`package.json`, before or after, names an entry point like it. In
+`package.json` only the version, the descriptive fields, `packageManager` and
+scripts that do not run on install are private. Tests, documentation and
+the sources in `apps/` do not count.
+
+Exit codes: `0` implementation only, `1` changes a contract, `2` could not run
+(an unknown ref, a shallow clone, a manifest that does not load on either side,
+or a wrong combination of flags). The JSON line:
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "arch diff",
+  "status": "changes-a-contract",
+  "exitCode": 1,
+  "changesContract": true,
+  "base": "8bff7321b7b0946595fbe729856da8a3fd45b53d",
+  "filesChanged": 3,
+  "changes": [
+    {
+      "area": "in-port",
+      "file": ".architecture/manifest.yaml",
+      "detail": "in-port billing/Pay added in the manifest"
+    }
+  ],
+  "reason": null
+}
+```
+
+`status` is one of `"implementation-only" | "changes-a-contract" |
+"could-not-run"`. `changesContract` is also `true` for `could-not-run`, so a
+caller that reads only that key never takes "unknown" for "implementation only".
 
 ### `hexagen grant issue`
 

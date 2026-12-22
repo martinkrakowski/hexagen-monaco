@@ -16,6 +16,7 @@ import {
   type BaselineEntry,
   type ViolationRecord,
 } from "./ratchet-baseline.js";
+import type { RuleLoosening } from "./rules-loosened.js";
 
 export interface Rename {
   from: string;
@@ -90,16 +91,29 @@ export function parseBaseBaselineText(text: string | null): BaselineEntry[] {
   return parseBaseline(text).entries;
 }
 
+/** Entries of one comment section; a comment has a size limit. */
+const MAX_LOOSENED_IN_COMMENT = 50;
+
+/** Config text as an inline code span: one line, bounded, no closing backtick. */
+function inlineCode(text: string): string {
+  const oneLine = text.replace(/[`\s\p{Cc}]+/gu, " ").trim();
+  const bounded = oneLine.length > 200 ? `${oneLine.slice(0, 200)}…` : oneLine;
+  return `\`${bounded}\``;
+}
+
 export function formatPrComment(input: {
   introduced: ViolationRecord[];
   baselineGrowth: BaselineEntry[];
   expired: BaselineEntry[];
+  /** What the change's own rules permit that the base's did not. */
+  loosened?: readonly RuleLoosening[];
 }): string | null {
-  const { introduced, baselineGrowth, expired } = input;
+  const { introduced, baselineGrowth, expired, loosened = [] } = input;
   if (
     introduced.length === 0 &&
     baselineGrowth.length === 0 &&
-    expired.length === 0
+    expired.length === 0 &&
+    loosened.length === 0
   ) {
     return null;
   }
@@ -146,6 +160,25 @@ export function formatPrComment(input: {
       lines.push(
         `- \`${e.rule}\` \`${e.file}\` expired ${e.expires ?? "?"}${e.reason ? ` — ${e.reason}` : ""}`,
       );
+    }
+    lines.push("");
+  }
+
+  if (loosened.length > 0) {
+    lines.push(
+      `### Rules loosened (${loosened.length})`,
+      "",
+      "Not violations: this PR changes what the rules permit. Check that each",
+      "one is intended.",
+      "",
+    );
+    for (const l of loosened.slice(0, MAX_LOOSENED_IN_COMMENT)) {
+      lines.push(
+        `- **${l.kind}** ${inlineCode(l.subject)}: ${inlineCode(l.change)} (${inlineCode(l.source)})`,
+      );
+    }
+    if (loosened.length > MAX_LOOSENED_IN_COMMENT) {
+      lines.push(`- and ${loosened.length - MAX_LOOSENED_IN_COMMENT} more`);
     }
     lines.push("");
   }

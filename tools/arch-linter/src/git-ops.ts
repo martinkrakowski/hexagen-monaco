@@ -12,6 +12,9 @@ export function gitText(
     const text = execFileSync("git", args, {
       cwd: root,
       encoding: "utf8",
+      // A rule file or a tree listing may pass Node's 1 MiB default, and an
+      // overflow would read as a failed git.
+      maxBuffer: 64 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
     });
     return { ok: true, text };
@@ -90,7 +93,8 @@ export function renameNameStatus(root: string, baseRef: string): string {
 
 /**
  * `--base-ref` wins; else `GITHUB_BASE_REF` (the GitHub Actions PR base);
- * a bare branch name is prefixed with `origin/`.
+ * a bare branch name is prefixed with `origin/`. A full commit hash names the
+ * commit itself and is kept.
  */
 export function resolveBaseRef(
   explicit?: string,
@@ -99,5 +103,6 @@ export function resolveBaseRef(
   const raw = (explicit ?? env["GITHUB_BASE_REF"] ?? "").trim();
   if (!raw) return null;
   if (raw.startsWith("origin/") || raw.startsWith("refs/")) return raw;
+  if (/^[0-9a-f]{40}$/.test(raw)) return raw;
   return `origin/${raw}`;
 }

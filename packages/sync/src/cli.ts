@@ -8,6 +8,7 @@ import { portCommander } from "./commands/arch/port.js";
 import { contextCommander } from "./commands/arch/context/command.js";
 import { removeCommander } from "./commands/arch/remove.js";
 import { diffCommander } from "./commands/arch/diff.js";
+import { holesCommander } from "./commands/arch/holes/index.js";
 import {
   listTemplatesCommand,
   templateInfoCommand,
@@ -180,8 +181,15 @@ function buildProgram(): Command {
       "--json",
       "Print one JSON result line on stdout (schemaVersion 1); linter logs go to stderr",
     )
-    .action(async (options: { json?: boolean }) => {
-      await validateCommand({ json: options.json ?? false });
+    .option(
+      "--base-ref <ref>",
+      "Also compare the baseline and the architecture rules with this branch, tag or commit hash, and report rules the change loosens",
+    )
+    .action(async (options: { json?: boolean; baseRef?: string }) => {
+      await validateCommand({
+        json: options.json ?? false,
+        ...(options.baseRef === undefined ? {} : { baseRef: options.baseRef }),
+      });
     });
 
   archCommand.addCommand(portCommander);
@@ -190,6 +198,7 @@ function buildProgram(): Command {
   archCommand.addCommand(diffCommander);
   archCommand.addCommand(editCommander);
   archCommand.addCommand(refactorCommander);
+  archCommand.addCommand(holesCommander);
 
   program.addCommand(manifestCommander);
   program.addCommand(adoptCommander);

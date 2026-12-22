@@ -291,6 +291,9 @@ npx hexagen arch remove port [--force]
 npx hexagen arch remove context [--force]
 npx hexagen arch diff                  # working tree vs git HEAD
 npx hexagen arch diff --file <path>    # compare against a file
+npx hexagen arch diff --base <ref>     # implementation only, or does it change a contract?
+npx hexagen arch holes                 # list generated scaffolds nobody has implemented yet
+npx hexagen arch holes --strict        # refuse any of them (exit 1)
 npx hexagen arch edit                  # open manifest in $EDITOR (default: nano)
 npx hexagen arch edit --editor vim
 npx hexagen arch edit --validate-only

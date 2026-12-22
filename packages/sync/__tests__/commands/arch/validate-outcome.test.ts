@@ -3,6 +3,7 @@ import { describe, it } from "vitest";
 import {
   classifyLintRun,
   linterNotFoundOutcome,
+  missingRootLines,
   noManifestOutcome,
   parseLintJsonLine,
   toArchValidateJson,
@@ -138,7 +139,7 @@ describe("noManifestOutcome", () => {
 });
 
 describe("toArchValidateJson", () => {
-  it("parses back to exactly the 9 keys in the documented order", () => {
+  it("parses back to exactly the 12 keys in the documented order", () => {
     const outcome = classifyLintRun(0, lintLine(), true);
     const json = toArchValidateJson(outcome);
     const parsed = JSON.parse(json) as Record<string, unknown>;
@@ -152,11 +153,60 @@ describe("toArchValidateJson", () => {
       "baselineGrowth",
       "filesScanned",
       "reason",
+      "baseCompared",
+      "assumptions",
+      "rulesLoosened",
     ]);
     assert.equal(parsed.schemaVersion, 1);
     assert.equal(parsed.command, "arch validate");
     assert.equal(parsed.status, "compliant");
     assert.equal(parsed.exitCode, 0);
     assert.equal(parsed.reason, null);
+  });
+});
+
+describe("assumptions pass-through", () => {
+  const assumptions = {
+    summary: "0 baseline entries accepted, base ref not compared",
+    baseRef: { compared: false, ref: null },
+    moduleRootsMissing: [{ module: "orders", root: "packages/orders" }],
+  };
+  const jsonOf = (exit: number, line: string) =>
+    JSON.parse(toArchValidateJson(classifyLintRun(exit, line, true))) as Record<
+      string,
+      unknown
+    >;
+
+  it("says the base was not compared next to a baselineGrowth of 0", () => {
+    const json = jsonOf(0, lintLine({ assumptions }));
+    assert.equal(json.baselineGrowth, 0);
+    assert.equal(json.baseCompared, false);
+    assert.deepEqual(json.assumptions, assumptions);
+  });
+
+  it("reports baseCompared true when the linter compared a base", () => {
+    const line = lintLine({
+      assumptions: { baseRef: { compared: true, ref: "origin/main" } },
+    });
+    assert.equal(jsonOf(1, line).baseCompared, true);
+  });
+
+  it("is null, not false, for a linter that predates the key", () => {
+    const json = jsonOf(0, lintLine());
+    assert.equal(json.baseCompared, null);
+    assert.equal(json.assumptions, null);
+  });
+
+  it("names a module whose root was not found, and tolerates odd entries", () => {
+    assert.deepEqual(
+      missingRootLines(classifyLintRun(0, lintLine({ assumptions }), true)),
+      [
+        "Module 'orders' was not evaluated: root directory not found at packages/orders",
+      ],
+    );
+    const odd = lintLine({
+      assumptions: { moduleRootsMissing: [null, 3, {}] },
+    });
+    assert.deepEqual(missingRootLines(classifyLintRun(0, odd, true)), []);
   });
 });

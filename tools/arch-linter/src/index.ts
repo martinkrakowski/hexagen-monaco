@@ -14,7 +14,10 @@ export type {
   LinterConfig,
   MarkerExclusion,
 } from "./subpath-violation.js";
-export { isSubpathViolation } from "./subpath-violation.js";
+export {
+  describeSubpathViolation,
+  isSubpathViolation,
+} from "./subpath-violation.js";
 
 export type {
   ServerMarkerViolation,
@@ -38,12 +41,14 @@ export { checkRequiredCommunication } from "./required-communication-violation.j
 export type { ManifestImportGrants } from "./cross-package-violation.js";
 export {
   buildManifestImportGrants,
+  describeCrossPackageViolation,
   isCrossPackageViolation,
   isGlobalWhitelisted,
 } from "./cross-package-violation.js";
 
 export type { LayerRules } from "./layer-import-violation.js";
 export {
+  describeLayerImportViolation,
   getLayerAllowedImports,
   importPathSatisfiesLayers,
   isSharedKernelAllowed,
@@ -100,6 +105,41 @@ export {
   parseRenameNameStatus,
   remapEntry,
 } from "./pr-diff.js";
+
+export type {
+  LooseningKind,
+  RuleComparison,
+  RuleLoosening,
+  RuleSet,
+} from "./rules-loosened.js";
+export {
+  classifyBaselineLoosened,
+  classifyRulesLoosened,
+} from "./rules-loosened.js";
+
+export type {
+  AllowListEntry,
+  ComputedImport,
+  IgnoredPath,
+  ModuleRootMissing,
+  ModuleSkip,
+  NeverChecked,
+  RuleFileMissing,
+  RuleInactive,
+  RuleOff,
+  UnknownConfigKey,
+  VerdictAssumptions,
+  VerdictFacts,
+} from "./verdict-assumptions.js";
+export {
+  buildVerdictAssumptions,
+  collectAllowListEntries,
+  collectRulesInactive,
+  collectRulesOff,
+  findUnknownLinterConfigKeys,
+  formatAssumptionDetails,
+  formatStrictFailures,
+} from "./verdict-assumptions.js";
 
 export type { OptionalYamlConfig } from "./optional-yaml-config.js";
 export { loadOptionalYamlConfig } from "./optional-yaml-config.js";

@@ -136,6 +136,30 @@ describe("formatPrComment", () => {
     assert.match(body, /Baseline growth \(1\)/);
     assert.match(body, /Expired suppressions \(1\)/);
     assert.doesNotMatch(body, /pre-existing-file/);
+    assert.doesNotMatch(body, /Rules loosened/);
+  });
+
+  it("keeps config text inside its code span and bounds the list", () => {
+    const loosening = (subject: string) => ({
+      kind: "path-excluded" as const,
+      source: ".architecture/layout.yaml",
+      subject,
+      change: "hidden by ignore",
+    });
+    const body = formatPrComment({
+      introduced: [],
+      baselineGrowth: [],
+      expired: [],
+      loosened: [
+        loosening("a`\n## injected\n`b"),
+        ...Array.from({ length: 59 }, (_, i) => loosening(`p${i}`)),
+      ],
+    });
+    assert.ok(body);
+    assert.match(body, /### Rules loosened \(60\)/);
+    assert.match(body, /`a ## injected b`/);
+    assert.doesNotMatch(body, /^## injected/m);
+    assert.match(body, /- and 10 more/);
   });
 });
 

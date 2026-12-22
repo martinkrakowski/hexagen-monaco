@@ -1,3 +1,4 @@
+import { listNames, renderDiagnostic } from "./diagnostic-text.js";
 import type { DomainPackageAllowlistEntry } from "./layer-purity-violation.js";
 
 export type { DomainPackageAllowlistEntry };
@@ -59,6 +60,20 @@ export interface LinterConfig {
   context_declarations?: {
     enforce?: boolean;
   };
+
+  /**
+   * Whether the import rules' findings on a re-export (`export … from`), a
+   * dynamic import or `require` with a literal path, an `import("…")` type or an
+   * `import x = require("…")` are violations. **Opt-in; absent means they are
+   * reported as warnings.**
+   *
+   * They are the findings an import declaration of the same module gives, under
+   * the same grants. Off by default because a project that is green today has
+   * never been checked for them; turn it on, then baseline what is accepted.
+   */
+  import_forms?: {
+    enforce?: boolean;
+  };
 }
 
 const escapeRegExp = (str: string): string =>
@@ -95,4 +110,24 @@ export function isSubpathViolation(
     enforcement: convention.enforcement,
     subpathType: subpathType as "server" | "client",
   };
+}
+
+/**
+ * Message detail for `subpath-convention`. Names the consumers the convention
+ * lists, and the entry point every other context has to use.
+ */
+export function describeSubpathViolation(
+  fromPackage: string,
+  moduleSpecifier: string,
+  subpathType: "server" | "client",
+  config: LinterConfig,
+): string {
+  const consumers =
+    config.subpath_conventions?.[subpathType]?.allowed_consumers ?? [];
+  const mainEntry = moduleSpecifier.slice(0, -`/${subpathType}`.length);
+  return renderDiagnostic({
+    found: `Package '${fromPackage}' cannot import '${moduleSpecifier}' (${subpathType} subpath)`,
+    allowed: `'/${subpathType}' subpaths only in: ${listNames(consumers)}. Other contexts use the main entry point, '${mainEntry}'.`,
+    fix: `import what '${mainEntry}' exports, or move this code to a context listed above.`,
+  });
 }

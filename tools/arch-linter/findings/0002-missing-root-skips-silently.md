@@ -3,11 +3,11 @@ id: 0002
 subject: arch-linter
 subjectKind: component
 subjectVersion: "0.12.1"
-fixedIn: null
+fixedIn: "0.18.0"
 class: coverage-gap
 severity: medium
 surface: lint
-status: open
+status: fixed
 ---
 
 ## What happens
@@ -35,11 +35,15 @@ disagree about a module produce the same clean result.
 
 ## Fix
 
-Emit a diagnostic naming the module and the resolved path that was looked for,
-and decide deliberately whether it warns or fails — a missing root is either a
-manifest error or an expected state during a rename, and the record should say
-which.
+The run names the module and the resolved path that was looked for, as a warning,
+and counts it on the assumptions line and under `assumptions.moduleRootsMissing`
+in the `--json` line.
 
-Pin it with a test that goes red when the diagnostic is removed. The repository's
-own rule is that a gate which has not been shown to fail has not been shown to
-exist, and this skip is the case that rule was written for.
+**It warns by default, deliberately.** A missing root is either a manifest error
+or an expected state: a context may be declared before its directory is
+scaffolded, and a rename passes through the same state. Failing by default would
+turn those projects red on upgrade. A project where every declared module exists
+opts in with `--strict-assumptions`, and the run then exits 1.
+
+Pinned by `tools/arch-linter/__tests__/cli-verdict-assumptions.test.ts`, which
+goes red when the diagnostic or the opt-in failure is removed.
