@@ -115,6 +115,63 @@ valid (legacy). A consumer reads `.architecture/manifest.yaml`, then the file
 npx hexagen manifest migrate --dry-run
 ```
 
+### Contract or implementation: `hexagen arch diff --base <ref>`
+
+Without `--base`, `hexagen arch diff` compares the ports and contexts of an
+unsplit manifest with the last commit, a file or stdin. With `--base` it
+classifies everything changed since `HEAD` left `<ref>`, uncommitted and
+untracked files included, as "implementation only" or "changes a contract":
+
+```bash
+npx hexagen arch diff --base origin/main
+npx hexagen arch diff --base origin/main --json
+```
+
+These count as a contract, each listed with its file:
+
+| Area                 | What                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `in-port`/`out-port` | a port file whose declarations changed, or a port added, removed or changed in the manifest (split or not)   |
+| `manifest`           | any other file under `.architecture/` except documentation                                                   |
+| `public-exports`     | the declarations a package file exports, or the fields of its `package.json` that consumers see              |
+| `architecture-rules` | `.architecture/invariants/`, `.architecture/layout.yaml`, lint configuration                                 |
+| `baseline`           | a baseline or ceiling file in `.architecture/`                                                               |
+| `unknown`            | anything it cannot judge: JavaScript or data in a package, compiler settings, a lockfile, an unreadable file |
+
+**When it cannot tell, it says "changes a contract", never the reverse.** An
+exported function without a return type is one such case: its type is inferred
+from its body, so a changed body counts. Every changed export of a package
+counts, also one its entry point does not re-export. Tests, documentation and
+`apps/` do not count.
+
+Exit codes: `0` implementation only, `1` changes a contract, `2` could not run
+(an unknown ref, a shallow clone, a manifest that does not load on either side,
+or a wrong combination of flags). The JSON line:
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "arch diff",
+  "status": "changes-a-contract",
+  "exitCode": 1,
+  "changesContract": true,
+  "base": "8bff7321b7b0946595fbe729856da8a3fd45b53d",
+  "filesChanged": 3,
+  "changes": [
+    {
+      "area": "in-port",
+      "file": ".architecture/manifest.yaml",
+      "detail": "in-port billing/Pay added in the manifest"
+    }
+  ],
+  "reason": null
+}
+```
+
+`status` is one of `"implementation-only" | "changes-a-contract" |
+"could-not-run"`. `changesContract` is also `true` for `could-not-run`, so a
+caller that reads only that key never takes "unknown" for "implementation only".
+
 ### `hexagen grant issue`
 
 Mints a signed Grant — the file `hexagen_accept_transaction` trusts as its
