@@ -156,6 +156,35 @@ describe("agents-md template — emit shape", () => {
       );
     });
 
+    it("names the two verdict commands, when work is done, and what never to weaken", async () => {
+      const agents = await read(projectRoot, "AGENTS.md");
+      const start = agents.indexOf("## Architecture Checks");
+      assert.ok(
+        start !== -1,
+        "AGENTS.md must have an Architecture Checks section",
+      );
+      const section = agents.slice(start, agents.indexOf("\n## ", start + 1));
+      for (const needle of [
+        "| `yarn lint:arch`",
+        "| `yarn sync:check --allow-dirty`",
+        "**Done** means",
+        "never a verdict",
+        "never merged by hand",
+        ".architecture/manifest.yaml",
+        ".architecture/invariants/",
+        ".architecture/arch-lint-baseline.json",
+        "`@generated` marker",
+        "Say what is blocked",
+      ]) {
+        assert.ok(section.includes(needle), `section must state: ${needle}`);
+      }
+      const arch = await read(projectRoot, ".agents/architecture.md");
+      assert.ok(
+        arch.includes("## Reading a Violation"),
+        "the guide sends the reader to this heading",
+      );
+    });
+
     it("only mandates what the scaffold installed (RCA #9 — governance truth)", async () => {
       const agents = await read(projectRoot, "AGENTS.md");
       // agents-md alone: no logger was installed, so AGENTS.md must not

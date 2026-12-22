@@ -40,3 +40,18 @@ even if the folder names change.
 2. If it crosses a boundary, define/extend a port (interface) rather than
    reaching across directly.
 3. Put the test next to the module (see `.agents/testing.md`).
+
+## Reading a Violation
+
+`yarn lint:arch` names the context, the file, the import and the problem. Look up
+the allowed answer; do not guess it:
+
+| The finding is about           | What is allowed is written in                                                             | Usual fix                                                              |
+| ------------------------------ | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| An import from another context | `depends_on` of the importing context, in `.architecture/manifest.yaml`                   | Use a context already listed there, or one of type `shared-kernel`      |
+| An import from another layer   | `allowed_imports` of the file's layer, in `.architecture/invariants/layer-rules.yaml`     | Declare a port in `application/`, implement it in `infrastructure/`     |
+| A Node builtin                 | Nowhere: not allowed in `domain/` or `application/`                                       | Put the I/O behind a port                                              |
+| An npm package in `domain/`    | `domain_package_allowlist`, in `.architecture/invariants/linter-config.yaml`              | Wrap the package in an adapter                                         |
+
+Fix the code, not the file in the middle column. A new entry there is an
+architecture decision: ask for it, and say why the code needs it.
