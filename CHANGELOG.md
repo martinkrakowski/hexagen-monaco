@@ -9,6 +9,20 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
+## 0.19.0
+
+Exit codes are unchanged, and JSON output only gained keys. A project that passes with 0.18.0 passes with this version, with one exception: `hexagen-lint --strict-assumptions` now also counts module loads in the domain layer that no rule can judge, such as `import(name)`. A project that uses that flag and has such a call exits 1 until it is changed.
+
+**The import rules also read re-exports, dynamic imports, `require` and import types.** A finding on one of these forms is a warning and an entry under `importForms` in the JSON line. `import_forms.enforce: true` in `linter-config.yaml`, off by default, makes them violations. Computed paths in the domain layer are listed under `assumptions.computedImports`.
+
+**A pull request run lists the rules the change loosens.** With `--pr-diff`, `hexagen-lint` compares the rule files and the baseline with the base branch and names what is newly permitted, such as a new `depends_on` target or a wider allow-list. The list is a warning, a section of the pull request comment and `rulesLoosened` in the JSON line. `--fail-on-loosened`, off by default, exits 1 on any. `hexagen arch validate` gains `--base-ref <ref>` and the same JSON key.
+
+**New: `hexagen arch diff --base <ref>`.** It says whether everything changed since a git ref is implementation only (exit 0) or changes a contract (exit 1), as text or with `--json`. It exits 2 when it could not run. `arch diff` without `--base` is unchanged.
+
+**An event-bus link that names no events gets a typed listener.** The generated in-port was `handle(event: unknown)`, which the project's own linter refuses. New files take `{ readonly occurredAt: string }`. An existing listener file is left alone, also with `--force`, and is not reported as drift.
+
+**New page: [What a green check means](docs/what-a-green-check-means.md).** It says what the architecture and sync checks cover, what they trust and what they do not check.
+
 ## 0.18.0
 
 Exit codes are unchanged, and JSON output only gained keys. A project that passes with 0.17.4 passes with this version.
