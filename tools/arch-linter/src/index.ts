@@ -114,6 +114,7 @@ export {
 
 export type {
   AllowListEntry,
+  ComputedImport,
   IgnoredPath,
   ModuleRootMissing,
   ModuleSkip,

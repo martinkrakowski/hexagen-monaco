@@ -25,6 +25,7 @@ const facts = (overrides: Partial<VerdictFacts> = {}): VerdictFacts => ({
   moduleRootsMissing: [],
   ignoredPaths: [],
   filesHidden: 0,
+  computedImports: [],
   applications: [],
   strict: false,
   ...overrides,
@@ -114,6 +115,7 @@ describe("findUnknownLinterConfigKeys", () => {
             marker_exclusions: [{ package: "a", reason: "r" }],
           },
         },
+        import_forms: { enforce: true },
         context_declarations: { enforce: true },
       }),
       [],
@@ -186,10 +188,11 @@ describe("collectAllowListEntries", () => {
 
 describe("collectRulesOff", () => {
   it("names every opt-in rule for an empty config, none for a full one", () => {
-    assert.equal(collectRulesOff({}).length, 4);
+    assert.equal(collectRulesOff({}).length, 5);
     assert.deepEqual(
       collectRulesOff({
         context_declarations: { enforce: true },
+        import_forms: { enforce: true },
         subpath_conventions: { server: { require_marker: true }, client: {} },
       }),
       [],

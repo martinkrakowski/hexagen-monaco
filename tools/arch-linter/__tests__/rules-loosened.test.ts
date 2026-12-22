@@ -346,6 +346,12 @@ describe("classifyRulesLoosened — rules turned off", () => {
     );
   });
 
+  it("reports the other import forms no longer enforced", () => {
+    loosens(rules(config({ import_forms: { enforce: true } })), rules(), [
+      "rule-off | import rules on forms other than import declarations | import_forms.enforce is no longer true",
+    ]);
+  });
+
   it("reports a convention removed, downgraded, or without its marker", () => {
     const server = (extra: Record<string, unknown>) =>
       rules(config({ subpath_conventions: { server: { ...extra } } }));
