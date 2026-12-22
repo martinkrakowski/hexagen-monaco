@@ -113,7 +113,10 @@ describe("fileChanges: a contract", () => {
   it("public exports: a new barrel, a global, or any new file behind an `exports` wildcard", () => {
     const text = "export const a: number = 1;";
     const index = "packages/billing/src/sub/index.ts";
-    expect(areas(classify(index, null, text))).toEqual(["public-exports"]);
+    const main = { billing: JSON.stringify({ main: "dist/main.js" }) };
+    expect(areas(classify(index, null, text, main))).toEqual([
+      "public-exports",
+    ]);
     const ambient = `${text}\ndeclare global { interface Window { a: 1 } }`;
     expect(areas(classify(SRC, null, ambient))).toEqual(["public-exports"]);
     expect(classify(SRC, null, text)).toEqual([]);
@@ -123,20 +126,94 @@ describe("fileChanges: a contract", () => {
     ]);
   });
 
-  it("package.json: only the fields a consumer observes", () => {
+  it.each([
+    ["types", { types: "./types.d.ts" }, "types.d.ts"],
+    ["typings, without an extension", { typings: "types" }, "types.d.ts"],
+    ["types that name index.d.ts", { types: "./index.d.ts" }, "index.d.ts"],
+    ["nothing, so index.d.ts", {}, "index.d.ts"],
+    ["main, built from this source", { main: "dist/api.js" }, "src/api.ts"],
+    ["module", { module: "./dist/api.mjs" }, "src/api.ts"],
+    [
+      "a nested exports condition",
+      { exports: { "./a": { import: { types: "./dist/api.d.ts" } } } },
+      "src/api.ts",
+    ],
+    ["a field unknown here", { "x-entry": "./src/api.ts" }, "src/api.ts"],
+  ])("a new file package.json names by %s, on either side", (_n, pkg, file) => {
+    const text = "export declare const a: number;";
+    const path = `packages/billing/${file}`;
+    const [bare, named] = [{ name: "b" }, { name: "b", ...pkg }];
+    for (const [before, after] of [
+      [named, named],
+      [named, bare],
+      [bare, named],
+    ]) {
+      const set = {
+        files: [{ path, before: null, after: text }],
+        ownerOf: (): OwningPackage => ({
+          dir: "packages/billing",
+          before: JSON.stringify(before),
+          after: JSON.stringify(after),
+        }),
+        portDirs: [],
+      };
+      expect(areas(fileChanges(set))).toEqual(["public-exports"]);
+    }
+  });
+
+  it("a declaration file: a new one always, a changed one unless only a comment did", () => {
+    const path = "packages/billing/src/extra.d.ts";
+    const [a, b] = ["interface A { a: 1 }", "interface A { a: 2 }"];
+    expect(areas(classify(path, null, a))).toEqual(["public-exports"]);
+    expect(areas(classify(path, null, `export ${a}`))).toEqual([
+      "public-exports",
+    ]);
+    expect(areas(classify(path, a, b))).toEqual(["public-exports"]);
+    expect(classify(path, a, `/** A. */\n${a}`)).toEqual([]);
+    const reference = `/// <reference types="node" />\n${a}`;
+    expect(areas(classify(path, a, reference))).toEqual(["public-exports"]);
+  });
+
+  it("a new source without imports or exports: its declarations are global", () => {
+    expect(areas(classify(SRC, null, "interface A { a: 1 }"))).toEqual([
+      "public-exports",
+    ]);
+  });
+
+  describe("package.json", () => {
     const path = "packages/billing/package.json";
     const pkg = (extra: object): string =>
       JSON.stringify({ name: "@acme/billing", version: "1.0.0", ...extra });
-    expect(
-      classify(path, pkg({}), pkg({ version: "1.0.1", scripts: { a: "b" } })),
-    ).toEqual([]);
-    expect(classify(path, pkg({}), pkg({ exports: "./x.js" }))).toEqual([
-      {
+
+    it("fields known to be private do not count", () => {
+      const after = pkg({
+        version: "1.0.1",
+        description: "Bills.",
+        scripts: { build: "tsc", test: "vitest" },
+      });
+      expect(classify(path, pkg({}), after)).toEqual([]);
+    });
+
+    it.each([
+      ["exports", { exports: "./x.js" }],
+      ["sideEffects", { sideEffects: false }],
+      ["optionalDependencies", { optionalDependencies: { a: "1" } }],
+      ["peerDependenciesMeta", { peerDependenciesMeta: { a: {} } }],
+      ["a-field-unknown-here", { "a-field-unknown-here": 1 }],
+      ["scripts.preinstall", { scripts: { preinstall: "x" } }],
+      ["scripts.install", { scripts: { install: "x" } }],
+      ["scripts.postinstall", { scripts: { postinstall: "x", build: "y" } }],
+      ["scripts.prepare", { scripts: { prepare: "x" } }],
+      ["scripts", { scripts: "not an object" }],
+    ])("%s counts, added or removed", (field, extra) => {
+      const found = {
         area: "public-exports",
         file: path,
-        detail: "changed: exports",
-      },
-    ]);
+        detail: `changed: ${field}`,
+      };
+      expect(classify(path, pkg({}), pkg(extra))).toEqual([found]);
+      expect(classify(path, pkg(extra), pkg({}))).toEqual([found]);
+    });
   });
 });
 

@@ -53,31 +53,31 @@ export interface ChangeSet {
 const TEST_FILE = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 const DOC_FILE = /\.(md|mdx|txt)$|(^|\/)LICENSE$/;
 const TEST_CONFIG = /(^|\/)(vitest|jest|playwright|prettier)\.[\w.-]+$/;
+const DECLARATION_FILE = /\.d(\.[\w-]+)?\.[cm]?ts$/;
 const TS_FILE = /\.[cm]?tsx?$/;
 const LINT_CONFIG = /(^|\/)(eslint\.config\.[cm]?[jt]s|\.eslintrc[\w.]*)$/;
 const LOCK_FILE = /(^|\/)(yarn\.lock|package-lock\.json|pnpm-lock\.yaml)$/;
 const TS_CONFIG = /(^|\/)tsconfig[\w.-]*\.json$/;
 
-/** package.json fields a consumer of the package can observe. */
-const PUBLIC_FIELDS = [
-  "name",
-  "type",
-  "exports",
-  "main",
-  "module",
-  "browser",
-  "types",
-  "typings",
-  "typesVersions",
-  "bin",
-  "files",
-  "imports",
-  "engines",
-  // A new version of a dependency can change a type the package re-exports.
-  "dependencies",
-  "peerDependencies",
-  "publishConfig",
-] as const;
+/**
+ * package.json fields no consumer of the package can observe. Every other field
+ * counts, one this list has never heard of included. `version` is here because
+ * a release alone changes nothing else a consumer sees.
+ */
+const PRIVATE_FIELDS: ReadonlySet<string> = new Set([
+  "version",
+  "description",
+  "keywords",
+  "author",
+  "contributors",
+  "homepage",
+  "repository",
+  "bugs",
+  "funding",
+  "packageManager",
+]);
+/** These scripts run on the consumer's machine; the others do not. */
+const INSTALL_SCRIPT = /^(pre|post)?(install|prepare)$/;
 
 type Json = Record<string, unknown>;
 
@@ -94,10 +94,55 @@ function parseObject(text: string | null): Json | null | undefined {
   }
 }
 
-const publicFields = (pkg: Json): Json =>
-  Object.fromEntries(
-    PUBLIC_FIELDS.filter((f) => pkg[f] !== undefined).map((f) => [f, pkg[f]]),
-  );
+/** What a consumer can observe of a package.json. */
+function publicFields(pkg: Json): Json {
+  const { scripts, ...rest } = pkg;
+  const isPlain = typeof scripts === "object" && scripts !== null;
+  return Object.fromEntries([
+    ...Object.entries(rest).filter(([field]) => !PRIVATE_FIELDS.has(field)),
+    ...(isPlain
+      ? Object.entries(scripts)
+          .filter(([name]) => INSTALL_SCRIPT.test(name))
+          .map(([name, script]) => [`scripts.${name}`, script])
+      : [["scripts", scripts]]),
+  ]) as Json;
+}
+
+/** Every string in a value: paths of an `exports` map, whatever its nesting. */
+const stringsIn = (value: unknown): string[] =>
+  typeof value === "string"
+    ? [value]
+    : typeof value === "object" && value !== null
+      ? Object.values(value).flatMap(stringsIn)
+      : [];
+
+/** `src/api.d.ts`, `./dist/api.js` and `api` are all `api`. */
+const stem = (path: string): string =>
+  (path.split("/").pop() ?? "").split(".")[0] ?? "";
+
+/**
+ * Why a new file may be reachable from outside the package without a change in
+ * any other file, judged by one side of its package.json; null when it is not.
+ * package.json names built files and this is a source, so only the names are
+ * compared, in every public field: too many matches, never too few.
+ */
+function entryPoint(path: string, pkg: Json): string | null {
+  // These two are no paths, and a source named like the package is common.
+  const fields: Json = {
+    ...publicFields(pkg),
+    name: undefined,
+    type: undefined,
+  };
+  const isOpen = [
+    fields.exports,
+    fields.typesVersions,
+    fields.publishConfig,
+  ].some((v) => stringsIn(v).some((s) => s.includes("*") || s.endsWith("/")));
+  if (isOpen) return "added, and package.json exports a whole folder";
+  return stringsIn(fields).some((s) => stem(s) === stem(path))
+    ? "added, and package.json names an entry point like it"
+    : null;
+}
 
 /**
  * What a TypeScript file shows to its importers: its declaration file, without
@@ -108,6 +153,13 @@ export function declaredSurface(
   path: string,
   text: string,
 ): { text: string; exact: boolean } {
+  if (DECLARATION_FILE.test(path)) {
+    // Already a declaration file, which TypeScript refuses to derive again.
+    const file = ts.createSourceFile(path, text, ts.ScriptTarget.ESNext);
+    const printer = ts.createPrinter({ removeComments: true });
+    // The printer keeps `/// <reference …>` lines, which are part of it.
+    return { text: printer.printFile(file).trim(), exact: true };
+  }
   const out = ts.transpileDeclaration(text, {
     fileName: path,
     reportDiagnostics: true,
@@ -140,6 +192,11 @@ function surfaceChange(
     : "an exported type is inferred from code that changed; annotate it to get a precise answer";
 }
 
+/** In a file without imports and exports, every declaration is global. */
+const declaresGlobals = (path: string, text: string): boolean =>
+  /\bdeclare\s+(global|module)\b/.test(text) ||
+  !ts.isExternalModule(ts.createSourceFile(path, text, ts.ScriptTarget.ESNext));
+
 const NO_EXPORTS = /^(export \{\};?)?$/;
 
 function sourceChange(
@@ -160,17 +217,23 @@ function sourceChange(
     if (file.after === null || exportsNothing(file.after)) return null;
     // A new file reaches consumers through an export in another file, and that
     // file's own change is what gets reported. Three things need no other file:
-    // an entry point, a wildcard in the package's `exports`, and a global
-    // declaration.
-    const pkg = parseObject(owner.after ?? owner.before);
-    if (pkg === undefined || JSON.stringify(pkg?.exports ?? "").includes("*")) {
-      return change("public-exports", "added, and `exports` has a wildcard");
+    // an entry point, a folder that is exported whole, and global declarations.
+    const sides = [owner.before, owner.after].map(parseObject);
+    if (sides.includes(undefined)) {
+      return change("public-exports", "added, and package.json cannot be read");
     }
-    if (/(^|\/)index\.[cm]?tsx?$/.test(file.path)) {
+    const entry = sides
+      .map((pkg) => (pkg ? entryPoint(file.path, pkg) : null))
+      .find((reason) => reason !== null);
+    if (entry) return change("public-exports", entry);
+    if (stem(file.path) === "index") {
       return change("public-exports", "added an entry point or barrel");
     }
-    if (/\bdeclare (global|module)\b/.test(file.after)) {
-      return change("public-exports", "added a global declaration");
+    if (
+      DECLARATION_FILE.test(file.path) ||
+      declaresGlobals(file.path, file.after)
+    ) {
+      return change("public-exports", "added a file that can declare globals");
     }
     return null;
   }
@@ -197,9 +260,10 @@ function packageJsonChange(file: ChangedFile): ContractChange | null {
   if (before === null || after === null) {
     return change(before === null ? "package added" : "package removed");
   }
-  const changed = PUBLIC_FIELDS.filter(
-    (f) => JSON.stringify(before[f]) !== JSON.stringify(after[f]),
-  );
+  const [old, now] = [publicFields(before), publicFields(after)];
+  const changed = [
+    ...new Set([...Object.keys(old), ...Object.keys(now)]),
+  ].filter((f) => JSON.stringify(old[f]) !== JSON.stringify(now[f]));
   return changed.length > 0 ? change(`changed: ${changed.join(", ")}`) : null;
 }
 
@@ -290,7 +354,11 @@ function fileChange(file: ChangedFile, set: ChangeSet): ContractChange | null {
     ) {
       return unknown("published by the root package");
     }
-    const isLibrary = sides.some((pkg) => pkg?.exports ?? pkg?.main);
+    const isLibrary = sides.some((pkg) =>
+      ["exports", "main", "module", "browser", "types", "typings"].some(
+        (field) => pkg?.[field] !== undefined,
+      ),
+    );
     if (owner === null || !isLibrary || path.startsWith(".")) return null;
   }
   return TS_FILE.test(path)
