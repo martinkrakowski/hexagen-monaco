@@ -17,6 +17,8 @@ is the guard working, not a fault to bypass.
 
 **New Next.js apps start at `^15.5.31`.** The built-in app template declared `^15.0.0`. The major version is the same, and the `package.json` of an existing app is left alone.
 
+**The generated `.gitignore` covers more.** New projects also ignore private keys and credential files, SQLite files, `*.tsbuildinfo`, `next-env.d.ts`, all local Yarn state, test reports, tool caches, editor files, `.worktrees/`, personal agent settings and `SYNC-MIGRATION-REPORT.md`. `.npmrc`, `.crt` certificates and shared `.vscode` settings stay visible. A `.pem` file is ignored even when it holds a public certificate; add a `!` line to commit one. An existing `.gitignore` is never changed without `--force-root`, and a `rootFiles.gitignore` template in the manifest still replaces the whole file. A project with the old generated file sees the difference as drift under `sync --check --check-root` until it adopts the new one or sets that template.
+
 ## 0.19.0
 
 Exit codes are unchanged, and JSON output only gained keys. A project that passes with 0.18.0 passes with this version, with one exception: `hexagen-lint --strict-assumptions` now also counts module loads in the domain layer that no rule can judge, such as `import(name)`. A project that uses that flag and has such a call exits 1 until it is changed.
