@@ -1,5 +1,6 @@
 import type { Manifest } from "./types/manifest.js";
 import type { SyncJournal } from "./journal.js";
+import type { ProtectedRootFile } from "./results.js";
 import { LogLevel, type LoggerPort, type LoggerConfig } from "@hexagen/shared";
 
 export type { LoggerPort, LoggerConfig };
@@ -104,6 +105,12 @@ export interface SyncConfig extends SyncFlags {
    * call paths in tests) keep working; sites use `config.journal?.record…`.
    */
   journal?: SyncJournal;
+  /**
+   * Per-run list of protected root files that differ from the generated
+   * output. Set by the engine and filled by `safeWriteFileAtomic`; optional
+   * for the same reason as `journal`.
+   */
+  protectedRoot?: ProtectedRootFile[];
 }
 
 export function parseArgs(rawArgs: string[]): SyncFlags {

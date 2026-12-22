@@ -108,7 +108,17 @@ sync engine log relayed to stderr:
   "pending": { "created": 1, "updated": 0, "deleted": 0, "total": 1 },
   "errors": 0,
   "manifestMissing": false,
-  "reason": null
+  "reason": null,
+  "timingsMs": { "…": "…" },
+  "files": [
+    {
+      "path": "packages/billing/package.json",
+      "action": "create",
+      "generator": "package.json",
+      "reason": "missing on disk; sync would create it"
+    }
+  ],
+  "protectedRoot": []
 }
 ```
 
@@ -117,9 +127,36 @@ order: a thrown fatal error is `could-not-run` (with `pending`, `errors` and
 `manifestMissing` all `null` and `reason` set to the error message); a missing
 manifest is `could-not-run` with `reason` `"manifest not found"`; any generator
 failure is `could-not-run` with `reason` `"<n> generator failure(s)"`; any
-pending change is `"drift"`; otherwise `"converged"`. `exitCode` is `0` only
+pending change is `"drift"`, and so is a differing protected root file under
+`--check-root` (below); otherwise `"converged"`. `exitCode` is `0` only
 for `converged`, and `1` otherwise — the exit codes are unchanged. `--json`
 without `--check` is a usage error: exit 2, nothing on stdout.
+
+### Protected root files: `hexagen sync --check --check-root`
+
+Some generated files at the workspace root are yours to edit: `package.json`,
+`tsconfig.base.json`, `turbo.json`, `.gitignore`, `.yarnrc.yml`,
+`.prettierrc.json`, `SETUP.md`, `.architecture/generator.config.yaml` and
+`.architecture/invariants/*`. A plain `hexagen sync` never changes them, so
+`hexagen sync --check` does not count a difference as drift. It prints a note
+that names them and lists them in the JSON line under `protectedRoot`, each with
+`path` and `action` (`"update"`, or `"create"` when the file is missing).
+
+`--check-root` makes the check fail on them: exit 1, JSON `status` `"drift"`. It
+writes nothing, and `pending` still counts only what a plain `sync` would change.
+Use it when those files should match the manifest. A deleted `SETUP.md` is never
+reported.
+
+- To restore a file: `hexagen sync --force-root --only .gitignore`.
+- To keep a deliberate change, put the file's content in the manifest under
+  `monorepo.rootFiles.<file>.template` (`packageJson`, `tsConfig`, `turbo`,
+  `gitignore`, `yarnrc`, `prettierrc`, `setup`) or
+  `monorepo.archInvariants.<file>.template` (`layerRules`, `linterConfig`,
+  `generatorConfig`).
+- To check some of them only, add `--only`, for example
+  `hexagen sync --check --check-root --only turbo.json .architecture/invariants`.
+
+`--check-root` without `--check` is a usage error, exit 2.
 
 ### Unimplemented scaffolds: `hexagen arch holes`
 

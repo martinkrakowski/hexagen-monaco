@@ -152,6 +152,10 @@ export async function safeWriteFileAtomic(
     const verb = dryRun ? "[DRY-RUN] would skip" : "skipped";
     logger.warn(`${verb} (root protected, use --force-root) ${relativePath}`);
     if (report) report.record("blocked", filePath, "Root file protected");
+    config.protectedRoot?.push({
+      path: relativePath,
+      action: exists ? "update" : "create",
+    });
     return "protected";
   }
 
