@@ -18,6 +18,7 @@ const DOCUMENTED_KEY_ORDER = [
   "reason",
   "timingsMs",
   "files",
+  "protectedRoot",
 ] as const;
 
 function makeSummary(overrides: Partial<SyncRunSummary> = {}): SyncRunSummary {
@@ -194,7 +195,40 @@ describe("buildSyncCheckJson", () => {
     });
   });
 
-  it("every result has the documented 10-key order", () => {
+  it("protected root files are listed but not drift without checkRoot", () => {
+    const protectedRoot = [{ path: ".gitignore", action: "update" as const }];
+    const json = checkWithSummary({ protectedRoot });
+    assert.equal(json.status, "converged");
+    assert.equal(json.exitCode, 0);
+    assert.deepEqual(json.protectedRoot, protectedRoot);
+  });
+
+  it("checkRoot turns a protected root difference into drift, with pending unchanged", () => {
+    const protectedRoot = [{ path: ".gitignore", action: "update" as const }];
+    const json = buildSyncCheckJson(makeSummary({ protectedRoot }), undefined, {
+      checkRoot: true,
+    });
+    assert.equal(json.status, "drift");
+    assert.equal(json.exitCode, 1);
+    assertPendingCounts(json, 0, 0, 0, 0);
+    assert.deepEqual(json.protectedRoot, protectedRoot);
+  });
+
+  it("checkRoot converges when no protected root file differs", () => {
+    const json = buildSyncCheckJson(
+      makeSummary({ protectedRoot: [] }),
+      undefined,
+      { checkRoot: true },
+    );
+    assert.equal(json.status, "converged");
+    assert.equal(json.exitCode, 0);
+  });
+
+  it("the fatal path yields protectedRoot null", () => {
+    assert.equal(buildSyncCheckJson(undefined, "boom").protectedRoot, null);
+  });
+
+  it("every result has the documented 11-key order", () => {
     const results: SyncCheckJson[] = [
       checkWithSummary(),
       checkWithSummary({ created: 1, totalOps: 1 }),
