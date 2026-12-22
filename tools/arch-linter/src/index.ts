@@ -106,6 +106,29 @@ export {
   remapEntry,
 } from "./pr-diff.js";
 
+export type {
+  AllowListEntry,
+  IgnoredPath,
+  ModuleRootMissing,
+  ModuleSkip,
+  NeverChecked,
+  RuleFileMissing,
+  RuleInactive,
+  RuleOff,
+  UnknownConfigKey,
+  VerdictAssumptions,
+  VerdictFacts,
+} from "./verdict-assumptions.js";
+export {
+  buildVerdictAssumptions,
+  collectAllowListEntries,
+  collectRulesInactive,
+  collectRulesOff,
+  findUnknownLinterConfigKeys,
+  formatAssumptionDetails,
+  formatStrictFailures,
+} from "./verdict-assumptions.js";
+
 export type { OptionalYamlConfig } from "./optional-yaml-config.js";
 export { loadOptionalYamlConfig } from "./optional-yaml-config.js";
 

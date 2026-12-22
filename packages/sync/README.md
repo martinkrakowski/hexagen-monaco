@@ -67,9 +67,17 @@ linter's own logs relayed to stderr:
   "expired": 0,
   "baselineGrowth": 0,
   "filesScanned": 12,
-  "reason": null
+  "reason": null,
+  "baseCompared": false,
+  "assumptions": { "summary": "0 baseline entries accepted, …", "…": "…" }
 }
 ```
+
+`baselineGrowth` is `0` both when nothing grew and when no base ref was
+compared. `baseCompared` tells the two apart: `true`, `false`, or `null` when the
+installed linter does not say. `assumptions` is the linter's own object, passed
+through: the exceptions in force and what was not evaluated (see the
+arch-linter README).
 
 Exit codes: `0` compliant, `1` violations, `2` could not run (a broken manifest,
 a missing linter, a timeout, or an unreadable `--json` line). `status` is one of
