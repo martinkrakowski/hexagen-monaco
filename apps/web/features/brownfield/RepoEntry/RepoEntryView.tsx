@@ -2,7 +2,7 @@
 
 import type { FormEvent } from "react";
 import { useId } from "react";
-import { Github, ShieldAlert } from "lucide-react";
+import { GitBranch, ShieldAlert } from "lucide-react";
 import { Badge, Input, Label } from "@hexagen/ui";
 import { MAX_PROJECT_NAME_CHARS } from "@/lib/project-scan/limits";
 
@@ -84,7 +84,7 @@ export function RepoEntryView({
     <form id={formId} onSubmit={handleSubmit} className="space-y-6">
       <header className="space-y-2">
         <h2 className="text-xl font-semibold flex items-center gap-2">
-          <Github className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <GitBranch className="h-5 w-5 shrink-0" aria-hidden="true" />
           Scan a public GitHub repository
         </h2>
         <p className="text-sm text-muted-foreground">

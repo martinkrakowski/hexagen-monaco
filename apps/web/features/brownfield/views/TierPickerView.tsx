@@ -1,6 +1,6 @@
 "use client";
 
-import { Braces, FolderSearch, Github } from "lucide-react";
+import { Braces, FolderSearch, GitBranch } from "lucide-react";
 import { ChoiceCardGroup } from "@/primitives/ChoiceCardGroup";
 import type { ChoiceCardOption } from "@/primitives/ChoiceCardGroup";
 import { MAX_SCAN_ZIP_BYTES } from "@/lib/project-scan/limits";
@@ -75,7 +75,7 @@ function cloneTierOption(
     label: "Public repo URL",
     description: CLONE_DESCRIPTION,
     warning: "Not for client engagements.",
-    Icon: Github,
+    Icon: GitBranch,
   };
 
   if (availability === "checking") {
