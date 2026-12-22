@@ -74,7 +74,10 @@ export interface IgnoredPath {
   filesHidden: number;
 }
 
-/** A domain-layer `import(…)` or `require(…)` whose path is computed, so no rule can judge it. */
+/**
+ * A domain-layer `import(…)` or `require(…)` no rule can judge: its path is
+ * computed, or its `require` cannot be traced.
+ */
 export interface ComputedImport {
   file: string;
   line: number;
@@ -462,7 +465,8 @@ export function formatStrictFailures(a: VerdictAssumptions): string[] {
       (m) => `module '${m.module}': ${m.check} did not run (${m.reason})`,
     ),
     ...a.computedImports.map(
-      (c) => `${c.file}:${c.line}: import path is computed, cannot check`,
+      (c) =>
+        `${c.file}:${c.line}: import path is computed or its require cannot be traced, cannot check`,
     ),
     ...a.ruleFilesMissing.map((f) => `${f.file} not found: ${f.effect}`),
     ...a.unknownConfigKeys.map((k) => `${k.file}: unknown key '${k.key}'`),

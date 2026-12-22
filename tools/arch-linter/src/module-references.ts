@@ -29,8 +29,9 @@ export interface OtherReferences {
   /** Literal specifiers, in source order. */
   references: ModuleReference[];
   /**
-   * Lines of `import(…)` and `require(…)` calls whose path is computed. No rule
-   * can judge them, so they are named rather than passed over.
+   * Lines of `import(…)` and `require(…)` calls whose path is computed, or whose
+   * `require` cannot be traced. No rule can judge them, so they are named rather
+   * than passed over.
    */
   computed: number[];
 }
@@ -77,15 +78,89 @@ function isAmbient(declaration: Node): boolean {
   return (flags & ts.ModifierFlags.Ambient) !== 0;
 }
 
-/** A project's own function that happens to be called `require`. */
-function isOwnRequire(file: SourceFile, call: ts.CallExpression): boolean {
-  const name = file.getDescendantAtPos(call.expression.getStart());
-  return (name?.getSymbol()?.getDeclarations() ?? []).some(
-    (declaration) =>
-      !declaration.getSourceFile().isDeclarationFile() &&
-      !isAmbient(declaration) &&
-      !declaration.getText().includes("createRequire"),
+/** The expression inside parentheses and type-only wrappers, which change no value. */
+function unwrap(node: ts.Expression): ts.Expression {
+  let inner = node;
+  while (
+    ts.isParenthesizedExpression(inner) ||
+    ts.isAsExpression(inner) ||
+    ts.isTypeAssertionExpression(inner) ||
+    ts.isSatisfiesExpression(inner) ||
+    ts.isNonNullExpression(inner)
+  ) {
+    inner = inner.expression;
+  }
+  return inner;
+}
+
+function declarationsAt(file: SourceFile, identifier: ts.Identifier): Node[] {
+  const name = file.getDescendantAtPos(identifier.getStart(file.compilerNode));
+  return name?.getSymbol()?.getDeclarations() ?? [];
+}
+
+/** What `declaration` imports from Node's module API, or null for anything else. */
+function moduleApiImport(declaration: Node): string | null {
+  const from = declaration
+    .getFirstAncestorByKind(ts.SyntaxKind.ImportDeclaration)
+    ?.getModuleSpecifierValue();
+  if (from !== "node:module" && from !== "module") return null;
+  // `createRequire as x` is `createRequire`; `m` and `* as m` are the module.
+  return Node.isImportSpecifier(declaration) ? declaration.getName() : "module";
+}
+
+/** `createRequire` under any name its import gives it, or a member of its module. */
+function isCreateRequire(file: SourceFile, callee: ts.Expression): boolean {
+  if (ts.isIdentifier(callee)) {
+    return declarationsAt(file, callee).some(
+      (d) => moduleApiImport(d) === "createRequire",
+    );
+  }
+  if (!ts.isPropertyAccessExpression(callee)) return false;
+  const owner = unwrap(callee.expression);
+  return (
+    callee.name.text === "createRequire" &&
+    ts.isIdentifier(owner) &&
+    declarationsAt(file, owner).some((d) => moduleApiImport(d) !== null)
   );
+}
+
+/** Unknown is an answer: the call is then named as not checked. */
+type RequireOrigin = "loader" | "own function" | "unknown";
+
+function originOf(file: SourceFile, declaration: Node): RequireOrigin {
+  if (Node.isImportSpecifier(declaration)) {
+    const imported =
+      declaration.getSymbol()?.getAliasedSymbol()?.getDeclarations() ?? [];
+    return imported.some((d) => Node.isFunctionDeclaration(d))
+      ? "own function"
+      : "unknown";
+  }
+  if (declaration.getSourceFile().isDeclarationFile() || isAmbient(declaration))
+    return "loader";
+  if (Node.isFunctionDeclaration(declaration)) return "own function";
+  if (!Node.isVariableDeclaration(declaration)) return "unknown";
+  const initializer = declaration.compilerNode.initializer;
+  const value = initializer && unwrap(initializer);
+  if (!value) return "unknown";
+  if (ts.isArrowFunction(value) || ts.isFunctionExpression(value))
+    return "own function";
+  return ts.isCallExpression(value) &&
+    isCreateRequire(file, unwrap(value.expression))
+    ? "loader"
+    : "unknown";
+}
+
+/** Whether `require` here loads modules or is a function the project declares. */
+function requireOrigin(
+  file: SourceFile,
+  identifier: ts.Identifier,
+): RequireOrigin {
+  const origins = declarationsAt(file, identifier).map((d) =>
+    originOf(file, d),
+  );
+  // No declaration: the loader of a project without Node's types.
+  if (origins.length === 0 || origins.includes("loader")) return "loader";
+  return origins.includes("unknown") ? "unknown" : "own function";
 }
 
 function resolveFromFile(
@@ -128,15 +203,19 @@ export function collectOtherReferences(file: SourceFile): OtherReferences {
 
   const computed: number[] = [];
   for (const call of moduleCalls(source)) {
-    const isRequire = call.expression.kind === ts.SyntaxKind.Identifier;
-    if (isRequire && isOwnRequire(file, call)) continue;
+    const origin = ts.isIdentifier(call.expression)
+      ? requireOrigin(file, call.expression)
+      : null;
+    if (origin === "own function") continue;
     const [argument] = call.arguments;
-    if (argument === undefined || !ts.isStringLiteralLike(argument)) {
+    const literal = argument && unwrap(argument);
+    if (origin === "unknown" || !literal || !ts.isStringLiteralLike(literal)) {
       computed.push(lineOf(call));
-    } else if (isRequire) {
-      const specifier = argument.text;
+    } else if (origin === "loader" || literal !== argument) {
+      // The compiler's list has `import("x")`, but not `import(("x"))`.
+      const specifier = literal.text;
       references.push({
-        form: "require",
+        form: origin === "loader" ? "require" : "dynamic import",
         specifier,
         line: lineOf(call),
         target: () => resolveFromFile(file, specifier),

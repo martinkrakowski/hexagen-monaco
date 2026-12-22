@@ -159,15 +159,15 @@ Every run prints one `Assumptions:` line with counts, zeros included, and
 | `moduleRootsMissing` | Modules the manifest declares whose root directory was not found, with the path that was looked for. Also a warning          |
 | `modulesSkipped`     | Checks that did not run for one module, and why                                                                              |
 | `ignoredPaths`       | `layout.yaml` `ignore` patterns with the number of source files each hides. `filesHidden` is the total, counting a file once |
-| `computedImports`    | `import(…)` and `require(…)` calls in the domain layer whose path is computed, so no rule can judge them                     |
+| `computedImports`    | `import(…)` and `require(…)` calls in the domain layer no rule can judge: a computed path, or a `require` of unknown origin  |
 | `neverChecked`       | Scope left out by a recorded decision: applications, which the generator does not emit                                       |
 | `strict`             | `{ enabled, failures }` for `--strict-assumptions`                                                                           |
 
 None of this changes the exit code by default. A context may be declared before
 its directory exists, so a missing root warns. With `--strict-assumptions` the
 run exits `1` when a module root or a rule file is missing, a config key is
-unknown, a module's check was skipped, or a domain import path is computed. Accepted baseline entries, allow-list
-entries and opt-in rules left off are choices, and never fail.
+unknown, a module's check was skipped, or a domain import cannot be judged
+(`computedImports`). Accepted baseline entries, allow-list entries and opt-in rules left off are choices, and never fail.
 
 ---
 
@@ -213,7 +213,17 @@ Then fix them, or accept the existing ones with `--update-baseline`.
 
 A path that is computed (`import(name)`) cannot be judged by any rule. In the
 domain layer such calls are listed under `assumptions.computedImports`, and
-`--strict-assumptions` fails on them.
+`--strict-assumptions` fails on them. Parentheses, `as`, `satisfies` and `!` around
+a literal path do not make it computed.
+
+`require` is the module loader when it is Node's own or comes from `createRequire`
+of `node:module`, under any import name. A function a project declares itself and
+calls `require` is left out. When its origin is neither, for example a parameter or
+the result of another function, the call is listed like a computed path.
+
+Not read: `module.require`, the loader under another name
+(`const load = createRequire(…)`), a loader called without a name of its own
+(`createRequire(…)("x")`), and paths assembled from constants.
 
 ### Context-declaration accuracy
 
