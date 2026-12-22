@@ -244,7 +244,8 @@ describe("hexagen-lint --pr-diff — rules loosened", () => {
           '["@acme/shared"]',
           '["@acme/shared", "application"]',
         ),
-        [LAYOUT]: "ignore: [packages/billing/src/gen, packages/orders/src/gen]\n",
+        [LAYOUT]:
+          "ignore: [packages/billing/src/gen, packages/orders/src/gen]\n",
       },
       {
         ...FILES,
