@@ -168,6 +168,26 @@ describe("hexagen-lint — what the verdict rests on", () => {
     );
   });
 
+  it("names a rule the settings make inactive, and stays green", async () => {
+    const layers = `${LAYER_RULES}  application:
+    access_rule: ports-only
+    allowed_imports: ["domain", "@acme/shared"]
+`;
+    const file = ".architecture/invariants/layer-rules.yaml";
+    const on = await assumptionsOf(await fixture({ [file]: layers }));
+    assert.equal(on.result.code, 0, show(on.result));
+    assert.deepEqual(
+      on.assumptions.rulesInactive.map((r) => r.rule),
+      ["application-layer-import"],
+    );
+    const off = await assumptionsOf(
+      await fixture({
+        [file]: `${layers}shared_kernel:\n  package: shared\n  allowed_in_all_layers: false\n`,
+      }),
+    );
+    assert.deepEqual(off.assumptions.rulesInactive, []);
+  });
+
   it("counts the files each ignore pattern hides", async () => {
     const root = await fixture({
       ".architecture/layout.yaml":

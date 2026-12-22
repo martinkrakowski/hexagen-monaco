@@ -1426,6 +1426,8 @@ async function reportAndExit(
     coverage: STAGED ? "partial" : "full",
     scope: SCOPE,
     linterConfig,
+    layerRules,
+    applicationLayer: APPLICATION_LAYER,
     baseRef: { compared: comparedRef !== null, ref: comparedRef },
     baselined,
     baselineEntries,

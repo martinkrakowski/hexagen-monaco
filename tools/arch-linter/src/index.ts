@@ -119,6 +119,7 @@ export type {
   ModuleSkip,
   NeverChecked,
   RuleFileMissing,
+  RuleInactive,
   RuleOff,
   UnknownConfigKey,
   VerdictAssumptions,
@@ -127,6 +128,7 @@ export type {
 export {
   buildVerdictAssumptions,
   collectAllowListEntries,
+  collectRulesInactive,
   collectRulesOff,
   findUnknownLinterConfigKeys,
   formatAssumptionDetails,
