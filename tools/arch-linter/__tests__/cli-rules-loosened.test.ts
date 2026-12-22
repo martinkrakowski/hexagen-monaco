@@ -117,6 +117,7 @@ async function repo(
   head: Record<string, string>,
   base: Record<string, string> = FILES,
   subdirectory = "",
+  links: Record<string, string> = {},
 ): Promise<string> {
   const top = await fs.mkdtemp(
     path.join(await fs.realpath(os.tmpdir()), "hexagen-lint-loosened-"),
@@ -124,6 +125,10 @@ async function repo(
   roots.push(top);
   const root = path.join(top, subdirectory);
   await write(root, base);
+  for (const [rel, target] of Object.entries(links)) {
+    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+    await fs.symlink(target, path.join(root, rel));
+  }
   git(top, "init", "-q", "-b", "main");
   git(top, "add", "-A");
   git(top, "commit", "-q", "-m", "base");
@@ -221,6 +226,30 @@ describe("hexagen-lint --pr-diff — rules loosened", () => {
     assert.equal(r.code, 0, show(r));
     assert.equal(loosened(r).entries.length, 1, show(r));
   });
+
+  // Creating a symlink needs a privilege on Windows.
+  it.skipIf(process.platform === "win32")(
+    "reads a rule file that is a symlink at the base",
+    async () => {
+      const config = ".architecture/invariants/linter-config.yaml";
+      const { [config]: text, ...rest } = FILES;
+      const root = await repo({}, { ...rest, "shared/lint.yaml": text! }, "", {
+        [config]: "../../shared/lint.yaml",
+        ".architecture/notes.yaml": "nowhere.yaml",
+      });
+      await fs.writeFile(
+        path.join(root, "shared/lint.yaml"),
+        'global_whitelist: ["@acme/shared", "@acme/orders"]\n',
+        "utf8",
+      );
+      const r = await prDiff(root, "--json");
+      assert.equal(r.code, 0, show(r));
+      assert.deepEqual(
+        loosened(r).entries.map((e) => e.change),
+        ["global_whitelist permits @acme/orders"],
+      );
+    },
+  );
 
   it("exits 2 when a rule file at the base cannot be read, never 'no change'", async () => {
     const root = await repo(FILES, {

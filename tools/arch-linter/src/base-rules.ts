@@ -39,6 +39,33 @@ export function parseTreeListing(output: string): TreeBlob[] {
   });
 }
 
+const SYMLINK = "120000";
+const MAX_LINKS = 8;
+
+/**
+ * Blob id of the file a tree entry stands for. Git stores a symlink as a blob
+ * holding its target, and a project may link a rule file to a shared one.
+ */
+function followSymlink(
+  root: string,
+  commit: string,
+  entry: TreeBlob,
+): string | null {
+  let current: TreeBlob | undefined = entry;
+  for (let links = 0; links < MAX_LINKS; links += 1) {
+    if (current?.mode !== SYMLINK) return current?.sha ?? null;
+    const target = gitText(root, ["cat-file", "blob", current.sha]);
+    if (!target.ok || path.posix.isAbsolute(target.text)) return null;
+    const linked = path.posix.join(
+      path.posix.dirname(current.path),
+      target.text,
+    );
+    const listing = gitText(root, ["ls-tree", "-z", commit, "--", linked]);
+    current = listing.ok ? parseTreeListing(listing.text)[0] : undefined;
+  }
+  return null;
+}
+
 /** `manifest` is repo-relative; one outside the project falls back to the default. */
 export async function readBaseRules(
   root: string,
@@ -91,13 +118,10 @@ export async function readBaseRules(
       if (!target.startsWith(scratch + path.sep)) {
         return { kind: "error", message: `unexpected path ${blob.path}` };
       }
-      if (!blob.mode.startsWith("100")) {
-        return {
-          kind: "error",
-          message: `${blob.path} is not a regular file at ${ref}`,
-        };
-      }
-      const content = gitText(root, ["cat-file", "blob", blob.sha]);
+      const sha = followSymlink(root, commit.text.trim(), blob);
+      // A dangling link reads as a missing file, as it does on disk.
+      if (sha === null) continue;
+      const content = gitText(root, ["cat-file", "blob", sha]);
       if (!content.ok) {
         return {
           kind: "error",
