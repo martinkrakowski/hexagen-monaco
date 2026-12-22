@@ -142,7 +142,7 @@ Every run prints one `Assumptions:` line with counts, zeros included, and
 | Key                  | What it holds                                                                                                                |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `coverage`           | `full`, or `partial` under `--staged`                                                                                        |
-| `summary`            | The text of the `Assumptions:` line                                                                                          |
+| `summary`            | The counts on the `Assumptions:` line, without its closing hint                                                              |
 | `baseRef`            | `{ compared, ref }`. With `compared: false`, empty `introduced` / `baselineGrowth` arrays mean "not compared", not "none"    |
 | `baselineAccepted`   | Baseline entries that suppressed a finding in this run, with their `reason` and `expires`                                    |
 | `allowListEntries`   | Every exception `linter-config.yaml` puts in force                                                                           |

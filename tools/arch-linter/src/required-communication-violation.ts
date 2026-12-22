@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { renderDiagnostic } from "./diagnostic-text.js";
 
 /**
  * Positive enforcement of the `required_communication` invariant (Phase 3c).
@@ -143,7 +144,11 @@ export function checkRequiredCommunication(
           provider,
           transport,
           missingPort: `${wsDir}/${port.context}/${port.relPath}`,
-          message: `required_communication violation: '${consumer}' -> '${provider}' uses an unsafe context name '${port.context}' that resolves outside ${wsDir}/ — refusing to probe the filesystem`,
+          message: renderDiagnostic({
+            found: `required_communication violation: '${consumer}' -> '${provider}' uses an unsafe context name '${port.context}' that resolves outside ${wsDir}/ — refusing to probe the filesystem`,
+            allowed: `a context name that is one directory under ${wsDir}/, without '/' or '..'.`,
+            fix: "correct the name in the manifest's cross_context edge.",
+          }),
         });
         continue;
       }
@@ -155,7 +160,11 @@ export function checkRequiredCommunication(
           provider,
           transport,
           missingPort: `${wsDir}/${port.context}/${port.relPath}`,
-          message: `required_communication violation: '${consumer}' -> '${provider}' declares ${transport} transport, but the ${port.role} is missing at ${wsDir}/${port.context}/${port.relPath}`,
+          message: renderDiagnostic({
+            found: `required_communication violation: '${consumer}' -> '${provider}' declares ${transport} transport, but the ${port.role} is missing at ${wsDir}/${port.context}/${port.relPath}`,
+            allowed: `a ${transport} edge whose ports exist on both sides.`,
+            fix: "run 'hexagen sync'. It writes the missing port from the cross_context edge in the manifest.",
+          }),
         });
       }
     }

@@ -91,7 +91,7 @@ export interface NeverChecked {
 export interface VerdictAssumptions {
   /** `partial` under `--staged`: findings outside the staged files are left out. */
   coverage: "full" | "partial";
-  /** One line with counts, the same text the human output prints. */
+  /** The counts the `Assumptions:` line prints, without its closing hint. */
   summary: string;
   /**
    * Whether anything was compared with a base ref. When `compared` is false,
