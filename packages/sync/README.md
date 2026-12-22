@@ -151,8 +151,9 @@ are not holes. Tests and test doubles are not read.
 
 **The ceiling.** `.architecture/scaffold-ceiling.json` holds the number of holes
 the project accepts for now. With the file present, a higher count exits 1. It
-may only go down: `--update-ceiling` never writes a higher number, and
-`--base <ref>` refuses a ceiling raised or removed since the branch left `<ref>`.
+may only go down: `--update-ceiling` never writes a higher number than it read
+(run one at a time), and `--base <ref>` refuses a ceiling raised or removed since
+the branch left `<ref>`.
 Without the file, and without `--strict`, holes are listed and nothing fails.
 
 Exit codes: `0` nothing refused, `1` refused (by `--strict`, the ceiling or
@@ -205,6 +206,66 @@ valid (legacy). A consumer reads `.architecture/manifest.yaml`, then the file
 ```bash
 npx hexagen manifest migrate --dry-run
 ```
+
+### Contract or implementation: `hexagen arch diff --base <ref>`
+
+Without `--base`, `hexagen arch diff` compares the ports and contexts of an
+unsplit manifest with the last commit, a file or stdin. With `--base` it
+classifies everything changed since `HEAD` left `<ref>`, uncommitted and
+untracked files included, as "implementation only" or "changes a contract":
+
+```bash
+npx hexagen arch diff --base origin/main
+npx hexagen arch diff --base origin/main --json
+```
+
+These count as a contract, each listed with its file:
+
+| Area                 | What                                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `in-port`/`out-port` | a port file whose declarations changed, or a port added, removed or changed in the manifest (split or not)      |
+| `manifest`           | any other file under `.architecture/` except documentation                                                      |
+| `public-exports`     | the declarations a package file exports, a new entry point, or any `package.json` field not known to be private |
+| `architecture-rules` | `.architecture/invariants/`, `.architecture/layout.yaml`, lint configuration                                    |
+| `baseline`           | a baseline or ceiling file in `.architecture/`                                                                  |
+| `unknown`            | anything it cannot judge: JavaScript or data in a package, compiler settings, a lockfile, an unreadable file    |
+
+**When it cannot tell, it says "changes a contract", never the reverse.** An
+exported function without a return type is one such case: its type is inferred
+from its body, so a changed body counts. Every changed export of a package
+counts, also one its entry point does not re-export. A new file counts when
+`package.json`, before or after, names an entry point like it. In
+`package.json` only the version, the descriptive fields, `packageManager` and
+scripts that do not run on install are private. Tests, documentation and
+the sources in `apps/` do not count.
+
+Exit codes: `0` implementation only, `1` changes a contract, `2` could not run
+(an unknown ref, a shallow clone, a manifest that does not load on either side,
+or a wrong combination of flags). The JSON line:
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "arch diff",
+  "status": "changes-a-contract",
+  "exitCode": 1,
+  "changesContract": true,
+  "base": "8bff7321b7b0946595fbe729856da8a3fd45b53d",
+  "filesChanged": 3,
+  "changes": [
+    {
+      "area": "in-port",
+      "file": ".architecture/manifest.yaml",
+      "detail": "in-port billing/Pay added in the manifest"
+    }
+  ],
+  "reason": null
+}
+```
+
+`status` is one of `"implementation-only" | "changes-a-contract" |
+"could-not-run"`. `changesContract` is also `true` for `could-not-run`, so a
+caller that reads only that key never takes "unknown" for "implementation only".
 
 ### `hexagen grant issue`
 

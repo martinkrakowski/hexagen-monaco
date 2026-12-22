@@ -1,6 +1,8 @@
 import { describe, it } from "vitest";
 import assert from "node:assert";
+import { promises as fs } from "node:fs";
 import path from "node:path";
+import { Project, ts } from "ts-morph";
 import { generateCrossContext } from "../../src/generators/cross-context.js";
 import type { Manifest } from "../../src/types/manifest.js";
 import { createSpyLogger } from "../helpers/spy-logger.js";
@@ -642,4 +644,107 @@ describe("cross-context — input validation (path safety + identifiers)", () =>
       );
     });
   });
+});
+
+describe("cross-context — an event-bus edge that names no events", () => {
+  const manifest = {
+    system: "x",
+    scope: "x",
+    bounded_contexts: [{ name: "orders" }, { name: "billing" }],
+    cross_context: [
+      { consumer: "orders", provider: "billing", transport: "event-bus" },
+    ],
+  } as unknown as Manifest;
+  const PUBLISHER =
+    "packages/billing/src/application/ports/out/message-publisher.out-port.ts";
+  const LISTENER =
+    "packages/orders/src/application/ports/in/event-listener.in-port.ts";
+
+  /** Type errors in the files under `packages/`, plus one consumer file. */
+  async function typeErrors(root: string, consumer: string): Promise<string[]> {
+    await fs.writeFile(path.join(root, "packages/consumer.ts"), consumer);
+    const project = new Project({
+      skipAddingFilesFromTsConfig: true,
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        types: [],
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+      },
+    });
+    // Listed here: ts-morph's glob walks the whole temp directory.
+    const names = await fs.readdir(path.join(root, "packages"), {
+      recursive: true,
+    });
+    for (const name of names.filter((n) => n.endsWith(".ts"))) {
+      project.addSourceFileAtPath(path.join(root, "packages", name));
+    }
+    return project
+      .getPreEmitDiagnostics()
+      .map(
+        (d) =>
+          `${d.getSourceFile()?.getBaseName()}:${d.getLineNumber()} ${JSON.stringify(d.compilerObject.messageText)}`,
+      );
+  }
+  const from = (file: string): string =>
+    `"./${file.replace(/^packages\//, "").replace(/\.ts$/, "")}"`;
+
+  it("a new project: the publisher accepts whatever it accepted before", async () => {
+    await withTempWorkspace(async ({ workspaceRoot }) => {
+      await generateCrossContext(
+        makeConfig(workspaceRoot, manifest, { logger: createSpyLogger() }),
+      );
+      const consumer = `
+import type { MessagePublisherPort } from ${from(PUBLISHER)};
+export class Mine implements MessagePublisherPort {
+  async publish(event: { id: number }): Promise<void> { void event.id; }
+}
+export async function run(port: MessagePublisherPort, any: unknown) {
+  await port.publish("legacy");
+  await port.publish({ id: 1 });
+  await port.publish(null);
+  await port.publish(any);
+}
+`;
+      assert.deepStrictEqual(await typeErrors(workspaceRoot, consumer), []);
+    });
+  }, 60_000);
+
+  it("an existing project keeps its `handle(event: unknown)`, also with --force, and its consumers compile", async () => {
+    await withTempWorkspace(async ({ workspaceRoot }) => {
+      // As generated up to 0.17.4.
+      const old = `// @generated cross-context port — edit freely
+/**
+ * Handles cross-context events this context subscribes to.
+ */
+export interface EventListenerPort {
+  handle(event: unknown): Promise<void>;
+}
+`;
+      const listener = path.join(workspaceRoot, LISTENER);
+      await fs.mkdir(path.dirname(listener), { recursive: true });
+      await fs.writeFile(listener, old);
+      await generateCrossContext(
+        makeConfig(workspaceRoot, manifest, {
+          logger: createSpyLogger(),
+          force: true,
+        }),
+      );
+      assert.strictEqual(await readText(listener), old);
+      const consumer = `
+import type { EventListenerPort } from ${from(LISTENER)};
+export class Mine implements EventListenerPort {
+  async handle(event: { id: number }): Promise<void> { void event.id; }
+}
+export async function run(port: EventListenerPort, any: unknown) {
+  await port.handle("legacy");
+  await port.handle({ id: 1 });
+  await port.handle(any);
+}
+`;
+      assert.deepStrictEqual(await typeErrors(workspaceRoot, consumer), []);
+    });
+  }, 60_000);
 });
