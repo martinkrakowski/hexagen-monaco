@@ -6,6 +6,11 @@ import type { Manifest } from "@hexagen/sync";
 import { Result, ok, err } from "../../domain/result.js";
 import { getProjectRoot } from "../shared/project-root.js";
 import { yamlService } from "../shared/yaml-service.js";
+import {
+  renderContractDiff,
+  runContractDiff,
+  toContractDiffJson,
+} from "./contract-diff/index.js";
 
 interface DiffEntry {
   type: "port" | "context";
@@ -315,12 +320,42 @@ async function runDiffStdin(): Promise<void> {
   });
 }
 
+async function runDiffBase(ref: string, json: boolean): Promise<void> {
+  const outcome = await runContractDiff(process.cwd(), ref);
+  if (json) {
+    process.stdout.write(`${toContractDiffJson(outcome)}\n`);
+  } else if (outcome.exitCode === 2) {
+    console.error(renderContractDiff(outcome));
+  } else {
+    console.log(renderContractDiff(outcome));
+  }
+  process.exitCode = outcome.exitCode;
+}
+
 export const diffCommander = new Command("diff")
   .description("Show manifest changes (current vs git HEAD, file, or stdin)")
   .option("-f, --file <path>", "Compare against file instead of git HEAD")
   .option("-s, --stdin", "Compare against stdin input")
+  .option(
+    "--base <ref>",
+    "Classify everything changed since HEAD left this git ref, split manifests included (exit 0 implementation only, 1 changes a contract, 2 could not run)",
+  )
+  .option(
+    "--json",
+    "With --base: print one JSON result line on stdout (schemaVersion 1)",
+  )
   .action(async (options) => {
-    if (options.stdin) {
+    const other = options.file !== undefined || options.stdin;
+    if (options.base === undefined ? options.json : other) {
+      console.error(
+        "--json needs --base, and --base cannot be combined with --file or --stdin.",
+      );
+      process.exitCode = 2;
+      return;
+    }
+    if (options.base !== undefined) {
+      await runDiffBase(options.base, options.json === true);
+    } else if (options.stdin) {
       await runDiffStdin();
     } else if (options.file) {
       await runDiffFile(options.file);
