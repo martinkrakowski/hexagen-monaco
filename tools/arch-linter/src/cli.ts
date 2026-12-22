@@ -5,6 +5,11 @@ import * as fs from "fs";
 import { Project } from "ts-morph";
 import path from "node:path";
 import { createConsoleLogger } from "./logger.js";
+import {
+  collectOtherReferences,
+  type ModuleReference,
+  type ReferenceForm,
+} from "./module-references.js";
 import { isFileUnderModule } from "./module-file-scope.js";
 // Manifest validation uses the schema from @hexagen/project-configuration
 // (packages/project-configuration/src/domain/model/manifest-schema/manifest-schema.ts)
@@ -74,6 +79,7 @@ import {
   parseBaseline,
   partitionAgainstBaseline,
   serializeBaseline,
+  violationKey,
 } from "./ratchet-baseline.js";
 import {
   computePrDiff,
@@ -454,6 +460,9 @@ const linterConfig = useOptionalConfig(
  */
 const ENFORCE_CONTEXT_DECLARATIONS = contextDeclarationsEnforced(linterConfig);
 
+/** Opt-in, same shape: see `import_forms` in LinterConfig. */
+const ENFORCE_IMPORT_FORMS = linterConfig.import_forms?.enforce === true;
+
 const layoutLoad = await loadLayoutConfig(LAYOUT_PATH, readUtf8);
 let layout: LayoutConfig | undefined;
 switch (layoutLoad.kind) {
@@ -682,8 +691,17 @@ function layoutTargetLayerAllowed(
   return false;
 }
 
-/** What the scan could not evaluate; reported with the verdict. */
+/** A finding on a re-export, a dynamic import or another non-import form. */
+interface OtherFormFinding {
+  form: ReferenceForm;
+  line: number;
+  violation: ViolationRecord;
+}
+
+/** What the scan could not evaluate or does not enforce; reported with the verdict. */
 interface ScanCoverage {
+  otherForms: OtherFormFinding[];
+  computedImports: { file: string; line: number }[];
   modulesSkipped: ModuleSkip[];
   moduleRootsMissing: ModuleRootMissing[];
   /** ignore pattern -> files it hides. */
@@ -695,7 +713,10 @@ function checkArchitecturalIntegrity(): {
   filesScanned: number;
   coverage: ScanCoverage;
 } {
+  const otherForms: OtherFormFinding[] = [];
   const coverage: ScanCoverage = {
+    otherForms,
+    computedImports: [],
     modulesSkipped: [],
     moduleRootsMissing: [],
     hiddenByPattern: new Map(
@@ -847,11 +868,48 @@ function checkArchitecturalIntegrity(): {
 
       const isTestDbl = isTestDoubleOrTest(filePath);
 
-      const imports = file.getImportDeclarations();
-      imports.forEach((imp) => {
-        const moduleSpecifier = imp.getModuleSpecifierValue();
+      if (isTestDbl) return;
 
-        if (isTestDbl) return;
+      const ctxLayers = layout?.contexts?.[moduleName]?.layers;
+      const fileLayer = ctxLayers
+        ? resolveFileHexagonalLayer(filePath, {
+            contextRootAbs: modulePath,
+            layerDirs: ctxLayers,
+            layerNames: LAYER_NAMES,
+          })
+        : filePath.includes(`/${DOMAIN_LAYER}/`)
+          ? "domain"
+          : filePath.includes(`/${APPLICATION_LAYER}/`)
+            ? "application"
+            : null;
+
+      // An import declaration's findings are violations. The same finding for
+      // another form of reference becomes one with `import_forms.enforce: true`;
+      // until then it is reported only, so a project that is green today is
+      // still green after upgrading.
+      const reportedByImport = new Set<string>();
+      const checkReference = ({
+        form,
+        specifier: moduleSpecifier,
+        line,
+        target,
+      }: ModuleReference): void => {
+        const report = (finding: ViolationRecord) => {
+          const key = violationKey(finding);
+          if (form === "import") {
+            reportedByImport.add(key);
+            errors.push(finding);
+          } else if (!reportedByImport.has(key)) {
+            otherForms.push({
+              form,
+              line,
+              violation: {
+                ...finding,
+                message: `${finding.message}\n  Import form: ${form}, line ${line}`,
+              },
+            });
+          }
+        };
 
         const matchedScope =
           matchingImportScope(moduleSpecifier, importScopes) ?? SCOPE;
@@ -875,7 +933,7 @@ function checkArchitecturalIntegrity(): {
               : `Subpath Warning in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n ${detail}`;
 
           if (subpathResult.enforcement === "error") {
-            errors.push(
+            report(
               record("subpath-convention", filePath, moduleSpecifier, message),
             );
           } else {
@@ -888,9 +946,7 @@ function checkArchitecturalIntegrity(): {
         const unscopedCandidate = scopedImport
           ? null
           : unscopedContextImport(moduleSpecifier, contextNames);
-        const resolvedImportPath = imp
-          .getModuleSpecifierSourceFile()
-          ?.getFilePath();
+        const resolvedImportPath = target()?.getFilePath();
         const unscopedImport =
           unscopedCandidate &&
           resolvedPathIsWorkspaceImport(resolvedImportPath, contextRoots)
@@ -920,7 +976,7 @@ function checkArchitecturalIntegrity(): {
               manifestGrants,
             )
           ) {
-            errors.push(
+            report(
               record(
                 "cross-package-import",
                 filePath,
@@ -933,19 +989,6 @@ function checkArchitecturalIntegrity(): {
             );
           }
         }
-
-        const ctxLayers = layout?.contexts?.[moduleName]?.layers;
-        const fileLayer = ctxLayers
-          ? resolveFileHexagonalLayer(filePath, {
-              contextRootAbs: modulePath,
-              layerDirs: ctxLayers,
-              layerNames: LAYER_NAMES,
-            })
-          : filePath.includes(`/${DOMAIN_LAYER}/`)
-            ? "domain"
-            : filePath.includes(`/${APPLICATION_LAYER}/`)
-              ? "application"
-              : null;
 
         if (fileLayer === "domain") {
           const allowed = getLayerAllowedImports(
@@ -985,10 +1028,10 @@ function checkArchitecturalIntegrity(): {
               layerDirs: ctxLayers,
             });
             if (crossLayer) {
-              errors.push(domainFinding(crossLayer.detail, crossLayer.rule));
+              report(domainFinding(crossLayer.detail, crossLayer.rule));
             }
           } else {
-            const sourceFile = imp.getModuleSpecifierSourceFile();
+            const sourceFile = target();
             if (sourceFile) {
               const importPath = sourceFile.getFilePath();
               const isAllowed =
@@ -999,7 +1042,7 @@ function checkArchitecturalIntegrity(): {
                   workspacesDir,
                 ) || layoutTargetLayerAllowed(importPath, allowed);
               if (!isAllowed && !importPath.includes("/node_modules/")) {
-                errors.push(
+                report(
                   domainFinding(
                     describeLayerImportViolation(
                       "domain",
@@ -1021,7 +1064,7 @@ function checkArchitecturalIntegrity(): {
               ? undefined
               : checkNodeBuiltinInLayer("domain", moduleSpecifier);
             if (builtin) {
-              errors.push(domainFinding(builtin.detail, builtin.rule));
+              report(domainFinding(builtin.detail, builtin.rule));
             } else if (!isColocatedTest && !scopedImport && !unscopedImport) {
               const npmPackage = checkNpmPackageInDomain({
                 moduleSpecifier,
@@ -1030,7 +1073,7 @@ function checkArchitecturalIntegrity(): {
                 allowlist: linterConfig.domain_package_allowlist,
               });
               if (npmPackage) {
-                errors.push(domainFinding(npmPackage.detail, npmPackage.rule));
+                report(domainFinding(npmPackage.detail, npmPackage.rule));
               }
             }
           }
@@ -1080,9 +1123,7 @@ function checkArchitecturalIntegrity(): {
               layerNames: LAYER_NAMES,
             });
             if (crossLayer) {
-              errors.push(
-                applicationFinding(crossLayer.detail, crossLayer.rule),
-              );
+              report(applicationFinding(crossLayer.detail, crossLayer.rule));
             }
             return;
           }
@@ -1093,10 +1134,10 @@ function checkArchitecturalIntegrity(): {
             ? undefined
             : checkNodeBuiltinInLayer("application", moduleSpecifier);
           if (builtin) {
-            errors.push(applicationFinding(builtin.detail, builtin.rule));
+            report(applicationFinding(builtin.detail, builtin.rule));
           }
 
-          const sourceFile = imp.getModuleSpecifierSourceFile();
+          const sourceFile = target();
           if (sourceFile) {
             const importPath = sourceFile.getFilePath();
             const isAllowed =
@@ -1108,7 +1149,7 @@ function checkArchitecturalIntegrity(): {
                 isSharedKernelAllowed(layerRules),
               ) || layoutTargetLayerAllowed(importPath, allowed);
             if (!isAllowed && !importPath.includes("/node_modules/")) {
-              errors.push(
+              report(
                 applicationFinding(
                   describeLayerImportViolation(
                     "application",
@@ -1121,7 +1162,24 @@ function checkArchitecturalIntegrity(): {
             }
           }
         }
-      });
+      };
+
+      file.getImportDeclarations().forEach((declaration) =>
+        checkReference({
+          form: "import",
+          specifier: declaration.getModuleSpecifierValue(),
+          line: declaration.getStartLineNumber(),
+          target: () => declaration.getModuleSpecifierSourceFile(),
+        }),
+      );
+      const other = collectOtherReferences(file);
+      other.references.forEach(checkReference);
+      if (fileLayer === "domain") {
+        const relative = toRelativePosix(filePath);
+        other.computed.forEach((line) =>
+          coverage.computedImports.push({ file: relative, line }),
+        );
+      }
     });
 
     moduleSourceFiles.forEach((file) => {
@@ -1267,6 +1325,15 @@ function checkArchitecturalIntegrity(): {
         specifier: v.transport,
         message,
       });
+    }
+  }
+
+  for (const { violation } of otherForms) {
+    if (ENFORCE_IMPORT_FORMS) errors.push(violation);
+    else {
+      warnings.push(
+        `Not enforced (import_forms.enforce is off): ${violation.message}`,
+      );
     }
   }
 
@@ -1465,6 +1532,7 @@ async function reportAndExit(
     ruleFilesMissing,
     modulesSkipped: coverage.modulesSkipped,
     moduleRootsMissing: coverage.moduleRootsMissing,
+    computedImports: coverage.computedImports,
     ignoredPaths: [...coverage.hiddenByPattern].map(([pattern, files]) => ({
       pattern,
       filesHidden: files.size,
@@ -1496,6 +1564,14 @@ async function reportAndExit(
         // What the verdict rests on. Additive (ADR-0072 §4).
         assumptions,
         rulesLoosened,
+        importForms: {
+          enforced: ENFORCE_IMPORT_FORMS,
+          findings: coverage.otherForms.map(({ form, line, violation }) => ({
+            form,
+            line,
+            ...violation,
+          })),
+        },
       })}\n`,
     );
   }

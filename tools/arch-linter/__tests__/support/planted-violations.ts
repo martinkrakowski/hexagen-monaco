@@ -119,8 +119,9 @@ function ordersPackageJson(serverTypes: string): string {
  * Setup laid over the generator's output before the clean run.
  *
  * Some rules are opt-in and a generated project ships with them off:
- * `subpath-convention`, the two server-marker rules and
- * `context-declaration-drift`. The setup switches them on and gives the tree a
+ * `subpath-convention`, the two server-marker rules,
+ * `context-declaration-drift`, and the import rules on forms other than import
+ * declarations. The setup switches them on and gives the tree a
  * correct server barrel and a correct registry, so they run and find nothing.
  */
 export const PROJECT_FILES: Readonly<Record<string, string>> = {
@@ -144,6 +145,9 @@ subpath_conventions:
     require_marker: true
 
 context_declarations:
+  enforce: true
+
+import_forms:
   enforce: true
 `,
   },
@@ -232,6 +236,38 @@ export const PLANTED_VIOLATIONS: readonly PlantedViolation[] = [
     rule: "npm-package-in-domain",
     title: "a domain file imports an npm package",
     files: { [DOMAIN_FILE]: importing("zod") },
+    file: DOMAIN_FILE,
+    specifier: "zod",
+  },
+  {
+    rule: "cross-package-import",
+    title: "a context re-exports one its depends_on does not declare",
+    files: { [INFRASTRUCTURE_FILE]: `export * from "@acme/shipping";\n` },
+    file: INFRASTRUCTURE_FILE,
+    specifier: "@acme/shipping",
+  },
+  {
+    rule: "cross-layer-relative-import",
+    title: "a domain file loads infrastructure with a dynamic import",
+    files: {
+      [DOMAIN_FILE]: `export const load = () => import("../../${LEDGER_ADAPTER}");\n`,
+    },
+    file: DOMAIN_FILE,
+    specifier: `../../${LEDGER_ADAPTER}`,
+  },
+  {
+    rule: "node-builtin-in-layer",
+    title: "a domain file requires a Node builtin",
+    files: {
+      [DOMAIN_FILE]: `declare const require: (id: string) => unknown;\nexport const loaded = require("node:fs");\n`,
+    },
+    file: DOMAIN_FILE,
+    specifier: "node:fs",
+  },
+  {
+    rule: "npm-package-in-domain",
+    title: "a domain file names an npm package in an import type",
+    files: { [DOMAIN_FILE]: `export type Planted = typeof import("zod");\n` },
     file: DOMAIN_FILE,
     specifier: "zod",
   },

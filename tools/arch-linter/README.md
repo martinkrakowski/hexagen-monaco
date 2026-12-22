@@ -97,7 +97,7 @@ over an empty run.
 
 With `--json`, stdout carries exactly one JSON line with these keys, in this
 order: `schemaVersion`, `fresh`, `baselined`, `stale`, `expired`, `introduced`,
-`baselineGrowth`, `filesScanned`, `assumptions`, `rulesLoosened`. On exit `2` (could not run) no JSON line is
+`baselineGrowth`, `filesScanned`, `assumptions`, `rulesLoosened`, `importForms`. On exit `2` (could not run) no JSON line is
 printed. `schemaVersion` changes only when a key is removed or changes type;
 additive keys keep the version unchanged.
 
@@ -159,14 +159,15 @@ Every run prints one `Assumptions:` line with counts, zeros included, and
 | `moduleRootsMissing` | Modules the manifest declares whose root directory was not found, with the path that was looked for. Also a warning          |
 | `modulesSkipped`     | Checks that did not run for one module, and why                                                                              |
 | `ignoredPaths`       | `layout.yaml` `ignore` patterns with the number of source files each hides. `filesHidden` is the total, counting a file once |
+| `computedImports`    | `import(…)` and `require(…)` calls in the domain layer no rule can judge: a computed path, or a `require` of unknown origin  |
 | `neverChecked`       | Scope left out by a recorded decision: applications, which the generator does not emit                                       |
 | `strict`             | `{ enabled, failures }` for `--strict-assumptions`                                                                           |
 
 None of this changes the exit code by default. A context may be declared before
 its directory exists, so a missing root warns. With `--strict-assumptions` the
 run exits `1` when a module root or a rule file is missing, a config key is
-unknown, or a module's check was skipped. Accepted baseline entries, allow-list
-entries and opt-in rules left off are choices, and never fail.
+unknown, a module's check was skipped, or a domain import cannot be judged
+(`computedImports`). Accepted baseline entries, allow-list entries and opt-in rules left off are choices, and never fail.
 
 ---
 
@@ -185,6 +186,44 @@ Reading your manifest and the optional invariant files, the linter enforces:
 
 TypeScript analysis resolves sources via `tsconfig.base.json` at the project
 root.
+
+### Import forms
+
+The import rules above read `import … from "x"` declarations. The same rules, with
+the same grants, are also applied to the other ways a file depends on a module:
+
+- a re-export: `export { a } from "x"`, `export * from "x"`;
+- a dynamic import with a literal path: `import("x")`;
+- a type query: `import("x").T`, `typeof import("x")`;
+- `import a = require("x")` and `require("x")`.
+
+A re-export of a package the context may import is therefore allowed, and a
+finding has the rule id and baseline key an import of the same module would have.
+By default such a finding is a **warning** and an entry in `importForms.findings`
+on the `--json` line, so upgrading does not fail a project that was green. To make
+them violations:
+
+```yaml
+# .architecture/invariants/linter-config.yaml
+import_forms:
+  enforce: true
+```
+
+Then fix them, or accept the existing ones with `--update-baseline`.
+
+A path that is computed (`import(name)`) cannot be judged by any rule. In the
+domain layer such calls are listed under `assumptions.computedImports`, and
+`--strict-assumptions` fails on them. Parentheses, `as`, `satisfies` and `!` around
+a literal path do not make it computed.
+
+`require` is the module loader when it is Node's own or comes from `createRequire`
+of `node:module`, under any import name. A function a project declares itself and
+calls `require` is left out. When its origin is neither, for example a parameter or
+the result of another function, the call is listed like a computed path.
+
+Not read: `module.require`, the loader under another name
+(`const load = createRequire(…)`), a loader called without a name of its own
+(`createRequire(…)("x")`), and paths assembled from constants.
 
 ### Context-declaration accuracy
 

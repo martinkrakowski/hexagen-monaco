@@ -74,6 +74,15 @@ export interface IgnoredPath {
   filesHidden: number;
 }
 
+/**
+ * A domain-layer `import(…)` or `require(…)` no rule can judge: its path is
+ * computed, or its `require` cannot be traced.
+ */
+export interface ComputedImport {
+  file: string;
+  line: number;
+}
+
 export interface NeverChecked {
   scope: string;
   /** The record that holds the decision. */
@@ -103,6 +112,7 @@ export interface VerdictAssumptions {
   ignoredPaths: IgnoredPath[];
   /** Distinct files hidden by any pattern; a file two patterns match counts once. */
   filesHidden: number;
+  computedImports: ComputedImport[];
   neverChecked: NeverChecked[];
   /** `--strict-assumptions`: how many entries it counts as failures. */
   strict: { enabled: boolean; failures: number };
@@ -125,6 +135,7 @@ export interface VerdictFacts {
   moduleRootsMissing: readonly ModuleRootMissing[];
   ignoredPaths: readonly IgnoredPath[];
   filesHidden: number;
+  computedImports: readonly ComputedImport[];
   /** Applications the manifest declares. */
   applications: readonly string[];
   strict: boolean;
@@ -159,6 +170,7 @@ const LINTER_CONFIG_SHAPE: KeyShape = {
   test_double_rules: { paths: true, allowed_cross_package_imports: true },
   subpath_conventions: { server: SUBPATH_SHAPE, client: SUBPATH_SHAPE },
   context_declarations: { enforce: true },
+  import_forms: { enforce: true },
 };
 
 function walkUnknownKeys(
@@ -272,6 +284,12 @@ export function collectRulesOff(linterConfig: unknown): RuleOff[] {
       enabledBy: "context_declarations.enforce: true",
     });
   }
+  if (asMapping(config.import_forms).enforce !== true) {
+    off.push({
+      rule: "import rules on forms other than import declarations",
+      enabledBy: "import_forms.enforce: true",
+    });
+  }
   for (const kind of ["server", "client"] as const) {
     if (!conventions[kind]) {
       off.push({
@@ -362,6 +380,7 @@ export function buildVerdictAssumptions(
     moduleRootsMissing: [...facts.moduleRootsMissing],
     ignoredPaths: [...facts.ignoredPaths],
     filesHidden: facts.filesHidden,
+    computedImports: [...facts.computedImports],
     neverChecked: [
       {
         scope: "applications",
@@ -410,6 +429,8 @@ export function buildVerdictAssumptions(
       "module checks skipped",
     ),
     `${count(parts.filesHidden, "file", "files")} hidden by ${count(parts.ignoredPaths.length, "ignore pattern", "ignore patterns")}`,
+    count(parts.computedImports.length, "computed import", "computed imports") +
+      " in the domain not checked",
     facts.baseRef.compared
       ? `compared with ${facts.baseRef.ref ?? "a base ref"}`
       : "base ref not compared",
@@ -421,6 +442,7 @@ export function buildVerdictAssumptions(
   const failures =
     parts.moduleRootsMissing.length +
     parts.modulesSkipped.length +
+    parts.computedImports.length +
     parts.ruleFilesMissing.length +
     parts.unknownConfigKeys.length;
 
@@ -441,6 +463,10 @@ export function formatStrictFailures(a: VerdictAssumptions): string[] {
     ),
     ...a.modulesSkipped.map(
       (m) => `module '${m.module}': ${m.check} did not run (${m.reason})`,
+    ),
+    ...a.computedImports.map(
+      (c) =>
+        `${c.file}:${c.line}: import path is computed or its require cannot be traced, cannot check`,
     ),
     ...a.ruleFilesMissing.map((f) => `${f.file} not found: ${f.effect}`),
     ...a.unknownConfigKeys.map((k) => `${k.file}: unknown key '${k.key}'`),
@@ -488,6 +514,10 @@ export function formatAssumptionDetails(a: VerdictAssumptions): string[] {
   section(
     "Module roots not found",
     a.moduleRootsMissing.map((m) => `${m.module}: ${m.root}`),
+  );
+  section(
+    "Computed imports in the domain, not checked",
+    a.computedImports.map((c) => `${c.file}:${c.line}`),
   );
   section(
     "Module checks skipped",

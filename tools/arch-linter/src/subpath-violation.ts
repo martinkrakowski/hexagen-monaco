@@ -60,6 +60,20 @@ export interface LinterConfig {
   context_declarations?: {
     enforce?: boolean;
   };
+
+  /**
+   * Whether the import rules' findings on a re-export (`export … from`), a
+   * dynamic import or `require` with a literal path, an `import("…")` type or an
+   * `import x = require("…")` are violations. **Opt-in; absent means they are
+   * reported as warnings.**
+   *
+   * They are the findings an import declaration of the same module gives, under
+   * the same grants. Off by default because a project that is green today has
+   * never been checked for them; turn it on, then baseline what is accepted.
+   */
+  import_forms?: {
+    enforce?: boolean;
+  };
 }
 
 const escapeRegExp = (str: string): string =>

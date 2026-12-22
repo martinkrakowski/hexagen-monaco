@@ -363,15 +363,19 @@ function compareLinterConfig(base: RuleView, head: RuleView, report: Report) {
     }
   }
 
-  const enforced = (v: RuleView) =>
-    asMapping(v.config.context_declarations).enforce === true;
-  if (enforced(base) && !enforced(head)) {
-    report(
-      "rule-off",
-      LINTER_CONFIG,
-      "context-declaration-drift",
-      "context_declarations.enforce is no longer true",
-    );
+  for (const [key, rule] of [
+    ["context_declarations", "context-declaration-drift"],
+    ["import_forms", "import rules on forms other than import declarations"],
+  ] as const) {
+    const enforced = (v: RuleView) => asMapping(v.config[key]).enforce === true;
+    if (enforced(base) && !enforced(head)) {
+      report(
+        "rule-off",
+        LINTER_CONFIG,
+        rule,
+        `${key}.enforce is no longer true`,
+      );
+    }
   }
 
   const testsExempt = (v: RuleView) =>

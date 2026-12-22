@@ -229,6 +229,49 @@ describe("hexagen-lint --pr-diff — rules loosened", () => {
     assert.equal(loosened(r).entries.length, 1, show(r));
   });
 
+  // Each entry needs the base file: without it the denial would be unknown, and
+  // the older layer grant and ignore pattern would be listed as new as well.
+  it("reads every base rule file of a project in a subdirectory", async () => {
+    const LAYERS = ".architecture/invariants/layer-rules.yaml";
+    const billingFile = ".architecture/contexts/billing.yaml";
+    const deny =
+      FILES[CONFIG]! +
+      "package_rules:\n  - name: billing\n    cannot_import: [orders]\n";
+    const root = await repo(
+      {
+        [CONFIG]: FILES[CONFIG]!,
+        [LAYERS]: FILES[LAYERS]!.replace(
+          '["@acme/shared"]',
+          '["@acme/shared", "application"]',
+        ),
+        [LAYOUT]:
+          "ignore: [packages/billing/src/gen, packages/orders/src/gen]\n",
+      },
+      {
+        ...FILES,
+        [billingFile]: billing("orders"),
+        [CONFIG]: deny,
+        [LAYOUT]: "ignore: [packages/billing/src/gen]\n",
+        "packages/orders/src/gen/a.ts": "export const a = 1;\n",
+      },
+      "projects/acme",
+    );
+    const r = await prDiff(root, "--json");
+    assert.equal(r.code, 0, show(r));
+    assert.equal(loosened(r).compared, true, show(r));
+    assert.deepEqual(
+      loosened(r)
+        .entries.map((e) => `${e.kind} ${e.subject} ${e.source}`)
+        .sort(),
+      [
+        `edge-permitted domain layer ${LAYERS}`,
+        `path-excluded packages/orders/src/gen ${LAYOUT}`,
+        `rule-off billing ${CONFIG}`,
+      ],
+      show(r),
+    );
+  });
+
   // Creating a symlink needs a privilege on Windows.
   it.skipIf(process.platform === "win32")(
     "reads a rule file that is a symlink at the base",

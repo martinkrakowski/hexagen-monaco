@@ -110,7 +110,11 @@ function blockedDirectory(
   return null;
 }
 
-/** `manifest` is repo-relative; one outside the project falls back to the default. */
+/**
+ * `root` is the project, which may be a folder of the repository. Git runs
+ * there, so `manifest` and every rule path are relative to the project. A
+ * manifest outside it falls back to the default.
+ */
 export async function readBaseRules(
   root: string,
   ref: string,
