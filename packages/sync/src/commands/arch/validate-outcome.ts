@@ -117,6 +117,14 @@ export function rulesLoosenedLines(outcome: ArchValidateOutcome): string[] {
   });
 }
 
+/** Why the rules were not compared with the base, or null when they were. */
+export function rulesNotComparedReason(
+  outcome: ArchValidateOutcome,
+): string | null {
+  const { compared, reason } = outcome.rulesLoosened ?? {};
+  return compared === false && typeof reason === "string" ? reason : null;
+}
+
 /** The one-line summary the linter puts in `assumptions.summary`. */
 export function assumptionsSummary(
   outcome: ArchValidateOutcome,

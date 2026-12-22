@@ -121,9 +121,15 @@ rules with the base ref and lists what they permit that the base's did not:
 These are not violations and do not change the exit code; a new dependency is
 ordinary work. They are warnings, a section of the `--comment-file` body, and
 `rulesLoosened: { compared, reason, entries }` on the `--json` line, each entry
-with `kind`, `source`, `subject` and `change`. `compared: false` means nothing
-was compared, and `reason` says why. `--fail-on-loosened` exits `1` when the list
-is not empty. A base ref or a base rule file that cannot be read exits `2`.
+with `kind`, `source`, `subject` and `change`. `compared: false` means the
+rule files were not compared, and `reason` says why; baseline entries may still be
+listed. `--fail-on-loosened` exits `1` when the list is not empty.
+
+A base rule file that cannot be read or parsed, or is a link that cannot be
+followed, is a warning and `compared: false`, so the change that repairs it can
+pass. With `--fail-on-loosened` it exits `2`. A base with no manifest had no rules
+to loosen and passes either way. A base ref that git cannot resolve exits `2` in
+both cases, as `--pr-diff` always has.
 
 Entries are compared by effect: reordering, tightening, or moving a grant from
 one list to another reports nothing. Two things are outside the comparison:

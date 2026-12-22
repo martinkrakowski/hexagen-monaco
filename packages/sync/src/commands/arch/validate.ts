@@ -19,6 +19,7 @@ import {
   missingRootLines,
   noManifestOutcome,
   rulesLoosenedLines,
+  rulesNotComparedReason,
   toArchValidateJson,
   type ArchValidateOutcome,
 } from "./validate-outcome.js";
@@ -110,6 +111,10 @@ export async function validateCommand(
     rulesLoosenedLines(outcome).forEach((line) =>
       console.warn("⚠️  Rule loosened: " + line),
     );
+    const notCompared = rulesNotComparedReason(outcome);
+    if (baseRef !== undefined && notCompared !== null) {
+      console.warn("⚠️  Rules not compared with the base: " + notCompared);
+    }
   } else if (outcome.status === "violations") {
     console.warn("⚠️  Architecture violations detected:\n");
     const lines = stderr.split("\n").filter((line) => line.trim() !== "");
