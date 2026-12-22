@@ -57,10 +57,16 @@ npx hexagen-lint --update-baseline
 # 0.11.0 contract — not on the published 0.9.0 tarball:
 #   --pr-diff           only this PR's new findings vs the base-branch baseline
 #   --base-ref <ref>    git ref for --pr-diff (or GITHUB_BASE_REF)
-#   --staged            only findings on git-staged files
+#   --staged            only findings on git-staged files (a partial check, no verdict)
 #   --json              one machine-readable JSON line on stdout (schemaVersion 1)
 #   --comment-file PATH write a PR comment body (empty when clean)
 npx hexagen-lint --ratchet --pr-diff
+
+# What the verdict rests on: the counts are always printed, this lists the entries
+npx hexagen-lint --assumptions
+
+# Fail (exit 1) when an assumption a project can fix does not hold
+npx hexagen-lint --strict-assumptions
 ```
 
 Each baseline entry may carry optional `reason` and `expires` (`YYYY-MM-DD`).
@@ -90,12 +96,39 @@ over an empty run.
 
 With `--json`, stdout carries exactly one JSON line with these keys, in this
 order: `schemaVersion`, `fresh`, `baselined`, `stale`, `expired`, `introduced`,
-`baselineGrowth`, `filesScanned`. On exit `2` (could not run) no JSON line is
+`baselineGrowth`, `filesScanned`, `assumptions`. On exit `2` (could not run) no JSON line is
 printed. `schemaVersion` changes only when a key is removed or changes type;
 additive keys keep the version unchanged.
 
 If you also use `@hexagen-monaco/sync`, `hexagen sync` runs the linter for you —
 invoking `hexagen-lint` directly is for standalone or CI checks.
+
+### What a verdict rests on
+
+Every run prints one `Assumptions:` line with counts, zeros included, and
+`--json` carries the entries under `assumptions`:
+
+| Key                  | What it holds                                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `coverage`           | `full`, or `partial` under `--staged`                                                                                        |
+| `summary`            | The text of the `Assumptions:` line                                                                                          |
+| `baseRef`            | `{ compared, ref }`. With `compared: false`, empty `introduced` / `baselineGrowth` arrays mean "not compared", not "none"    |
+| `baselineAccepted`   | Baseline entries that suppressed a finding in this run, with their `reason` and `expires`                                    |
+| `allowListEntries`   | Every exception `linter-config.yaml` puts in force                                                                           |
+| `rulesOff`           | Opt-in rules that are off, and the config that turns each on                                                                 |
+| `ruleFilesMissing`   | `layer-rules.yaml` / `linter-config.yaml` when absent, and what applies instead                                              |
+| `unknownConfigKeys`  | Keys in `linter-config.yaml` no rule reads: a typo, or a key at the wrong indent                                             |
+| `moduleRootsMissing` | Modules the manifest declares whose root directory was not found, with the path that was looked for. Also a warning          |
+| `modulesSkipped`     | Checks that did not run for one module, and why                                                                              |
+| `ignoredPaths`       | `layout.yaml` `ignore` patterns with the number of source files each hides. `filesHidden` is the total, counting a file once |
+| `neverChecked`       | Scope left out by a recorded decision: applications, which the generator does not emit                                       |
+| `strict`             | `{ enabled, failures }` for `--strict-assumptions`                                                                           |
+
+None of this changes the exit code by default. A context may be declared before
+its directory exists, so a missing root warns. With `--strict-assumptions` the
+run exits `1` when a module root or a rule file is missing, a config key is
+unknown, or a module's check was skipped. Accepted baseline entries, allow-list
+entries and opt-in rules left off are choices, and never fail.
 
 ---
 

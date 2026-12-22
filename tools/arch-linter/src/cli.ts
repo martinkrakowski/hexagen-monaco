@@ -82,6 +82,15 @@ import {
   showFileAtRef,
   stagedFiles,
 } from "./git-ops.js";
+import {
+  LINTER_CONFIG_FILE,
+  buildVerdictAssumptions,
+  formatAssumptionDetails,
+  formatStrictFailures,
+  type ModuleRootMissing,
+  type ModuleSkip,
+  type RuleFileMissing,
+} from "./verdict-assumptions.js";
 
 const logger = createConsoleLogger(process.argv.includes("--json"));
 
@@ -229,6 +238,10 @@ void RATCHET;
 const STAGED = process.argv.includes("--staged");
 const PR_DIFF = process.argv.includes("--pr-diff");
 const JSON_MODE = process.argv.includes("--json");
+// `--assumptions` prints every entry behind the one-line summary.
+// `--strict-assumptions` fails (exit 1) on the ones a project can fix.
+const SHOW_ASSUMPTIONS = process.argv.includes("--assumptions");
+const STRICT_ASSUMPTIONS = process.argv.includes("--strict-assumptions");
 const baseRefArgIndex = process.argv.indexOf("--base-ref");
 const baseRefArg =
   baseRefArgIndex !== -1 ? process.argv[baseRefArgIndex + 1] : undefined;
@@ -295,6 +308,9 @@ const PKG_ROOT_PATH = path.join(ROOT_DIR, workspacesDir);
 
 // ─── Load Optional Configs ──────────────────────────────────────────────────
 
+/** Invariants files that are absent; what runs instead goes into the verdict. */
+const ruleFilesMissing: RuleFileMissing[] = [];
+
 const readUtf8 = (p: string) => fsPromises.readFile(p, "utf8");
 
 /**
@@ -331,8 +347,18 @@ function useOptionalConfig<T>(
   }
 }
 
+const layerRulesLoad = await loadOptionalYamlConfig<LayerRules>(
+  LAYER_RULES_PATH,
+  readUtf8,
+);
+if (layerRulesLoad.kind === "missing") {
+  ruleFilesMissing.push({
+    file: ".architecture/invariants/layer-rules.yaml",
+    effect: "layer imports are checked against the built-in defaults",
+  });
+}
 const layerRules = useOptionalConfig(
-  await loadOptionalYamlConfig<LayerRules>(LAYER_RULES_PATH, readUtf8),
+  layerRulesLoad,
   LAYER_RULES_PATH,
   "layer-rules.yaml",
 );
@@ -391,8 +417,18 @@ const layoutLayers = resolveLayoutLayers(layoutConfig);
 const DOMAIN_LAYER = layoutLayers.domain;
 const APPLICATION_LAYER = layoutLayers.application;
 
+const linterConfigLoad = await loadOptionalYamlConfig<LinterConfig>(
+  LINTER_CONFIG_PATH,
+  readUtf8,
+);
+if (linterConfigLoad.kind === "missing") {
+  ruleFilesMissing.push({
+    file: LINTER_CONFIG_FILE,
+    effect: "imports are checked against the manifest and built-in defaults",
+  });
+}
 const linterConfig = useOptionalConfig(
-  await loadOptionalYamlConfig<LinterConfig>(LINTER_CONFIG_PATH, readUtf8),
+  linterConfigLoad,
   LINTER_CONFIG_PATH,
   "linter-config.yaml",
 );
@@ -635,10 +671,26 @@ function layoutTargetLayerAllowed(
   return false;
 }
 
+/** What the scan could not evaluate; reported with the verdict. */
+interface ScanCoverage {
+  modulesSkipped: ModuleSkip[];
+  moduleRootsMissing: ModuleRootMissing[];
+  /** ignore pattern -> files it hides. */
+  hiddenByPattern: Map<string, Set<string>>;
+}
+
 function checkArchitecturalIntegrity(): {
   errors: ViolationRecord[];
   filesScanned: number;
+  coverage: ScanCoverage;
 } {
+  const coverage: ScanCoverage = {
+    modulesSkipped: [],
+    moduleRootsMissing: [],
+    hiddenByPattern: new Map(
+      (layout?.ignore ?? []).map((pattern) => [pattern, new Set<string>()]),
+    ),
+  };
   const errors: ViolationRecord[] = [];
   const warnings: string[] = [];
   const modules: readonly {
@@ -696,7 +748,7 @@ function checkArchitecturalIntegrity(): {
 
   const allSourceFiles = project.getSourceFiles();
   if (allSourceFiles.length === 0) {
-    return { errors: [], filesScanned: 0 };
+    return { errors: [], filesScanned: 0, coverage };
   }
 
   modules.forEach((moduleInfo) => {
@@ -705,7 +757,14 @@ function checkArchitecturalIntegrity(): {
 
     // Generated repos declare contexts before the directory exists.
     // Per-module absence is not fatal; abortIfVacuous catches a fully empty scan.
+    // It is not silent either (finding 0002): the module and the path that was
+    // looked for are named, and `--strict-assumptions` turns them into a failure.
     if (!fs.existsSync(modulePath)) {
+      const root = toRelativePosix(modulePath);
+      coverage.moduleRootsMissing.push({ module: moduleName, root });
+      warnings.push(
+        `Module '${moduleName}' was not evaluated: its root directory was not found at ${root}.\n  Declared in: ${CONTEXT_FILE_BY_NAME.get(moduleName) ?? toRelativePosix(MANIFEST_PATH)}`,
+      );
       return;
     }
 
@@ -722,7 +781,12 @@ function checkArchitecturalIntegrity(): {
       if (filePath.includes("/dist/") || filePath.includes("\\dist\\")) {
         return false;
       }
-      return !isIgnoredFile(filePath);
+      if (!isIgnoredFile(filePath)) return true;
+      const relative = toRelativePosix(filePath);
+      for (const [pattern, files] of coverage.hiddenByPattern) {
+        if (matchesIgnorePattern(relative, [pattern])) files.add(relative);
+      }
+      return false;
     });
 
     if (checkedModuleSourceFiles.length === 0) {
@@ -1105,12 +1169,24 @@ function checkArchitecturalIntegrity(): {
     if (!fs.existsSync(modulePath)) return;
 
     const pkgJsonPath = path.join(modulePath, "package.json");
-    if (!fs.existsSync(pkgJsonPath)) return;
+    const skipMarkerCheck = (reason: string) => {
+      if (!linterConfig.subpath_conventions?.server?.require_marker) return;
+      coverage.modulesSkipped.push({
+        module: moduleName,
+        check: "server-marker-missing",
+        reason,
+      });
+    };
+    if (!fs.existsSync(pkgJsonPath)) {
+      skipMarkerCheck(`no ${toRelativePosix(pkgJsonPath)}`);
+      return;
+    }
 
     let packageJson: { name?: string; exports?: Record<string, unknown> };
     try {
       packageJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
     } catch {
+      skipMarkerCheck(`${toRelativePosix(pkgJsonPath)} could not be parsed`);
       return;
     }
 
@@ -1178,7 +1254,7 @@ function checkArchitecturalIntegrity(): {
     warnings.forEach((w) => logger.warn(` - ${w}`));
   }
 
-  return { errors, filesScanned };
+  return { errors, filesScanned, coverage };
 }
 
 // ─── Ratchet reporting ──────────────────────────────────────────────────────
@@ -1196,14 +1272,21 @@ function checkArchitecturalIntegrity(): {
 function reportAndExit(
   violations: ViolationRecord[],
   filesScanned: number,
+  coverage: ScanCoverage,
+  /** Every finding of the scan. Differs from `violations` under `--staged`. */
+  allViolations: ViolationRecord[],
 ): void {
-  const { fresh, baselined, stale, expired } = partitionAgainstBaseline(
+  const { fresh, baselined, expired } = partitionAgainstBaseline(
     violations,
     baselineEntries,
   );
+  // Judged on the whole scan: an entry whose finding sits in an unstaged file
+  // still reproduces, and must not be named as one to delete.
+  const { stale } = partitionAgainstBaseline(allViolations, baselineEntries);
 
   let introduced: ViolationRecord[] = [];
   let baselineGrowth: BaselineEntry[] = [];
+  let comparedRef: string | null = null;
 
   if (PR_DIFF) {
     const baseRef = resolveBaseRef(baseRefArg);
@@ -1251,6 +1334,7 @@ function reportAndExit(
         baseBaseline,
         renames,
       });
+      comparedRef = baseRef;
       introduced = pr.introduced;
       baselineGrowth = pr.baselineGrowth;
       if (renames.length > 0) {
@@ -1270,6 +1354,30 @@ function reportAndExit(
     fs.writeFileSync(commentFileArg, body ?? "", "utf8");
   }
 
+  const hiddenFiles = new Set(
+    [...coverage.hiddenByPattern.values()].flatMap((files) => [...files]),
+  );
+  const assumptions = buildVerdictAssumptions({
+    coverage: STAGED ? "partial" : "full",
+    scope: SCOPE,
+    linterConfig,
+    baseRef: { compared: comparedRef !== null, ref: comparedRef },
+    baselined,
+    baselineEntries,
+    ruleFilesMissing,
+    modulesSkipped: coverage.modulesSkipped,
+    moduleRootsMissing: coverage.moduleRootsMissing,
+    ignoredPaths: [...coverage.hiddenByPattern].map(([pattern, files]) => ({
+      pattern,
+      filesHidden: files.size,
+    })),
+    filesHidden: hiddenFiles.size,
+    applications: (manifest.apps ?? []).flatMap((app) =>
+      typeof app?.name === "string" ? [app.name] : [],
+    ),
+    strict: STRICT_ASSUMPTIONS,
+  });
+
   if (JSON_MODE) {
     process.stdout.write(
       `${JSON.stringify({
@@ -1287,6 +1395,8 @@ function reportAndExit(
         // for every run that read findings. Carrying it in the payload is
         // the only way a machine reader can see it.
         filesScanned,
+        // What the verdict rests on. Additive (ADR-0072 §4).
+        assumptions,
       })}\n`,
     );
   }
@@ -1296,6 +1406,13 @@ function reportAndExit(
   logger.info(
     `Ratchet: ${baselined.length} suppressed / ${stale.length} stale / ${fresh.length} fresh (${path.relative(ROOT_DIR, BASELINE_PATH)})`,
   );
+
+  logger.info(
+    `Assumptions: ${assumptions.summary}${SHOW_ASSUMPTIONS ? "" : " (details: --assumptions)"}`,
+  );
+  if (SHOW_ASSUMPTIONS) {
+    formatAssumptionDetails(assumptions).forEach((line) => logger.info(line));
+  }
 
   if (stale.length > 0) {
     logger.warn(
@@ -1330,6 +1447,17 @@ function reportAndExit(
     );
   }
 
+  // Before the violation banner: readers of stderr take everything after it as
+  // part of the violation list.
+  if (assumptions.strict.failures > 0) {
+    logger.error(
+      `--strict-assumptions: ${assumptions.strict.failures} ${assumptions.strict.failures === 1 ? "assumption does" : "assumptions do"} not hold:`,
+    );
+    formatStrictFailures(assumptions).forEach((line) =>
+      logger.error(` - ${line}`),
+    );
+  }
+
   if (fresh.length > 0) {
     logger.error("Architectural Integrity Check Failed. Found violations:");
     fresh.forEach((e) => logger.error(` - ${e.message}`));
@@ -1340,8 +1468,20 @@ function reportAndExit(
     }
   }
 
-  if (fresh.length > 0 || expired.length > 0 || baselineGrowth.length > 0) {
+  if (
+    fresh.length > 0 ||
+    expired.length > 0 ||
+    baselineGrowth.length > 0 ||
+    assumptions.strict.failures > 0
+  ) {
     process.exit(1);
+  }
+
+  if (STAGED) {
+    logger.info(
+      "Partial check, no verdict: --staged reports findings on staged files only. Run without --staged for the whole tree.",
+    );
+    return;
   }
 
   // Name what was actually checked (RCA #8: the old blanket "compliant
@@ -1403,7 +1543,8 @@ logger.info(`Project root: ${ROOT_DIR}`);
 logger.info(`Scope: ${SCOPE}`);
 const integrity = checkArchitecturalIntegrity();
 const filesScanned = integrity.filesScanned;
-let foundViolations = integrity.errors;
+const allViolations = integrity.errors;
+let foundViolations = allViolations;
 abortIfVacuous(filesScanned);
 if (STAGED) {
   let staged: string[];
@@ -1422,5 +1563,10 @@ if (STAGED) {
 if (UPDATE_BASELINE) {
   writeBaseline(foundViolations);
 } else {
-  reportAndExit(foundViolations, filesScanned);
+  reportAndExit(
+    foundViolations,
+    filesScanned,
+    integrity.coverage,
+    allViolations,
+  );
 }

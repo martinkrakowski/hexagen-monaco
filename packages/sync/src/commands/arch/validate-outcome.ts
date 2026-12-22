@@ -14,10 +14,15 @@ export interface ArchValidateOutcome {
   exitCode: 0 | 1 | 2;
   counts: LintCounts | null;
   reason: string | null;
+  /**
+   * The linter's `assumptions` object, passed through as printed. null when the
+   * check did not run or the installed linter predates the key.
+   */
+  assumptions?: Record<string, unknown> | null;
 }
 
-/** Last stdout line that starts with "{", parsed. null when absent, unparseable, not an object, or missing any of the three arrays. */
-export function parseLintJsonLine(stdout: string): LintCounts | null {
+/** Last stdout line that starts with "{", parsed. null when absent, unparseable or not an object. */
+function lastJsonObject(stdout: string): Record<string, unknown> | null {
   let lastObjectLine: string | null = null;
   for (const line of stdout.split("\n")) {
     if (line.trimStart().startsWith("{")) {
@@ -38,8 +43,14 @@ export function parseLintJsonLine(stdout: string): LintCounts | null {
   if (typeof parsed !== "object" || parsed === null) {
     return null;
   }
-  const obj = parsed as Record<string, unknown>;
+  return parsed as Record<string, unknown>;
+}
+
+/** The counts of the linter's JSON line. null when there is no line, or it misses any of the three arrays. */
+export function parseLintJsonLine(stdout: string): LintCounts | null {
+  const obj = lastJsonObject(stdout);
   if (
+    obj === null ||
     !Array.isArray(obj.fresh) ||
     !Array.isArray(obj.expired) ||
     !Array.isArray(obj.baselineGrowth)
@@ -64,6 +75,52 @@ export function parseLintJsonLine(stdout: string): LintCounts | null {
     baselineGrowth: obj.baselineGrowth.length,
     filesScanned: filesScanned as number | null,
   };
+}
+
+/** The linter's `assumptions` object, or null when its JSON line has none. */
+export function parseLintAssumptions(
+  stdout: string,
+): Record<string, unknown> | null {
+  const value = lastJsonObject(stdout)?.assumptions;
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** The one-line summary the linter puts in `assumptions.summary`. */
+export function assumptionsSummary(
+  outcome: ArchValidateOutcome,
+): string | null {
+  const summary = outcome.assumptions?.summary;
+  return typeof summary === "string" && summary !== "" ? summary : null;
+}
+
+/** One line per declared module whose root directory the linter did not find. */
+export function missingRootLines(outcome: ArchValidateOutcome): string[] {
+  const missing = outcome.assumptions?.moduleRootsMissing;
+  if (!Array.isArray(missing)) return [];
+  return missing.flatMap((entry: unknown) => {
+    const { module, root } = (entry ?? {}) as {
+      module?: unknown;
+      root?: unknown;
+    };
+    return typeof module === "string" && typeof root === "string"
+      ? [
+          `Module '${module}' was not evaluated: root directory not found at ${root}`,
+        ]
+      : [];
+  });
+}
+
+/**
+ * Whether the linter compared anything with a base ref. `baselineGrowth: 0`
+ * means "none" only when this is true; null means the linter did not say.
+ */
+function baseCompared(outcome: ArchValidateOutcome): boolean | null {
+  const baseRef = outcome.assumptions?.baseRef;
+  if (typeof baseRef !== "object" || baseRef === null) return null;
+  const compared = (baseRef as { compared?: unknown }).compared;
+  return typeof compared === "boolean" ? compared : null;
 }
 
 /**
@@ -95,7 +152,13 @@ export function classifyLintRun(
           reason: "hexagen-lint exited 0 but printed no readable JSON line",
         };
       }
-      return { status: "compliant", exitCode: 0, counts, reason: null };
+      return {
+        status: "compliant",
+        exitCode: 0,
+        counts,
+        reason: null,
+        assumptions: parseLintAssumptions(stdout),
+      };
     }
     return { status: "compliant", exitCode: 0, counts: null, reason: null };
   }
@@ -115,7 +178,13 @@ export function classifyLintRun(
         reason: "hexagen-lint exited 1 but printed no readable JSON line",
       };
     }
-    return { status: "violations", exitCode: 1, counts, reason: null };
+    return {
+      status: "violations",
+      exitCode: 1,
+      counts,
+      reason: null,
+      assumptions: parseLintAssumptions(stdout),
+    };
   }
 
   return {
@@ -160,5 +229,7 @@ export function toArchValidateJson(outcome: ArchValidateOutcome): string {
     baselineGrowth: outcome.counts?.baselineGrowth ?? null,
     filesScanned: outcome.counts?.filesScanned ?? null,
     reason: outcome.reason,
+    baseCompared: baseCompared(outcome),
+    assumptions: outcome.assumptions ?? null,
   });
 }

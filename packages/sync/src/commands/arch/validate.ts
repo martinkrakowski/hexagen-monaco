@@ -10,8 +10,10 @@ import {
 } from "../../linter.js";
 import { findProjectRoot } from "../shared/project-root.js";
 import {
+  assumptionsSummary,
   classifyLintRun,
   linterNotFoundOutcome,
+  missingRootLines,
   noManifestOutcome,
   toArchValidateJson,
   type ArchValidateOutcome,
@@ -84,6 +86,8 @@ export async function validateCommand(
     console.log(
       "✅ Architecture is compliant (arch-linter: cross-context imports via manifest depends_on + linter-config, layer rules, subpath conventions, server markers, required communication).",
     );
+    // A violation run already relays the linter's stderr, which names these.
+    missingRootLines(outcome).forEach((line) => console.warn("⚠️  " + line));
   } else if (outcome.status === "violations") {
     console.warn("⚠️  Architecture violations detected:\n");
     const lines = stderr.split("\n").filter((line) => line.trim() !== "");
@@ -100,6 +104,11 @@ export async function validateCommand(
     lines.forEach((line, i) => {
       console.error(`  ${i + 1}. ${line}`);
     });
+  }
+
+  const summary = assumptionsSummary(outcome);
+  if (summary !== null) {
+    console.log("Assumptions: " + summary);
   }
 
   process.exitCode = outcome.exitCode;
