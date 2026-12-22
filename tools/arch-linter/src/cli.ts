@@ -13,9 +13,13 @@ import { isFileUnderModule } from "./module-file-scope.js";
 import { mergeSplitManifest } from "@hexagen/project-configuration/server";
 import type { Manifest } from "@hexagen/sync";
 import type { LinterConfig } from "./subpath-violation.js";
-import { isSubpathViolation } from "./subpath-violation.js";
+import {
+  describeSubpathViolation,
+  isSubpathViolation,
+} from "./subpath-violation.js";
 import {
   buildManifestImportGrants,
+  describeCrossPackageViolation,
   isCrossPackageViolation,
   resolveImportedWorkspace,
 } from "./cross-package-violation.js";
@@ -48,6 +52,7 @@ import {
 } from "./context-declaration-violation.js";
 import type { LayerRules } from "./layer-import-violation.js";
 import {
+  describeLayerImportViolation,
   getLayerAllowedImports,
   importPathSatisfiesLayers,
   isSharedKernelAllowed,
@@ -852,10 +857,16 @@ function checkArchitecturalIntegrity(): {
           linterConfig,
         );
         if (subpathResult?.violation) {
+          const detail = describeSubpathViolation(
+            moduleName,
+            moduleSpecifier,
+            subpathResult.subpathType,
+            linterConfig,
+          );
           const message =
             subpathResult.enforcement === "error"
-              ? `Subpath Violation in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n Package '${moduleName}' cannot import '${moduleSpecifier}' (${subpathResult.subpathType} subpath, enforcement: error)`
-              : `Subpath Warning in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n Package '${moduleName}' imports '${moduleSpecifier}' (${subpathResult.subpathType} subpath, enforcement: warn)`;
+              ? `Subpath Violation in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n ${detail}`
+              : `Subpath Warning in [${moduleName}]:\n File: ${path.relative(ROOT_DIR, filePath)}\n ${detail}`;
 
           if (subpathResult.enforcement === "error") {
             errors.push(
@@ -910,8 +921,7 @@ function checkArchitecturalIntegrity(): {
                 moduleSpecifier,
                 `Boundary Violation in [${moduleName}]:
   File: ${path.relative(ROOT_DIR, filePath)}
-  Illegal import from another module: '${moduleSpecifier}'
-  Not declared in '${moduleName}' depends_on (manifest) nor allowed by linter-config (global_whitelist / package_rules).
+  ${describeCrossPackageViolation(moduleName, moduleSpecifier, importedPkg, crossPkgScope, linterConfig, manifestGrants)}
               `.trim(),
               ),
             );
@@ -985,7 +995,11 @@ function checkArchitecturalIntegrity(): {
               if (!isAllowed && !importPath.includes("/node_modules/")) {
                 errors.push(
                   domainFinding(
-                    `Cannot import from outside allowed layers: '${moduleSpecifier}'`,
+                    describeLayerImportViolation(
+                      "domain",
+                      moduleSpecifier,
+                      allowed,
+                    ),
                     "domain-layer-import",
                   ),
                 );
@@ -1090,7 +1104,11 @@ function checkArchitecturalIntegrity(): {
             if (!isAllowed && !importPath.includes("/node_modules/")) {
               errors.push(
                 applicationFinding(
-                  `Cannot import from outside allowed layers: '${moduleSpecifier}'`,
+                  describeLayerImportViolation(
+                    "application",
+                    moduleSpecifier,
+                    allowed,
+                  ),
                   "application-layer-import",
                 ),
               );

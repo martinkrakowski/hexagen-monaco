@@ -38,6 +38,7 @@ import {
   type SourceFile,
   type Type,
 } from "ts-morph";
+import { renderDiagnostic } from "./diagnostic-text.js";
 
 /** Stable rule id. Part of the baseline key — renaming invalidates entries. */
 export const IN_PORT_UNKNOWN_RULE = "in-port-unknown" as const;
@@ -97,8 +98,17 @@ export function checkInPortUnknown(file: SourceFile): InPortUnknownViolation[] {
   }
   if (!isInPortFile(filePath)) return violations;
 
-  const push = (specifier: string, message: string): void => {
-    violations.push({ rule: IN_PORT_UNKNOWN_RULE, specifier, message });
+  const push = (specifier: string, found: string): void => {
+    violations.push({
+      rule: IN_PORT_UNKNOWN_RULE,
+      specifier,
+      message: renderDiagnostic({
+        found,
+        allowed:
+          "a named request type, or a Validated<…> type that a decoder returned.",
+        fix: "declare the request's shape as a type and use it for this parameter. Decode untrusted input in the adapter that calls the port.",
+      }),
+    });
   };
 
   // ── Exported interfaces ────────────────────────────────────────────────────

@@ -14,7 +14,10 @@ export type {
   LinterConfig,
   MarkerExclusion,
 } from "./subpath-violation.js";
-export { isSubpathViolation } from "./subpath-violation.js";
+export {
+  describeSubpathViolation,
+  isSubpathViolation,
+} from "./subpath-violation.js";
 
 export type {
   ServerMarkerViolation,
@@ -38,12 +41,14 @@ export { checkRequiredCommunication } from "./required-communication-violation.j
 export type { ManifestImportGrants } from "./cross-package-violation.js";
 export {
   buildManifestImportGrants,
+  describeCrossPackageViolation,
   isCrossPackageViolation,
   isGlobalWhitelisted,
 } from "./cross-package-violation.js";
 
 export type { LayerRules } from "./layer-import-violation.js";
 export {
+  describeLayerImportViolation,
   getLayerAllowedImports,
   importPathSatisfiesLayers,
   isSharedKernelAllowed,
