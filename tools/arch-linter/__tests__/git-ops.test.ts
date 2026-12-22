@@ -38,6 +38,14 @@ describe("resolveBaseRef", () => {
   });
 });
 
+describe("resolveBaseRef with a commit hash", () => {
+  it("keeps a full hash, and still prefixes a short one that could be a branch", () => {
+    const hash = "0123456789abcdef0123456789abcdef01234567";
+    assert.equal(resolveBaseRef(hash, {}), hash);
+    assert.equal(resolveBaseRef("abc1234", {}), "origin/abc1234");
+  });
+});
+
 describe("stagedDiffArgs", () => {
   it("asks git for paths relative to cwd so --staged matches ROOT_DIR keys", () => {
     assert.ok(stagedDiffArgs().includes("--relative"));

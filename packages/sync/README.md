@@ -69,7 +69,12 @@ linter's own logs relayed to stderr:
   "filesScanned": 12,
   "reason": null,
   "baseCompared": false,
-  "assumptions": { "summary": "0 baseline entries accepted, …", "…": "…" }
+  "assumptions": { "summary": "0 baseline entries accepted, …", "…": "…" },
+  "rulesLoosened": {
+    "compared": false,
+    "reason": "run without --pr-diff",
+    "entries": []
+  }
 }
 ```
 
@@ -78,6 +83,13 @@ compared. `baseCompared` tells the two apart: `true`, `false`, or `null` when th
 installed linter does not say. `assumptions` is the linter's own object, passed
 through: the exceptions in force and what was not evaluated (see the
 arch-linter README).
+
+`--base-ref <ref>` (a branch, tag or commit hash) also compares the baseline and
+the architecture rules with that ref. Baseline growth fails as it does in the
+linter; rules the change loosens are listed in `rulesLoosened` and as warnings,
+and do not change the exit code. A ref git cannot resolve is `could-not-run`, exit 2. When the ref resolves but its rule files cannot be read, the check still runs
+and `rulesLoosened` has `compared: false` with the `reason`, also shown as a
+warning.
 
 Exit codes: `0` compliant, `1` violations, `2` could not run (a broken manifest,
 a missing linter, a timeout, or an unreadable `--json` line). `status` is one of

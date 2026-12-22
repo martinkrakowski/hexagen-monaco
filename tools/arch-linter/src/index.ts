@@ -107,6 +107,17 @@ export {
 } from "./pr-diff.js";
 
 export type {
+  LooseningKind,
+  RuleComparison,
+  RuleLoosening,
+  RuleSet,
+} from "./rules-loosened.js";
+export {
+  classifyBaselineLoosened,
+  classifyRulesLoosened,
+} from "./rules-loosened.js";
+
+export type {
   AllowListEntry,
   IgnoredPath,
   ModuleRootMissing,

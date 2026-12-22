@@ -87,6 +87,13 @@ import {
   showFileAtRef,
   stagedFiles,
 } from "./git-ops.js";
+import { readBaseRules } from "./base-rules.js";
+import {
+  classifyBaselineLoosened,
+  classifyRulesLoosened,
+  resolveWorkspacesDir,
+  type RuleLoosening,
+} from "./rules-loosened.js";
 import {
   LINTER_CONFIG_FILE,
   buildVerdictAssumptions,
@@ -247,6 +254,16 @@ const JSON_MODE = process.argv.includes("--json");
 // `--strict-assumptions` fails (exit 1) on the ones a project can fix.
 const SHOW_ASSUMPTIONS = process.argv.includes("--assumptions");
 const STRICT_ASSUMPTIONS = process.argv.includes("--strict-assumptions");
+// Rules this change loosens are reported under `--pr-diff`; failing on them is
+// opt-in. A flag, not a config key: a key would be one more rule the change
+// itself could edit, and a project could never loosen anything on purpose.
+const FAIL_ON_LOOSENED = process.argv.includes("--fail-on-loosened");
+if (FAIL_ON_LOOSENED && !PR_DIFF) {
+  logger.error(
+    "FATAL ERROR: --fail-on-loosened requires --pr-diff. Refusing to pass a comparison that never ran.",
+  );
+  process.exit(EXIT_COULD_NOT_RUN);
+}
 const baseRefArgIndex = process.argv.indexOf("--base-ref");
 const baseRefArg =
   baseRefArgIndex !== -1 ? process.argv[baseRefArgIndex + 1] : undefined;
@@ -297,18 +314,7 @@ try {
 // dependency-free mirror of @hexagen/sync's resolveScope).
 const SCOPE = `@${resolveLintScope(manifest)}`;
 
-let workspacesDir = "packages";
-if (
-  manifest.monorepo?.workspaces &&
-  Array.isArray(manifest.monorepo.workspaces)
-) {
-  const pkgWorkspace = manifest.monorepo.workspaces.find(
-    (w: string) => w.includes("/*") && !w.includes("apps/"),
-  );
-  if (pkgWorkspace) {
-    workspacesDir = pkgWorkspace.split("/")[0];
-  }
-}
+const workspacesDir = resolveWorkspacesDir(manifest);
 const PKG_ROOT_PATH = path.join(ROOT_DIR, workspacesDir);
 
 // ─── Load Optional Configs ──────────────────────────────────────────────────
@@ -1277,6 +1283,61 @@ function checkArchitecturalIntegrity(): {
 
 // ─── Ratchet reporting ──────────────────────────────────────────────────────
 
+/** `--pr-diff`: what this change's rules permit that the base's did not. */
+interface RulesLoosened {
+  /**
+   * False means the rule files were not compared, so a list without them says
+   * nothing. Baseline entries are compared separately and may still be listed.
+   */
+  compared: boolean;
+  reason: string | null;
+  entries: RuleLoosening[];
+}
+
+/** Why the rules could not be compared. Fatal only when the caller asked for a verdict. */
+function rulesNotCompared(baseRef: string, message: string): RulesLoosened {
+  if (FAIL_ON_LOOSENED) {
+    logger.error(
+      `FATAL ERROR: --fail-on-loosened could not compare the architecture rules with ${baseRef}`,
+    );
+    logger.error(`  ${message}`);
+    logger.error("  Refusing to pass a comparison that never ran.");
+    process.exit(EXIT_COULD_NOT_RUN);
+  }
+  // Without the flag the comparison only reports. Stopping here would also
+  // block the change that repairs a broken rule file.
+  return {
+    compared: false,
+    reason: `could not read the rules at ${baseRef}: ${message}`,
+    entries: [],
+  };
+}
+
+async function compareRulesWithBase(baseRef: string): Promise<RulesLoosened> {
+  const base = await readBaseRules(
+    ROOT_DIR,
+    baseRef,
+    toRelativePosix(MANIFEST_PATH),
+  );
+  if (base.kind === "error") return rulesNotCompared(baseRef, base.message);
+  if (base.kind === "absent") {
+    return {
+      compared: false,
+      reason: `no architecture manifest at ${baseRef}, so there were no rules to loosen`,
+      entries: [],
+    };
+  }
+  return {
+    compared: true,
+    reason: null,
+    entries: classifyRulesLoosened({
+      base: base.rules,
+      head: { manifest, linterConfig, layerRules, layout },
+      pathExists: (relative) => fs.existsSync(path.join(ROOT_DIR, relative)),
+    }),
+  };
+}
+
 /**
  * Apply the ratchet and decide the exit code.
  *
@@ -1287,13 +1348,13 @@ function checkArchitecturalIntegrity(): {
  * decreasing by review, and failing here would block the very PR that fixed
  * something until it also re-ran the tool.
  */
-function reportAndExit(
+async function reportAndExit(
   violations: ViolationRecord[],
   filesScanned: number,
   coverage: ScanCoverage,
   /** Every finding of the scan. Differs from `violations` under `--staged`. */
   allViolations: ViolationRecord[],
-): void {
+): Promise<void> {
   const { fresh, baselined, expired } = partitionAgainstBaseline(
     violations,
     baselineEntries,
@@ -1305,6 +1366,11 @@ function reportAndExit(
   let introduced: ViolationRecord[] = [];
   let baselineGrowth: BaselineEntry[] = [];
   let comparedRef: string | null = null;
+  let rulesLoosened: RulesLoosened = {
+    compared: false,
+    reason: "run without --pr-diff",
+    entries: [],
+  };
 
   if (PR_DIFF) {
     const baseRef = resolveBaseRef(baseRefArg);
@@ -1355,6 +1421,14 @@ function reportAndExit(
       comparedRef = baseRef;
       introduced = pr.introduced;
       baselineGrowth = pr.baselineGrowth;
+      rulesLoosened = await compareRulesWithBase(baseRef);
+      rulesLoosened.entries.push(
+        ...classifyBaselineLoosened(
+          pr.remappedBase,
+          baselineEntries,
+          baselineRel,
+        ),
+      );
       if (renames.length > 0) {
         logger.info(
           `Ratchet --pr-diff: remapped ${renames.length} rename(s) against ${baseRef}.`,
@@ -1368,6 +1442,10 @@ function reportAndExit(
       introduced,
       baselineGrowth,
       expired,
+      // Added baseline entries have a section of their own.
+      loosened: rulesLoosened.entries.filter(
+        (l) => l.kind !== "baseline-growth" || l.change !== "entry added",
+      ),
     });
     fs.writeFileSync(commentFileArg, body ?? "", "utf8");
   }
@@ -1417,6 +1495,7 @@ function reportAndExit(
         filesScanned,
         // What the verdict rests on. Additive (ADR-0072 §4).
         assumptions,
+        rulesLoosened,
       })}\n`,
     );
   }
@@ -1467,6 +1546,23 @@ function reportAndExit(
     );
   }
 
+  const failOnLoosened = FAIL_ON_LOOSENED && rulesLoosened.entries.length > 0;
+  if (rulesLoosened.entries.length > 0) {
+    const print = (message: string) =>
+      failOnLoosened ? logger.error(message) : logger.warn(message);
+    print(
+      `Rules loosened: ${rulesLoosened.entries.length} against ${comparedRef}. Not violations: this change alters what the rules permit.`,
+    );
+    rulesLoosened.entries.forEach((l) =>
+      print(` - [${l.kind}] ${l.subject}: ${l.change} (${l.source})`),
+    );
+  } else if (rulesLoosened.compared) {
+    logger.info(`Rules loosened: 0 against ${comparedRef}.`);
+  }
+  if (PR_DIFF && !rulesLoosened.compared) {
+    logger.warn(`Rules loosened: not compared (${rulesLoosened.reason}).`);
+  }
+
   // Before the violation banner: readers of stderr take everything after it as
   // part of the violation list.
   if (assumptions.strict.failures > 0) {
@@ -1499,7 +1595,8 @@ function reportAndExit(
     fresh.length > 0 ||
     expired.length > 0 ||
     baselineGrowth.length > 0 ||
-    assumptions.strict.failures > 0
+    assumptions.strict.failures > 0 ||
+    failOnLoosened
   ) {
     process.exit(1);
   }
@@ -1585,7 +1682,7 @@ if (STAGED) {
 if (UPDATE_BASELINE) {
   writeBaseline(foundViolations);
 } else {
-  reportAndExit(
+  await reportAndExit(
     foundViolations,
     filesScanned,
     integrity.coverage,
