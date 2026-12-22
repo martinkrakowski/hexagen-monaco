@@ -12,10 +12,7 @@ This page is about the two checks a generated project runs in CI. The generated 
 A client repository without a manifest uses a different gate. Its limits are in
 [What this recipe does not do](ci/brownfield-gate-recipe.md#what-this-recipe-does-not-do).
 
-The page describes `main`. Release [0.18.0](../CHANGELOG.md#0180) has all of it except three additions
-that were merged later: [other import forms](../tools/arch-linter/README.md#import-forms),
-[loosened rules](../tools/arch-linter/README.md#rules-loosened) and
-[`hexagen arch diff --base`](../packages/sync/README.md#contract-or-implementation-hexagen-arch-diff---base-ref).
+The page describes `main`. Release [0.19.0](../CHANGELOG.md#0190) has all of it.
 
 ## What it guarantees
 

@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/ui-projection-compiler",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "license": "UNLICENSED",
   "description": "Projection compiler — maps domain node types to visual variants, icons, and affordance projections. Zero runtime or projection-framework imports.",
   "main": "dist/index.js",
