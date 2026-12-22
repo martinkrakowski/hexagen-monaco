@@ -46,6 +46,7 @@ Full catalog and behavior (composable / idempotent / non-destructive / dependenc
 For **architectural planning** and **remediation plans**, see the dedicated documentation:
 
 - [Documentation Hub](docs/README.md)
+- [What a green check means](docs/what-a-green-check-means.md)
 - [Decisions](docs/index.md)
 - [Planning & Core Implementation](docs/planning/)
 
