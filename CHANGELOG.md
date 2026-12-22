@@ -9,7 +9,9 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
-## Unreleased
+## 0.20.0
+
+Exit codes are unchanged, and JSON output only gained the key `protectedRoot`. A project that passes with 0.19.0 passes with this version. An existing project gets no changed file unless it sets the new manifest key.
 
 **New: `hexagen sync --check --check-root`.** `sync --check` does not count a difference in a protected root file (`turbo.json`, `tsconfig.base.json`, `.gitignore`, `.architecture/invariants/*` and the others `sync` never overwrites) as drift, because projects may edit them. With `--check-root`, off by default, such a difference exits 1. Nothing is written. Without the flag the exit code is unchanged, the check now ends with a note that names the files, and the JSON line gains `protectedRoot`.
 
