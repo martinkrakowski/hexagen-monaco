@@ -14,6 +14,7 @@
  * layers/scoped packages a file in that layer may import from; a scoped token
  * (`@scope/pkg`) matches by the imported file's on-disk package directory.
  */
+import { layerFix, listNames, renderDiagnostic } from "./diagnostic-text.js";
 
 export interface LayerRules {
   shared_kernel?: {
@@ -112,5 +113,18 @@ export function importPathSatisfiesLayers(
       );
     }
     return importPath.includes(`/${a}/`) || importPath.includes(`\\${a}\\`);
+  });
+}
+
+/** Message for `domain-layer-import` and `application-layer-import`. */
+export function describeLayerImportViolation(
+  sourceLayer: "domain" | "application",
+  moduleSpecifier: string,
+  allowed: readonly string[],
+): string {
+  return renderDiagnostic({
+    found: `Cannot import from outside allowed layers: '${moduleSpecifier}'`,
+    allowed: `files in this '${sourceLayer}' layer, and: ${listNames(allowed)}`,
+    fix: layerFix(sourceLayer, `'${moduleSpecifier}'`),
   });
 }
