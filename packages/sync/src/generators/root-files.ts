@@ -24,6 +24,11 @@ import {
 } from "./root-file-templates.js";
 import type { ReportRecorder } from "../domain/types.js";
 import { resolveToolchainVersion } from "../toolchain-version.js";
+import {
+  insertLicense,
+  MAX_LICENSE_LENGTH,
+  resolveLicense,
+} from "./license.js";
 
 // Prettier's own defaults (also what BUILTIN_PRETTIERRC_TEMPLATE pins
 // explicitly). Used ONLY as the fallback when a manifest `rootFiles.prettierrc`
@@ -431,9 +436,18 @@ export async function generateRootFiles(
     );
     // Reindent only the BUILT-IN template's output — an author-supplied
     // template is written verbatim, same as every other root file override.
+    const license = resolveLicense(config.manifest);
+    if (
+      license === undefined &&
+      config.manifest.monorepo?.license !== undefined
+    ) {
+      config.logger.warn(
+        `root-files: monorepo.license must be a non-empty string of at most ${MAX_LICENSE_LENGTH} characters; no license field is written`,
+      );
+    }
     if (usingBuiltinPackageJson) {
       packageJsonContent = reindentJson(
-        packageJsonContent,
+        insertLicense(packageJsonContent, license),
         prettierOptions.tabWidth,
       );
     }

@@ -15,6 +15,7 @@ import {
 } from "../types/manifest.js";
 import { BUILTIN_FRAMEWORK_TEMPLATES } from "./apps-framework-templates.js";
 import { generateEslintConfig } from "./eslint.js";
+import { insertLicense, resolveLicense } from "./license.js";
 import type { ReportRecorder } from "../domain/types.js";
 
 function resolveFrameworkConfig(
@@ -262,12 +263,16 @@ export async function generateApps(
 
       const pkgTemplate = frameworkConfig.packageJson?.template;
       if (pkgTemplate) {
-        const pkgContent = interpolateWithLogging(
+        const interpolated = interpolateWithLogging(
           pkgTemplate,
           vars,
           `apps/${app.name}/package.json`,
           config,
         );
+        // A manifest-supplied template is the author's and stays verbatim.
+        const pkgContent = manifestFrameworkConfig?.packageJson
+          ? interpolated
+          : insertLicense(interpolated, resolveLicense(config.manifest));
         const pkgPath = path.join(appDir, "package.json");
         const status = await safeWriteFileAtomic(
           pkgPath,
