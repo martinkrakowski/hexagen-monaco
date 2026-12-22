@@ -263,6 +263,18 @@ describe("hexagen-lint — what the verdict rests on", () => {
       assert.equal(assumptions.coverage, "partial");
     });
 
+    it("--staged says it is partial on a failing run too", async () => {
+      const root = await repo();
+      await fs.writeFile(path.join(root, NEW), VIOLATION, "utf8");
+      git(root, "add", "-A");
+      const text = await runLinter(root, "--staged");
+      assert.equal(text.code, 1, show(text));
+      assert.match(text.stdout, /Partial check, no verdict/, show(text));
+      assert.doesNotMatch(text.stderr, /Partial check/, show(text));
+      const { assumptions } = await assumptionsOf(root, "--staged");
+      assert.equal(assumptions.coverage, "partial");
+    });
+
     it("--staged still names an entry that no longer reproduces anywhere", async () => {
       const root = await repo();
       await fs.writeFile(

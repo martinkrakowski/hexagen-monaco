@@ -69,6 +69,7 @@
  */
 
 import type { SourceFile } from "ts-morph";
+import { renderDiagnostic } from "./diagnostic-text.js";
 
 /**
  * Sections whose accuracy ADR-0057 §1 makes a hard invariant. These are the two
@@ -315,6 +316,69 @@ export interface CheckContextDeclarationsInput {
   enforcedSections?: readonly DeclarationSection[];
 }
 
+/** Suffix the generator gives an export of this section, if it gives one. */
+const EXPORT_SUFFIX: Partial<Record<DeclarationSection, string>> = {
+  "ports.in": "Port",
+  "ports.out": "Port",
+  adapters: "Adapter",
+  use_cases: "UseCase",
+};
+
+/** `Prisma.adapter.ts`, `prisma-adapter` and `PrismaAdapter` compare equal. */
+function comparable(name: string): string {
+  return name
+    .replace(/\.tsx?$/, "")
+    .replace(/[^A-Za-z0-9]/g, "")
+    .toLowerCase();
+}
+
+/**
+ * The export this entry evidently means, or undefined when that is not certain.
+ *
+ * Certain means one candidate: an export with the same letters, with or without
+ * the section's suffix, that no other entry already declares.
+ */
+function intendedExport(
+  element: DeclaredElement,
+  exportedNames: ReadonlySet<string>,
+  declaredNames: ReadonlySet<string>,
+): string | undefined {
+  const suffix = EXPORT_SUFFIX[element.section];
+  const wanted = new Set([comparable(element.name)]);
+  if (suffix) wanted.add(comparable(element.name) + suffix.toLowerCase());
+  const candidates = [...exportedNames].filter(
+    (name) => wanted.has(comparable(name)) && !declaredNames.has(name),
+  );
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function describeDrift(
+  element: DeclaredElement,
+  exportedNames: ReadonlySet<string>,
+  declaredNames: ReadonlySet<string>,
+): string {
+  const found = `layers.${element.section} declares '${element.name}', but no file in this context exports that symbol.`;
+  const allowed =
+    "a name this context exports, spelled exactly as exported (ADR-0057).";
+  const intended = intendedExport(element, exportedNames, declaredNames);
+  if (intended !== undefined) {
+    return renderDiagnostic({
+      found,
+      allowed,
+      fix: `the context exports '${intended}'. Use that spelling.`,
+      paste: {
+        into: `layers.${element.section}, replacing '${element.name}'`,
+        text: intended,
+      },
+    });
+  }
+  return renderDiagnostic({
+    found,
+    allowed,
+    fix: "correct the spelling, move the entry to the context that defines the symbol, or delete the entry. Do NOT add a stub to satisfy the list.",
+  });
+}
+
 /**
  * The check: every declared element must name a symbol the context exports.
  *
@@ -328,6 +392,7 @@ export function checkContextDeclarations({
   enforcedSections = ENFORCED_DECLARATION_SECTIONS,
 }: CheckContextDeclarationsInput): ContextDeclarationViolation[] {
   const enforced = new Set<DeclarationSection>(enforcedSections);
+  const declaredNames = new Set(declared.map((element) => element.name));
   const violations: ContextDeclarationViolation[] = [];
 
   for (const element of declared) {
@@ -339,11 +404,7 @@ export function checkContextDeclarations({
       name: element.name,
       enforcement,
       specifier: `${element.section}:${element.name}`,
-      message:
-        `Context Declaration Drift in [${contextName}]:\n` +
-        `  layers.${element.section} declares '${element.name}', but no file in this context exports that symbol.\n` +
-        `  ADR-0057: the registry's one hard invariant is accuracy — an entry must name a symbol that exists, spelled exactly as exported.\n` +
-        `  Fix the spelling, move the entry to the context that defines the symbol, or delete the entry. Do NOT add a stub to satisfy the list.`,
+      message: `Context Declaration Drift in [${contextName}]:\n  ${describeDrift(element, exportedNames, declaredNames)}`,
     });
   }
   return violations;

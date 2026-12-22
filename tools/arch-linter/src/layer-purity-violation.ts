@@ -29,6 +29,7 @@
  */
 import path from "node:path";
 import { builtinModules } from "node:module";
+import { layerFix, listNames, renderDiagnostic } from "./diagnostic-text.js";
 import { importPathSatisfiesLayers } from "./layer-import-violation.js";
 
 /** Stable rule identifiers. These are part of the baseline key — renaming one
@@ -275,9 +276,14 @@ export function checkCrossLayerRelativeImport(
 
   return {
     rule: "cross-layer-relative-import",
-    detail:
-      `Relative import '${moduleSpecifier}' crosses out of the '${sourceLayer}' layer into '${targetLayer}'.\n` +
-      `  Allowed imports for this layer: ${allowed.join(", ") || "(none)"}`,
+    detail: renderDiagnostic({
+      found: `Relative import '${moduleSpecifier}' crosses out of the '${sourceLayer}' layer into '${targetLayer}'.`,
+      allowed: `files in this '${sourceLayer}' layer, and: ${listNames(allowed)}`,
+      fix:
+        sourceLayer === "domain"
+          ? layerFix("domain", `the '${targetLayer}' layer`)
+          : `declare what you need as an interface in application/ports/out, have the '${targetLayer}' code implement it, and import only the interface here.`,
+    }),
   };
 }
 
@@ -294,9 +300,11 @@ export function checkNodeBuiltinInLayer(
   if (!isNodeBuiltinSpecifier(moduleSpecifier)) return null;
   return {
     rule: "node-builtin-in-layer",
-    detail:
-      `Node builtin '${moduleSpecifier}' imported in the '${sourceLayer}' layer.\n` +
-      `  Move the I/O behind a port and import it from infrastructure.`,
+    detail: renderDiagnostic({
+      found: `Node builtin '${moduleSpecifier}' imported in the '${sourceLayer}' layer.`,
+      allowed: "Node builtins in infrastructure and presentation only.",
+      fix: layerFix(sourceLayer, `'${moduleSpecifier}'`),
+    }),
   };
 }
 
@@ -345,8 +353,11 @@ export function checkNpmPackageInDomain(
 
   return {
     rule: "npm-package-in-domain",
-    detail:
-      `npm package '${packageName}' imported in the domain layer (specifier '${moduleSpecifier}').\n` +
-      `  Wrap it in an adapter, or declare the exception under 'domain_package_allowlist' in linter-config.yaml.`,
+    detail: renderDiagnostic({
+      found: `npm package '${packageName}' imported in the domain layer (specifier '${moduleSpecifier}').`,
+      allowed:
+        "npm packages in application, infrastructure and presentation; the domain holds plain TypeScript.",
+      fix: layerFix("domain", `'${packageName}'`),
+    }),
   };
 }

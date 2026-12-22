@@ -8,6 +8,7 @@ import { portCommander } from "./commands/arch/port.js";
 import { contextCommander } from "./commands/arch/context/command.js";
 import { removeCommander } from "./commands/arch/remove.js";
 import { diffCommander } from "./commands/arch/diff.js";
+import { holesCommander } from "./commands/arch/holes/index.js";
 import {
   listTemplatesCommand,
   templateInfoCommand,
@@ -197,6 +198,7 @@ function buildProgram(): Command {
   archCommand.addCommand(diffCommander);
   archCommand.addCommand(editCommander);
   archCommand.addCommand(refactorCommander);
+  archCommand.addCommand(holesCommander);
 
   program.addCommand(manifestCommander);
   program.addCommand(adoptCommander);
