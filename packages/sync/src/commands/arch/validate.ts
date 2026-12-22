@@ -11,10 +11,14 @@ import {
 import { findProjectRoot } from "../shared/project-root.js";
 import {
   assumptionsSummary,
+  badBaseRefOutcome,
+  baseNotComparedOutcome,
   classifyLintRun,
+  isPlainGitRef,
   linterNotFoundOutcome,
   missingRootLines,
   noManifestOutcome,
+  rulesLoosenedLines,
   toArchValidateJson,
   type ArchValidateOutcome,
 } from "./validate-outcome.js";
@@ -22,9 +26,10 @@ import {
 const execAsync = promisify(exec);
 
 export async function validateCommand(
-  options: { json?: boolean } = {},
+  options: { json?: boolean; baseRef?: string } = {},
 ): Promise<void> {
   const json = options.json === true;
+  const { baseRef } = options;
   const workspaceRoot = findProjectRoot(process.cwd());
 
   let outcome: ArchValidateOutcome;
@@ -32,6 +37,8 @@ export async function validateCommand(
 
   if (workspaceRoot === null) {
     outcome = noManifestOutcome(process.cwd());
+  } else if (baseRef !== undefined && !isPlainGitRef(baseRef)) {
+    outcome = badBaseRefOutcome(baseRef);
   } else {
     if (!json) {
       console.log("Running architecture validation...\n");
@@ -48,15 +55,20 @@ export async function validateCommand(
         // Always --json, in human mode too: an exit 1 with no readable line
         // (a crashed linter) is detectable in both modes. Only the
         // classification reads the JSON line; the rendering reads stderr.
-        const result = await execAsync(archLinterCommand(bin) + " --json", {
-          cwd: workspaceRoot,
-          // ARCH_LINTER_TIMEOUT_MS as for `hexagen sync`; arch validate default 300 s.
-          timeout: resolveLinterTimeoutMs(
-            process.env,
-            DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
-          ),
-          maxBuffer: 32 * 1024 * 1024,
-        });
+        const base =
+          baseRef === undefined ? "" : ` --pr-diff --base-ref ${baseRef}`;
+        const result = await execAsync(
+          `${archLinterCommand(bin)} --json${base}`,
+          {
+            cwd: workspaceRoot,
+            // ARCH_LINTER_TIMEOUT_MS as for `hexagen sync`; arch validate default 300 s.
+            timeout: resolveLinterTimeoutMs(
+              process.env,
+              DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
+            ),
+            maxBuffer: 32 * 1024 * 1024,
+          },
+        );
         linterExit = 0;
         stdout = String(result.stdout);
         stderr = String(result.stderr);
@@ -67,6 +79,13 @@ export async function validateCommand(
         stderr = String(err.stderr ?? "");
       }
       outcome = classifyLintRun(linterExit, stdout, true);
+      if (
+        baseRef !== undefined &&
+        outcome.status !== "could-not-run" &&
+        !outcome.rulesLoosened
+      ) {
+        outcome = baseNotComparedOutcome(baseRef);
+      }
     }
   }
 
@@ -88,6 +107,9 @@ export async function validateCommand(
     );
     // A violation run already relays the linter's stderr, which names these.
     missingRootLines(outcome).forEach((line) => console.warn("⚠️  " + line));
+    rulesLoosenedLines(outcome).forEach((line) =>
+      console.warn("⚠️  Rule loosened: " + line),
+    );
   } else if (outcome.status === "violations") {
     console.warn("⚠️  Architecture violations detected:\n");
     const lines = stderr.split("\n").filter((line) => line.trim() !== "");

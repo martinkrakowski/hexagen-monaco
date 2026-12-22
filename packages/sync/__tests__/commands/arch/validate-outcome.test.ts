@@ -139,7 +139,7 @@ describe("noManifestOutcome", () => {
 });
 
 describe("toArchValidateJson", () => {
-  it("parses back to exactly the 11 keys in the documented order", () => {
+  it("parses back to exactly the 12 keys in the documented order", () => {
     const outcome = classifyLintRun(0, lintLine(), true);
     const json = toArchValidateJson(outcome);
     const parsed = JSON.parse(json) as Record<string, unknown>;
@@ -155,6 +155,7 @@ describe("toArchValidateJson", () => {
       "reason",
       "baseCompared",
       "assumptions",
+      "rulesLoosened",
     ]);
     assert.equal(parsed.schemaVersion, 1);
     assert.equal(parsed.command, "arch validate");

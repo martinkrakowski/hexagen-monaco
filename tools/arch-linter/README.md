@@ -56,7 +56,8 @@ npx hexagen-lint --update-baseline
 # Explicit ratchet (the default when a baseline file is present).
 # 0.11.0 contract — not on the published 0.9.0 tarball:
 #   --pr-diff           only this PR's new findings vs the base-branch baseline
-#   --base-ref <ref>    git ref for --pr-diff (or GITHUB_BASE_REF)
+#   --base-ref <ref>    git ref for --pr-diff (or GITHUB_BASE_REF); a branch, or a full commit hash
+#   --fail-on-loosened  with --pr-diff: exit 1 when the change loosens its own rules
 #   --staged            only findings on git-staged files (a partial check, no verdict)
 #   --json              one machine-readable JSON line on stdout (schemaVersion 1)
 #   --comment-file PATH write a PR comment body (empty when clean)
@@ -96,12 +97,42 @@ over an empty run.
 
 With `--json`, stdout carries exactly one JSON line with these keys, in this
 order: `schemaVersion`, `fresh`, `baselined`, `stale`, `expired`, `introduced`,
-`baselineGrowth`, `filesScanned`, `assumptions`. On exit `2` (could not run) no JSON line is
+`baselineGrowth`, `filesScanned`, `assumptions`, `rulesLoosened`. On exit `2` (could not run) no JSON line is
 printed. `schemaVersion` changes only when a key is removed or changes type;
 additive keys keep the version unchanged.
 
 If you also use `@hexagen-monaco/sync`, `hexagen sync` runs the linter for you —
 invoking `hexagen-lint` directly is for standalone or CI checks.
+
+### Rules loosened
+
+A run judges the tree by the rules as they are now, so a change that edits the
+rules is judged by its own edit. Under `--pr-diff` the linter also compares the
+rules with the base ref and lists what they permit that the base's did not:
+
+| `kind`            | Reported when                                                                                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allow-list`      | An entry was added to `global_whitelist`, `package_rules`, `domain_package_allowlist`, a convention's consumers or the marker exclusions, or was widened |
+| `edge-permitted`  | A context gained a `depends_on` target, a context became a shared kernel, or a layer's `allowed_imports` grew                                            |
+| `rule-off`        | An opt-in rule, a convention, a `cannot_import` or a required transport was dropped, or a directory left the domain or application layer                 |
+| `path-excluded`   | An `ignore` pattern was added, or a context left the manifest or moved while its directory is still there                                                |
+| `baseline-growth` | A baseline entry was added, or its expiry was moved later or dropped                                                                                     |
+
+These are not violations and do not change the exit code; a new dependency is
+ordinary work. They are warnings, a section of the `--comment-file` body, and
+`rulesLoosened: { compared, reason, entries }` on the `--json` line, each entry
+with `kind`, `source`, `subject` and `change`. `compared: false` means nothing
+was compared, and `reason` says why. `--fail-on-loosened` exits `1` when the list
+is not empty. A base ref or a base rule file that cannot be read exits `2`.
+
+Entries are compared by effect: reordering, tightening, or moving a grant from
+one list to another reports nothing. Two things are outside the comparison:
+`tsconfig` path mappings, and keys no rule reads. The comparison is with the tip
+of the base ref, so a branch that is behind a base whose rules were tightened
+shows the difference until it is updated.
+
+`classifyRulesLoosened` and `classifyBaselineLoosened` are exported for callers
+that already hold both rule sets.
 
 ### What a verdict rests on
 

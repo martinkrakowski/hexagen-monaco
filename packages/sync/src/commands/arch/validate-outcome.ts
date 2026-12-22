@@ -19,6 +19,17 @@ export interface ArchValidateOutcome {
    * check did not run or the installed linter predates the key.
    */
   assumptions?: Record<string, unknown> | null;
+  /** The linter's `rulesLoosened` object, passed through on the same terms. */
+  rulesLoosened?: Record<string, unknown> | null;
+}
+
+/**
+ * A base ref reaches the linter through a shell command line, so only the
+ * characters of an ordinary branch, tag or hash are accepted, and no leading
+ * dash.
+ */
+export function isPlainGitRef(ref: string): boolean {
+  return /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(ref);
 }
 
 /** Last stdout line that starts with "{", parsed. null when absent, unparseable or not an object. */
@@ -77,14 +88,33 @@ export function parseLintJsonLine(stdout: string): LintCounts | null {
   };
 }
 
+function objectAt(stdout: string, key: string): Record<string, unknown> | null {
+  const value = lastJsonObject(stdout)?.[key];
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
 /** The linter's `assumptions` object, or null when its JSON line has none. */
 export function parseLintAssumptions(
   stdout: string,
 ): Record<string, unknown> | null {
-  const value = lastJsonObject(stdout)?.assumptions;
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+  return objectAt(stdout, "assumptions");
+}
+
+/** One line per rule the change loosened against the base it was compared with. */
+export function rulesLoosenedLines(outcome: ArchValidateOutcome): string[] {
+  const entries = outcome.rulesLoosened?.entries;
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry: unknown) => {
+    const { kind, subject, change, source } = (entry ?? {}) as Record<
+      string,
+      unknown
+    >;
+    return typeof subject === "string" && typeof change === "string"
+      ? [`[${String(kind)}] ${subject}: ${change} (${String(source)})`]
+      : [];
+  });
 }
 
 /** The one-line summary the linter puts in `assumptions.summary`. */
@@ -158,6 +188,7 @@ export function classifyLintRun(
         counts,
         reason: null,
         assumptions: parseLintAssumptions(stdout),
+        rulesLoosened: objectAt(stdout, "rulesLoosened"),
       };
     }
     return { status: "compliant", exitCode: 0, counts: null, reason: null };
@@ -184,6 +215,7 @@ export function classifyLintRun(
       counts,
       reason: null,
       assumptions: parseLintAssumptions(stdout),
+      rulesLoosened: objectAt(stdout, "rulesLoosened"),
     };
   }
 
@@ -192,6 +224,29 @@ export function classifyLintRun(
     exitCode: 2,
     counts: null,
     reason: "hexagen-lint exited " + String(linterExit),
+  };
+}
+
+/** `--base-ref` was given a value that is not a plain ref name. */
+export function badBaseRefOutcome(ref: string): ArchValidateOutcome {
+  return {
+    status: "could-not-run",
+    exitCode: 2,
+    counts: null,
+    reason: "--base-ref is not a branch, tag or commit hash: " + ref,
+  };
+}
+
+/** The installed linter ignored `--base-ref`, so there is no comparison to report. */
+export function baseNotComparedOutcome(ref: string): ArchValidateOutcome {
+  return {
+    status: "could-not-run",
+    exitCode: 2,
+    counts: null,
+    reason:
+      "the installed hexagen-lint did not compare the rules with " +
+      ref +
+      " — update @hexagen-monaco/arch-linter",
   };
 }
 
@@ -231,5 +286,6 @@ export function toArchValidateJson(outcome: ArchValidateOutcome): string {
     reason: outcome.reason,
     baseCompared: baseCompared(outcome),
     assumptions: outcome.assumptions ?? null,
+    rulesLoosened: outcome.rulesLoosened ?? null,
   });
 }

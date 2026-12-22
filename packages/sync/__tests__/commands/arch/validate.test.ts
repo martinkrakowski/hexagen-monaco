@@ -28,7 +28,7 @@ async function installFakeLinter(
   const payload = jsonLine === false ? "" : jsonLine;
   const body = isWin
     ? `@echo off\r\n${payload ? `echo ${payload}\r\n` : ""}exit /b ${exitCode}\r\n`
-    : `#!/bin/sh\n${payload ? `echo '${payload}'\n` : ""}exit ${exitCode}\n`;
+    : `#!/bin/sh\necho "$@" > linter-args\n${payload ? `echo '${payload}'\n` : ""}exit ${exitCode}\n`;
 
   await fs.writeFile(binPath, body);
   if (!isWin) {
@@ -165,6 +165,64 @@ describe("validateCommand", () => {
       },
       line,
     );
+  });
+
+  it("--base-ref reaches the linter, and loosened rules are named on a compliant run", async () => {
+    const line = JSON.stringify({
+      ...JSON.parse(FAKE_LINT_LINE),
+      rulesLoosened: {
+        compared: true,
+        reason: null,
+        entries: [
+          {
+            kind: "edge-permitted",
+            source: ".architecture/manifest.yaml",
+            subject: "billing",
+            change: "depends_on permits orders",
+          },
+        ],
+      },
+    });
+    await runWithProject(
+      0,
+      async ({ warnings }) => {
+        await validateCommand({ baseRef: "origin/main" });
+        assert.equal(process.exitCode, 0);
+        assert.match(
+          warnings.join("\n"),
+          /Rule loosened: \[edge-permitted\] billing: depends_on permits orders/,
+        );
+        if (process.platform !== "win32") {
+          const args = await fs.readFile(
+            path.join(process.cwd(), "linter-args"),
+            "utf8",
+          );
+          assert.equal(args.trim(), "--json --pr-diff --base-ref origin/main");
+        }
+      },
+      line,
+    );
+  });
+
+  it("--base-ref refuses a value that is not a plain ref, without running the linter", async () => {
+    for (const baseRef of ["main; echo x", "$(id)", "--json", ""]) {
+      await runWithProject(0, async ({ stdoutLines }) => {
+        await validateCommand({ json: true, baseRef });
+        assert.equal(process.exitCode, 2, baseRef);
+        const parsed = JSON.parse(stdoutLines[0]) as { reason: string };
+        assert.match(parsed.reason, /--base-ref is not a branch/);
+        await assert.rejects(fs.stat(path.join(process.cwd(), "linter-args")));
+      });
+    }
+  });
+
+  it("--base-ref with a linter that predates the comparison could not run", async () => {
+    await runWithProject(0, async ({ stdoutLines }) => {
+      await validateCommand({ json: true, baseRef: "origin/main" });
+      assert.equal(process.exitCode, 2);
+      const parsed = JSON.parse(stdoutLines[0]) as { reason: string };
+      assert.match(parsed.reason, /did not compare the rules/);
+    });
   });
 
   it("fake exit 1, human mode: exitCode 1 and warnings contain 'Architecture violations detected'", async () => {

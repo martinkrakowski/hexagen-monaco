@@ -180,8 +180,15 @@ function buildProgram(): Command {
       "--json",
       "Print one JSON result line on stdout (schemaVersion 1); linter logs go to stderr",
     )
-    .action(async (options: { json?: boolean }) => {
-      await validateCommand({ json: options.json ?? false });
+    .option(
+      "--base-ref <ref>",
+      "Also compare the baseline and the architecture rules with this branch, tag or commit hash, and report rules the change loosens",
+    )
+    .action(async (options: { json?: boolean; baseRef?: string }) => {
+      await validateCommand({
+        json: options.json ?? false,
+        ...(options.baseRef === undefined ? {} : { baseRef: options.baseRef }),
+      });
     });
 
   archCommand.addCommand(portCommander);
