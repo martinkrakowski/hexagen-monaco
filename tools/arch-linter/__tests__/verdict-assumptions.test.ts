@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildVerdictAssumptions,
   collectAllowListEntries,
+  collectRulesInactive,
   collectRulesOff,
   findUnknownLinterConfigKeys,
   formatAssumptionDetails,
@@ -14,6 +15,8 @@ const facts = (overrides: Partial<VerdictFacts> = {}): VerdictFacts => ({
   coverage: "full",
   scope: "@acme",
   linterConfig: {},
+  layerRules: {},
+  applicationLayer: "application",
   baseRef: { compared: false, ref: null },
   baselined: [],
   baselineEntries: [],
@@ -25,6 +28,48 @@ const facts = (overrides: Partial<VerdictFacts> = {}): VerdictFacts => ({
   applications: [],
   strict: false,
   ...overrides,
+});
+
+describe("collectRulesInactive", () => {
+  const rules = (
+    layers: Record<string, string[] | null>,
+    sharedEverywhere?: boolean,
+  ) =>
+    ({
+      layers: Object.fromEntries(
+        Object.entries(layers).map(([name, allowed]) => [
+          name,
+          allowed && { allowed_imports: allowed },
+        ]),
+      ),
+      ...(sharedEverywhere === undefined
+        ? {}
+        : { shared_kernel: { allowed_in_all_layers: sharedEverywhere } }),
+    }) as unknown as VerdictFacts["layerRules"];
+  const inactive = (r: VerdictFacts["layerRules"]) =>
+    collectRulesInactive(r, "@acme", "application").map((i) => i.context);
+
+  it("names a rule the settings leave nothing to report, per context", () => {
+    const listed = { application: ["domain", "@acme/shared"] };
+    assert.deepEqual(inactive(rules(listed)), [null]);
+    assert.deepEqual(inactive(rules(listed, true)), [null]);
+    assert.deepEqual(inactive(rules(listed, false)), []);
+    assert.deepEqual(inactive(rules({ application: ["domain"] })), []);
+    assert.deepEqual(
+      inactive(
+        rules({
+          application: ["domain"],
+          "billing/application": ["@acme/shared"],
+        }),
+      ),
+      ["billing"],
+    );
+  });
+
+  it("agrees with the rule on absent rules and on a layer with no body", () => {
+    assert.deepEqual(inactive({} as VerdictFacts["layerRules"]), []);
+    assert.deepEqual(inactive(rules({ application: null })), [null]);
+  });
 });
 
 describe("findUnknownLinterConfigKeys", () => {

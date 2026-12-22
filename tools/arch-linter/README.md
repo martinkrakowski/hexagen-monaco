@@ -116,6 +116,7 @@ Every run prints one `Assumptions:` line with counts, zeros included, and
 | `baselineAccepted`   | Baseline entries that suppressed a finding in this run, with their `reason` and `expires`                                    |
 | `allowListEntries`   | Every exception `linter-config.yaml` puts in force                                                                           |
 | `rulesOff`           | Opt-in rules that are off, and the config that turns each on                                                                 |
+| `rulesInactive`      | Rules that cannot report anything under the settings in force, and which settings those are                                  |
 | `ruleFilesMissing`   | `layer-rules.yaml` / `linter-config.yaml` when absent, and what applies instead                                              |
 | `unknownConfigKeys`  | Keys in `linter-config.yaml` no rule reads: a typo, or a key at the wrong indent                                             |
 | `moduleRootsMissing` | Modules the manifest declares whose root directory was not found, with the path that was looked for. Also a warning          |

@@ -12,6 +12,11 @@
  * Everything here is pure. The CLI collects the facts while it scans; this
  * module turns them into one structure, one summary line and the detail lines.
  */
+import {
+  getLayerAllowedImports,
+  isSharedKernelAllowed,
+  type LayerRules,
+} from "./layer-import-violation.js";
 import type { BaselineEntry, ViolationRecord } from "./ratchet-baseline.js";
 import { violationKey } from "./ratchet-baseline.js";
 import { asList, asMapping, strings } from "./untyped-config.js";
@@ -28,6 +33,15 @@ export interface RuleOff {
   rule: string;
   /** The config that turns the rule on. */
   enabledBy: string;
+}
+
+/** A rule that runs but cannot report anything under the settings in force. */
+export interface RuleInactive {
+  rule: string;
+  /** Bounded context it is inactive for, or null when that is all of them. */
+  context: string | null;
+  /** The settings that make it so. */
+  because: string;
 }
 
 export interface RuleFileMissing {
@@ -81,6 +95,7 @@ export interface VerdictAssumptions {
   baselineAccepted: BaselineEntry[];
   allowListEntries: AllowListEntry[];
   rulesOff: RuleOff[];
+  rulesInactive: RuleInactive[];
   ruleFilesMissing: RuleFileMissing[];
   unknownConfigKeys: UnknownConfigKey[];
   modulesSkipped: ModuleSkip[];
@@ -97,6 +112,9 @@ export interface VerdictFacts {
   coverage: "full" | "partial";
   scope: string;
   linterConfig: unknown;
+  layerRules: LayerRules;
+  /** Directory name the application-layer rules apply to. */
+  applicationLayer: string;
   baseRef: { compared: boolean; ref: string | null };
   /** Findings this run suppressed through the baseline. */
   baselined: readonly ViolationRecord[];
@@ -271,6 +289,46 @@ export function collectRulesOff(linterConfig: unknown): RuleOff[] {
   return off;
 }
 
+/**
+ * `application-layer-import` accepts every import when the shared kernel is
+ * allowed in all layers and the layer lists it: the grant is not tied to the
+ * path being imported (see `importPathSatisfiesLayers`).
+ */
+export function collectRulesInactive(
+  layerRules: LayerRules,
+  scope: string,
+  applicationLayer: string,
+): RuleInactive[] {
+  if (!isSharedKernelAllowed(layerRules)) return [];
+  const shared = `${scope}/shared`;
+  // A layer written with no body is null in YAML; it falls back to defaults.
+  const layers = Object.fromEntries(
+    Object.entries(asMapping(layerRules?.layers)).map(([name, def]) => [
+      name,
+      asMapping(def),
+    ]),
+  );
+  const rules = (
+    layerRules?.layers ? { ...layerRules, layers } : layerRules
+  ) as LayerRules;
+  const contexts = Object.keys(layers).flatMap((key) => {
+    const [context, layer] = key.split("/");
+    return context && layer === applicationLayer ? [context] : [];
+  });
+  return [null, ...contexts].flatMap((context) => {
+    const probe = `/${context ?? ""}/src/${applicationLayer}/probe.ts`;
+    const allowed = strings(getLayerAllowedImports(probe, rules, scope));
+    if (!allowed.includes(shared)) return [];
+    return [
+      {
+        rule: "application-layer-import",
+        context,
+        because: `shared_kernel.allowed_in_all_layers is on and allowed_imports lists ${shared}`,
+      },
+    ];
+  });
+}
+
 /** Baseline entries that suppressed a finding in this run, once each. */
 function acceptedEntries(facts: VerdictFacts): BaselineEntry[] {
   const used = new Set(facts.baselined.map(violationKey));
@@ -293,6 +351,11 @@ export function buildVerdictAssumptions(
     baselineAccepted: acceptedEntries(facts),
     allowListEntries: collectAllowListEntries(facts.linterConfig, facts.scope),
     rulesOff: collectRulesOff(facts.linterConfig),
+    rulesInactive: collectRulesInactive(
+      facts.layerRules,
+      facts.scope,
+      facts.applicationLayer,
+    ),
     ruleFilesMissing: [...facts.ruleFilesMissing],
     unknownConfigKeys: findUnknownLinterConfigKeys(facts.linterConfig),
     modulesSkipped: [...facts.modulesSkipped],
@@ -321,6 +384,11 @@ export function buildVerdictAssumptions(
       "allow-list entries",
     ),
     count(parts.rulesOff.length, "opt-in rule off", "opt-in rules off"),
+    count(
+      parts.rulesInactive.length,
+      "rule inactive by setting",
+      "rules inactive by setting",
+    ),
     count(
       parts.ruleFilesMissing.length,
       "rule file missing",
@@ -402,6 +470,12 @@ export function formatAssumptionDetails(a: VerdictAssumptions): string[] {
   section(
     "Opt-in rules off",
     a.rulesOff.map((r) => `${r.rule} (turned on by ${r.enabledBy})`),
+  );
+  section(
+    "Rules inactive by setting",
+    a.rulesInactive.map(
+      (r) => `${r.rule}${r.context ? ` [${r.context}]` : ""}: ${r.because}`,
+    ),
   );
   section(
     "Rule files missing",
