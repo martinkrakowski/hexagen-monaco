@@ -23,6 +23,7 @@
  * the union governs (a grant in either suffices). To forbid a manifest-declared
  * edge, use `cannot_import`. See the ADR for the full rationale.
  */
+import { listNames, renderDiagnostic } from "./diagnostic-text.js";
 import type { LinterConfig } from "./subpath-violation.js";
 
 export interface ManifestImportGrants {
@@ -195,4 +196,80 @@ export function isCrossPackageViolation(
   }
 
   return true;
+}
+
+/** Does `from` reach `to` by following `depends_on`? */
+function dependsOnTransitively(
+  from: string,
+  to: string,
+  grants: ManifestImportGrants,
+): boolean {
+  const seen = new Set<string>([from]);
+  const queue = [from];
+  for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+    for (const dependency of grants.dependsOn.get(next) ?? []) {
+      if (dependency === to) return true;
+      if (seen.has(dependency)) continue;
+      seen.add(dependency);
+      queue.push(dependency);
+    }
+  }
+  return false;
+}
+
+/** Everything `fromPackage` may import, in the order the ladder grants it. */
+function importableFrom(
+  fromPackage: string,
+  scope: string,
+  config: LinterConfig,
+  grants: ManifestImportGrants,
+): string[] {
+  const { cannotImport, allowedImports, restrictedTo } = getPackageRestrictions(
+    fromPackage,
+    config,
+  );
+  const contexts = [
+    ...(grants.dependsOn.get(fromPackage) ?? []),
+    ...grants.sharedKernels,
+  ].filter((name) => name !== fromPackage && !cannotImport.includes(name));
+  return [
+    ...contexts.map((name) => `${scope}/${name}`),
+    ...(config.global_whitelist ?? [`${scope}/shared`]),
+    ...allowedImports,
+    ...restrictedTo,
+  ];
+}
+
+/**
+ * Message detail for `cross-package-import`.
+ *
+ * There is deliberately nothing to paste. Adding the edge to `depends_on` would
+ * make the finding go away every time, and it is right only when the two
+ * contexts are meant to be coupled. That is a design decision, so the message
+ * names it as one. Two cases are not open to it and say so: an edge the config
+ * denies, and an edge that would close a dependency cycle.
+ */
+export function describeCrossPackageViolation(
+  fromPackage: string,
+  moduleSpecifier: string,
+  importedPkg: string,
+  scope: string,
+  config: LinterConfig,
+  grants: ManifestImportGrants,
+): string {
+  const { cannotImport } = getPackageRestrictions(fromPackage, config);
+  const viaAllowed = `use one of the imports above, or let the application layer receive the data through a port`;
+  let fix: string;
+  if (cannotImport.includes(importedPkg)) {
+    fix = `${viaAllowed}. '${fromPackage}' is explicitly denied '${importedPkg}' (cannot_import in linter-config.yaml).`;
+  } else if (dependsOnTransitively(importedPkg, fromPackage, grants)) {
+    fix = `${viaAllowed}. '${importedPkg}' already depends on '${fromPackage}', so the opposite direction would be a cycle.`;
+  } else {
+    fix = `${viaAllowed}. Whether '${fromPackage}' should depend on '${importedPkg}' at all is a design decision, recorded as depends_on in the manifest.`;
+  }
+  return renderDiagnostic({
+    found: `Illegal import from another module: '${moduleSpecifier}'`,
+    allowed: `'${fromPackage}' may import: ${listNames(importableFrom(fromPackage, scope, config, grants))}`,
+    fix,
+  });
 }

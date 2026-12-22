@@ -191,6 +191,7 @@ describe("planted violations — every rule catches its case", () => {
         run.stderr,
       );
       assert.equal(run.code, 1, run.stderr);
+      assert.match(run.fresh[0].message, /\n\s+Allowed: \S.*\n\s+Fix: \S/);
     }, 120_000);
   }
 
