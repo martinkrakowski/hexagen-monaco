@@ -1285,10 +1285,32 @@ function checkArchitecturalIntegrity(): {
 
 /** `--pr-diff`: what this change's rules permit that the base's did not. */
 interface RulesLoosened {
-  /** False means "not compared", so an empty list says nothing. */
+  /**
+   * False means the rule files were not compared, so a list without them says
+   * nothing. Baseline entries are compared separately and may still be listed.
+   */
   compared: boolean;
   reason: string | null;
   entries: RuleLoosening[];
+}
+
+/** Why the rules could not be compared. Fatal only when the caller asked for a verdict. */
+function rulesNotCompared(baseRef: string, message: string): RulesLoosened {
+  if (FAIL_ON_LOOSENED) {
+    logger.error(
+      `FATAL ERROR: --fail-on-loosened could not compare the architecture rules with ${baseRef}`,
+    );
+    logger.error(`  ${message}`);
+    logger.error("  Refusing to pass a comparison that never ran.");
+    process.exit(EXIT_COULD_NOT_RUN);
+  }
+  // Without the flag the comparison only reports. Stopping here would also
+  // block the change that repairs a broken rule file.
+  return {
+    compared: false,
+    reason: `could not read the rules at ${baseRef}: ${message}`,
+    entries: [],
+  };
 }
 
 async function compareRulesWithBase(baseRef: string): Promise<RulesLoosened> {
@@ -1297,16 +1319,7 @@ async function compareRulesWithBase(baseRef: string): Promise<RulesLoosened> {
     baseRef,
     toRelativePosix(MANIFEST_PATH),
   );
-  if (base.kind === "error") {
-    logger.error(
-      `FATAL ERROR: could not read the architecture rules at ${baseRef}`,
-    );
-    logger.error(`  ${base.message}`);
-    logger.error(
-      "  Refusing to report 'no change' for a comparison that never ran.",
-    );
-    process.exit(EXIT_COULD_NOT_RUN);
-  }
+  if (base.kind === "error") return rulesNotCompared(baseRef, base.message);
   if (base.kind === "absent") {
     return {
       compared: false,
@@ -1545,8 +1558,9 @@ async function reportAndExit(
     );
   } else if (rulesLoosened.compared) {
     logger.info(`Rules loosened: 0 against ${comparedRef}.`);
-  } else if (PR_DIFF) {
-    logger.info(`Rules loosened: not compared (${rulesLoosened.reason}).`);
+  }
+  if (PR_DIFF && !rulesLoosened.compared) {
+    logger.warn(`Rules loosened: not compared (${rulesLoosened.reason}).`);
   }
 
   // Before the violation banner: readers of stderr take everything after it as

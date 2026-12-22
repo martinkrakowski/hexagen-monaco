@@ -216,6 +216,22 @@ describe("validateCommand", () => {
     }
   });
 
+  it("--base-ref says when the rules could not be compared, and stays compliant", async () => {
+    const line = JSON.stringify({
+      ...JSON.parse(FAKE_LINT_LINE),
+      rulesLoosened: { compared: false, reason: "broken base", entries: [] },
+    });
+    await runWithProject(
+      0,
+      async ({ warnings }) => {
+        await validateCommand({ baseRef: "origin/main" });
+        assert.equal(process.exitCode, 0);
+        assert.match(warnings.join("\n"), /not compared.*broken base/);
+      },
+      line,
+    );
+  });
+
   it("--base-ref with a linter that predates the comparison could not run", async () => {
     await runWithProject(0, async ({ stdoutLines }) => {
       await validateCommand({ json: true, baseRef: "origin/main" });

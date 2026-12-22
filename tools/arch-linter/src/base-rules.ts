@@ -1,11 +1,11 @@
 /**
  * The rule files as committed at a base ref, for `classifyRulesLoosened`.
  *
- * Bad input is an error, never "no change": an unresolvable ref, a blob git
- * cannot read, a file that does not parse. The one absence that is legitimate
- * is a base with no manifest at all (the change that adopts Hexagen), and it is
- * told apart from a failed read by listing the tree first, as
- * `hexagen contract check --base` does.
+ * What could not be read is an error with a reason, never "no change": an
+ * unresolvable ref, a blob git cannot read, a file that does not parse, a link
+ * that cannot be followed. The caller decides what an error costs. Absence is
+ * legitimate when the tree says so: a base with no manifest at all (the change
+ * that adopts Hexagen), or an optional file nobody wrote.
  */
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -30,6 +30,9 @@ export interface TreeBlob {
 
 const RULES_DIR = ".architecture";
 const MANIFEST = `${RULES_DIR}/manifest.yaml`;
+const LINTER_CONFIG = `${RULES_DIR}/invariants/linter-config.yaml`;
+const LAYER_RULES = `${RULES_DIR}/invariants/layer-rules.yaml`;
+const LAYOUT = `${RULES_DIR}/layout.yaml`;
 
 /** Parse `git ls-tree -r -z` output: `<mode> <type> <sha>\t<path>\0`. */
 export function parseTreeListing(output: string): TreeBlob[] {
@@ -42,26 +45,67 @@ export function parseTreeListing(output: string): TreeBlob[] {
 const SYMLINK = "120000";
 const MAX_LINKS = 8;
 
+type Resolved = { ok: true; sha: string } | { ok: false; reason: string };
+
 /**
  * Blob id of the file a tree entry stands for. Git stores a symlink as a blob
  * holding its target, and a project may link a rule file to a shared one.
  */
-function followSymlink(
-  root: string,
-  commit: string,
-  entry: TreeBlob,
-): string | null {
-  let current: TreeBlob | undefined = entry;
-  for (let links = 0; links < MAX_LINKS; links += 1) {
-    if (current?.mode !== SYMLINK) return current?.sha ?? null;
+function resolveEntry(root: string, commit: string, entry: TreeBlob): Resolved {
+  const failed = (why: string): Resolved => ({
+    ok: false,
+    reason: `${entry.path} is a symbolic link that ${why}`,
+  });
+  let current = entry;
+  for (let links = 0; current.mode === SYMLINK; links += 1) {
+    if (links === MAX_LINKS) {
+      return failed(`passes through more than ${MAX_LINKS} links`);
+    }
     const target = gitText(root, ["cat-file", "blob", current.sha]);
-    if (!target.ok || path.posix.isAbsolute(target.text)) return null;
+    if (!target.ok) return failed(`cannot be read: ${target.message}`);
+    if (path.posix.isAbsolute(target.text)) {
+      return failed("leaves the repository");
+    }
     const linked = path.posix.join(
       path.posix.dirname(current.path),
       target.text,
     );
     const listing = gitText(root, ["ls-tree", "-z", commit, "--", linked]);
-    current = listing.ok ? parseTreeListing(listing.text)[0] : undefined;
+    if (!listing.ok) return failed(`cannot be followed: ${listing.message}`);
+    // Not proof that nothing is there: the path may run through a linked
+    // directory, or name a file git does not track.
+    const next = parseTreeListing(listing.text)[0];
+    if (!next) return failed(`does not lead to a file at the base: ${linked}`);
+    current = next;
+  }
+  return { ok: true, sha: current.sha };
+}
+
+/**
+ * A linked directory or a submodule on the way to a rule file. The tree listing
+ * stops there, so the file would look absent although the project has it.
+ */
+function blockedDirectory(
+  root: string,
+  commit: string,
+  files: readonly string[],
+): string | null {
+  const directories = new Set<string>();
+  for (const file of files) {
+    for (
+      let dir = path.posix.dirname(file);
+      dir !== ".";
+      dir = path.posix.dirname(dir)
+    ) {
+      directories.add(dir);
+    }
+  }
+  for (const dir of directories) {
+    const entry = gitText(root, ["ls-tree", "-z", commit, "--", dir]);
+    if (!entry.ok) return entry.message;
+    if (entry.text !== "" && !entry.text.startsWith("040000 ")) {
+      return `${dir} is a link or a submodule at the base, not a directory`;
+    }
   }
   return null;
 }
@@ -72,34 +116,53 @@ export async function readBaseRules(
   ref: string,
   manifest: string = MANIFEST,
 ): Promise<BaseRules> {
-  const manifestPath =
-    manifest.startsWith("../") || path.isAbsolute(manifest)
-      ? MANIFEST
-      : manifest;
+  try {
+    return await readRules(
+      root,
+      ref,
+      manifest.startsWith("../") || path.isAbsolute(manifest)
+        ? MANIFEST
+        : manifest,
+    );
+  } catch (e) {
+    return {
+      kind: "error",
+      message: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
 
-  const commit = gitText(root, [
+async function readRules(
+  root: string,
+  ref: string,
+  manifestPath: string,
+): Promise<BaseRules> {
+  const resolved = gitText(root, [
     "rev-parse",
     "--verify",
     "--end-of-options",
     `${ref}^{commit}`,
   ]);
-  if (!commit.ok) {
-    return {
-      kind: "error",
-      message: `cannot resolve ${ref} to a commit; a shallow clone must fetch it first`,
-    };
+  if (!resolved.ok) {
+    throw new Error(
+      `cannot resolve ${ref} to a commit; a shallow clone must fetch it first`,
+    );
   }
+  const commit = resolved.text.trim();
+  const ruleFiles = [manifestPath, LINTER_CONFIG, LAYER_RULES, LAYOUT];
+  const blocked = blockedDirectory(root, commit, ruleFiles);
+  if (blocked !== null) throw new Error(blocked);
+
   const listing = gitText(root, [
     "ls-tree",
     "-r",
     "-z",
-    commit.text.trim(),
+    commit,
     "--",
     RULES_DIR,
     manifestPath,
   ]);
-  if (!listing.ok) return { kind: "error", message: listing.message };
-
+  if (!listing.ok) throw new Error(listing.message);
   const blobs = parseTreeListing(listing.text).filter((blob) =>
     /\.ya?ml$/.test(blob.path),
   );
@@ -112,21 +175,24 @@ export async function readBaseRules(
   const scratch = await fs.mkdtemp(
     path.join(os.tmpdir(), "hexagen-lint-base-"),
   );
+  const unfollowed: string[] = [];
   try {
     for (const blob of blobs) {
       const target = path.resolve(scratch, blob.path);
       if (!target.startsWith(scratch + path.sep)) {
-        return { kind: "error", message: `unexpected path ${blob.path}` };
+        throw new Error(`unexpected path ${blob.path}`);
       }
-      const sha = followSymlink(root, commit.text.trim(), blob);
-      // A dangling link reads as a missing file, as it does on disk.
-      if (sha === null) continue;
-      const content = gitText(root, ["cat-file", "blob", sha]);
+      const entry = resolveEntry(root, commit, blob);
+      if (!entry.ok) {
+        if (ruleFiles.includes(blob.path)) throw new Error(entry.reason);
+        // Any other file matters only if the manifest points at it, and then
+        // the loader below misses it and says so.
+        unfollowed.push(entry.reason);
+        continue;
+      }
+      const content = gitText(root, ["cat-file", "blob", entry.sha]);
       if (!content.ok) {
-        return {
-          kind: "error",
-          message: `cannot read ${blob.path} at ${ref}: ${content.message}`,
-        };
+        throw new Error(`cannot read ${blob.path}: ${content.message}`);
       }
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, content.text, "utf8");
@@ -134,10 +200,10 @@ export async function readBaseRules(
     return { kind: "ok", rules: await loadRules(scratch, manifestPath) };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    return {
-      kind: "error",
-      message: message.replaceAll(scratch + path.sep, ""),
-    };
+    throw new Error(
+      [message.replaceAll(scratch + path.sep, ""), ...unfollowed].join("; "),
+      { cause: e },
+    );
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }
@@ -153,15 +219,14 @@ async function loadRules(dir: string, manifestPath: string): Promise<RuleSet> {
     if (load.kind === "invalid") throw new Error(`${relative}: ${load.reason}`);
     return load.kind === "loaded" ? load.value : undefined;
   };
-  const layoutPath = `${RULES_DIR}/layout.yaml`;
-  const layout = await loadLayoutConfig(path.join(dir, layoutPath), read);
+  const layout = await loadLayoutConfig(path.join(dir, LAYOUT), read);
   if (layout.kind === "invalid") {
-    throw new Error(`${layoutPath}: ${layout.reason}`);
+    throw new Error(`${LAYOUT}: ${layout.reason}`);
   }
   return {
     manifest: await mergeSplitManifest(dir, path.join(dir, manifestPath)),
-    linterConfig: await optional(`${RULES_DIR}/invariants/linter-config.yaml`),
-    layerRules: await optional(`${RULES_DIR}/invariants/layer-rules.yaml`),
+    linterConfig: await optional(LINTER_CONFIG),
+    layerRules: await optional(LAYER_RULES),
     layout:
       layout.kind === "loaded" && !isEmptyLayout(layout.value)
         ? layout.value

@@ -15,6 +15,8 @@ import type { RuleLoosening } from "../src/rules-loosened.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, "..", "dist", "cli.js");
 const BASE = "refs/heads/main";
+const CONFIG = ".architecture/invariants/linter-config.yaml";
+const LAYOUT = ".architecture/layout.yaml";
 
 const billing = (dependsOn: string) =>
   `name: billing\ntype: core\ndescription: Billing\ndepends_on: [${dependsOn}]\n`;
@@ -231,10 +233,9 @@ describe("hexagen-lint --pr-diff — rules loosened", () => {
   it.skipIf(process.platform === "win32")(
     "reads a rule file that is a symlink at the base",
     async () => {
-      const config = ".architecture/invariants/linter-config.yaml";
-      const { [config]: text, ...rest } = FILES;
+      const { [CONFIG]: text, ...rest } = FILES;
       const root = await repo({}, { ...rest, "shared/lint.yaml": text! }, "", {
-        [config]: "../../shared/lint.yaml",
+        [CONFIG]: "../../shared/lint.yaml",
         ".architecture/notes.yaml": "nowhere.yaml",
       });
       await fs.writeFile(
@@ -251,15 +252,81 @@ describe("hexagen-lint --pr-diff — rules loosened", () => {
     },
   );
 
-  it("exits 2 when a rule file at the base cannot be read, never 'no change'", async () => {
-    const root = await repo(FILES, {
-      ...FILES,
-      ".architecture/invariants/linter-config.yaml": "global_whitelist: [\n",
-    });
+  /** Green without the flag, with the reason; exit 2 with it. */
+  async function assertNotCompared(root: string, reason: RegExp) {
     const r = await prDiff(root, "--json");
-    assert.equal(r.code, 2, show(r));
-    assert.equal(r.stdout, "");
-    assert.match(r.stderr, /linter-config\.yaml/, show(r));
+    assert.equal(r.code, 0, show(r));
+    assert.equal(loosened(r).compared, false, show(r));
+    assert.match(loosened(r).reason ?? "", reason);
+    assert.match(r.stderr, /Rules loosened: not compared/, show(r));
+    const strict = await prDiff(root, "--json", "--fail-on-loosened");
+    assert.equal(strict.code, 2, show(strict));
+    assert.equal(strict.stdout, "");
+    assert.match(strict.stderr, reason);
+  }
+
+  it.each([
+    [CONFIG, "global_whitelist: [\n", /linter-config\.yaml/],
+    [LAYOUT, "ignroe: []\n", /layout\.yaml/],
+    [
+      ".architecture/contexts/billing.yaml",
+      "name: 7\n",
+      /billing.*validation failed/,
+    ],
+  ])(
+    "lets the change that repairs an unreadable %s pass, and says it was not compared",
+    async (file, broken, reason) => {
+      const base = { ...FILES, [file]: broken };
+      const repaired = { [file]: FILES[file] ?? "ignore: []\n" };
+      await assertNotCompared(await repo(repaired, base), reason);
+    },
+  );
+
+  // A path in the reason names what could not be followed. Every head replaces
+  // the link by the file, so only the base is in question.
+  it
+    .skipIf(process.platform === "win32")
+    .each<[string, Record<string, string>, RegExp]>([
+      ["to a missing file", { [CONFIG]: "nowhere.yaml" }, /does not lead to/],
+      ["to itself", { [CONFIG]: "linter-config.yaml" }, /more than 8 links/],
+      ["out of the repository", { [CONFIG]: "../../../x.yaml" }, /followed/],
+      ["to an absolute path", { [CONFIG]: "/etc/x.yaml" }, /leaves the repo/],
+      [
+        "of a whole directory",
+        { ".architecture/invariants": "../shared" },
+        /invariants is a link/,
+      ],
+      [
+        "of a context file to a missing file",
+        { ".architecture/contexts/billing.yaml": "nowhere.yaml" },
+        /billing\.yaml is a symbolic link that does not lead to/,
+      ],
+    ])(
+    "does not take a link %s for an absent file",
+    async (_title, links, reason) => {
+      const linked = Object.keys(links)[0]!;
+      const base = Object.fromEntries(
+        Object.entries(FILES).filter(([file]) => !file.startsWith(linked)),
+      );
+      const root = await repo({}, base, "", links);
+      await fs.rm(path.join(root, linked));
+      await write(root, FILES);
+      await assertNotCompared(root, reason);
+    },
+  );
+
+  it("exits 2 for a base ref git cannot resolve, with or without the flag", async () => {
+    const root = await repo({});
+    for (const flags of [[], ["--fail-on-loosened"]]) {
+      const r = await runLinter(
+        root,
+        "--pr-diff",
+        "--base-ref",
+        "refs/heads/absent",
+        ...flags,
+      );
+      assert.equal(r.code, 2, show(r));
+    }
   });
 
   it("says there were no rules to loosen when the base has no manifest", async () => {
@@ -268,6 +335,8 @@ describe("hexagen-lint --pr-diff — rules loosened", () => {
     assert.equal(r.code, 0, show(r));
     assert.equal(loosened(r).compared, false);
     assert.match(loosened(r).reason ?? "", /no architecture manifest/);
+    const strict = await prDiff(root, "--fail-on-loosened");
+    assert.equal(strict.code, 0, show(strict));
   });
 
   it("reports a run without --pr-diff as not compared, and refuses to fail on it", async () => {
