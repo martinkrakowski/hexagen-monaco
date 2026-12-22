@@ -9,6 +9,22 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
+## 0.18.0
+
+Exit codes are unchanged, and JSON output only gained keys. A project that passes with 0.17.4 passes with this version.
+
+**A lint verdict says what it rests on.** `hexagen-lint` prints one `Assumptions:` line with counts and adds an `assumptions` object to its JSON line: accepted baseline entries, allow-list entries in effect, rules that are switched off or inactive, configuration keys that no rule reads, and modules that were not checked. `--assumptions` prints every entry. `--strict-assumptions`, off by default, exits 1 when something that should have been checked was not. `hexagen arch validate --json` gains `baseCompared` and `assumptions`.
+
+**A declared module without a directory is named in a warning.** It used to be skipped without a word.
+
+**`--staged` ends with "Partial check, no verdict"** instead of "Architecture is compliant", because it never checked the whole project. Its exit codes are unchanged.
+
+**Violation messages say what is allowed and how to fix it.** All twelve rules print an `Allowed:` and a `Fix:` line. Rule names and baseline keys are unchanged.
+
+**New command: `hexagen arch holes`.** It lists generated ports, use cases, adapters and types that were never implemented, as text or with `--json`. `--strict` refuses any; `.architecture/scaffold-ceiling.json` is an optional limit.
+
+**The shipped agent guide names the architecture checks**, the order to run them in, and what must not be loosened to make them pass.
+
 ## 0.17.4
 
 **Codec generators accept up to 256 ports per context.** The per-context and per-direction port bounds (`MAX_PORTS_PER_CONTEXT`, `MAX_PORTS_PER_DIRECTION`) were 64, which made `sync:check` fail for a context declaring 79 application in-ports. Both are now 256 and remain hard bounds: a longer list is still refused.

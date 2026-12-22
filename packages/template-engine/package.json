@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/template-engine",
-  "version": "0.17.4",
+  "version": "0.18.0",
   "type": "module",
   "description": "Hexagen add-on template system — registry, question engine, file emitter, and dependency resolution",
   "license": "UNLICENSED",
