@@ -841,6 +841,138 @@ describe("root files", () => {
     });
   });
 
+  describe("gitignore coverage", () => {
+    // Git itself decides: a text match on the template cannot see a rule that
+    // an earlier or later line cancels.
+    async function ignoredPaths(
+      workspaceRoot: string,
+      paths: readonly string[],
+    ): Promise<string[]> {
+      await generateRootFiles(
+        makeConfig(
+          workspaceRoot,
+          { system: "ignore-app" },
+          { forceRoot: true },
+        ),
+      );
+      await execFileAsync("git", ["init", "-q"], { cwd: workspaceRoot });
+      try {
+        const { stdout } = await execFileAsync(
+          "git",
+          // The developer's own global ignore file must not decide the result.
+          ["-c", "core.excludesFile=", "check-ignore", "--no-index", ...paths],
+          { cwd: workspaceRoot },
+        );
+        return stdout.split(/\r?\n/).filter((line) => line.length > 0);
+      } catch (err) {
+        // Exit 1 means that no path is ignored; anything else is a real error.
+        if ((err as { code?: number }).code === 1) return [];
+        throw err;
+      }
+    }
+
+    it("ignores local, generated and secret files", async () => {
+      await withTempWorkspace(async ({ workspaceRoot }) => {
+        const paths = [
+          ".yarn/unplugged/a/index.js",
+          ".yarn/build-state.yml",
+          ".yarn/install-state.gz",
+          ".yarn/cache/a.zip",
+          ".pnp.cjs",
+          "packages/orders/tsconfig.tsbuildinfo",
+          "packages/orders/build/index.js",
+          "apps/web/build/index.js",
+          "apps/web/.next/build-id",
+          "apps/web/next-env.d.ts",
+          "apps/web/.vercel/project.json",
+          "apps/api/.output/server/index.mjs",
+          "apps/api/.data/kv/a",
+          "apps/web/playwright-report/index.html",
+          "apps/web/test-results/a.png",
+          "coverage/lcov.info",
+          ".eslintcache",
+          ".env",
+          "apps/web/.env.local",
+          "certs/server.pem",
+          "certs/server.key",
+          "certs/client.p12",
+          "certs/client.pfx",
+          "id_rsa",
+          "id_ed25519",
+          "credentials.json",
+          "service-account-prod.json",
+          ".hexagen/grant-signing.key",
+          "local.sqlite",
+          "local.sqlite-wal",
+          "local.sqlite3",
+          "dev.db",
+          "dev.db-journal",
+          "server.log",
+          ".idea/workspace.xml",
+          ".vscode/history.json",
+          ".DS_Store",
+          "Thumbs.db",
+          "SYNC-MIGRATION-REPORT.md",
+          ".worktrees/a/package.json",
+          ".claude/settings.local.json",
+          "CLAUDE.local.md",
+        ];
+        assert.deepStrictEqual(await ignoredPaths(workspaceRoot, paths), paths);
+      });
+    });
+
+    it("hides no source file and no file a project commits on purpose", async () => {
+      await withTempWorkspace(async ({ workspaceRoot }) => {
+        const paths = [
+          "yarn.lock",
+          ".yarnrc.yml",
+          ".npmrc",
+          ".yarn/releases/yarn-4.12.0.cjs",
+          ".yarn/patches/a.patch",
+          ".env.example",
+          ".env.bullmq.example",
+          ".vscode/settings.json",
+          ".vscode/extensions.json",
+          ".claude/settings.json",
+          ".agents/git.md",
+          ".hexagen/slice.json",
+          ".hexagen/contract.json",
+          ".architecture/manifest.yaml",
+          "certs/ca.crt",
+          "packages/orders/src/application/ports/out/OrderPort.out-port.ts",
+          "packages/orders/src/domain/build/plan.ts",
+          "packages/orders/src/domain/data/plan.ts",
+          "packages/orders/src/infrastructure/db/schema.ts",
+          "packages/orders/src/infrastructure/credentials.ts",
+          "packages/orders/src/log/index.ts",
+          "packages/data/src/index.ts",
+          "packages/build/src/index.ts",
+          "apps/web/app/out/page.tsx",
+        ];
+        assert.deepStrictEqual(await ignoredPaths(workspaceRoot, paths), []);
+      });
+    });
+
+    it("keeps an existing .gitignore unless --force-root is given", async () => {
+      await withTempWorkspace(async ({ workspaceRoot }) => {
+        const file = path.join(workspaceRoot, ".gitignore");
+        const edited = "node_modules/\n/my-own-rule/\n";
+        await fs.writeFile(file, edited, "utf8");
+        const manifest: Manifest = { system: "own-ignore" };
+
+        await generateRootFiles(
+          makeConfig(workspaceRoot, manifest, { force: true }),
+        );
+        assert.strictEqual(await readFile(file), edited);
+
+        await generateRootFiles(
+          makeConfig(workspaceRoot, manifest, { forceRoot: true }),
+        );
+        assert.notStrictEqual(await readFile(file), edited);
+      });
+    });
+  });
+
   describe("turboConfig consumption (F15)", () => {
     it("emits manifest turboConfig (globalDependencies + pipeline→tasks) instead of dropping it", async () => {
       await withTempWorkspace(async ({ workspaceRoot }) => {
