@@ -19,6 +19,12 @@ Generates the project's agent contract: a top-level `AGENTS.md` and a `.agents/`
 documenting architecture, testing, git, and tech-stack conventions — so AI agents (and humans)
 have one authoritative source of how this codebase works.
 
+`AGENTS.md` also carries the architecture loop: which two commands give a verdict
+(`yarn lint:arch`, `yarn sync:check`), which are only quick looks, when the work is
+done, and what never to weaken to get a pass. `.agents/architecture.md` says how to
+read a violation. Every command the guide names is run against a generated project by
+`packages/sync/__tests__/contract/agent-guide-commands.contract.test.ts`.
+
 ## What it scaffolds
 
 `AGENTS.md`, `.agents/architecture.md`, `.agents/testing.md`, `.agents/git.md`,
