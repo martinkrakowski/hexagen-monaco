@@ -113,10 +113,11 @@ function isValidTsIdentifier(name: string): boolean {
 }
 
 /**
- * The event type of an event-bus edge that names no events (yet): the one field
- * every contract from {@link eventContractContent} has, so the ports still fit
- * once events are named. Not `unknown`: an in-port that accepts `unknown` breaks
- * the generated project's own `in-port-unknown` rule.
+ * What a subscriber handles when its event-bus edges name no events (yet): the
+ * one field every contract from {@link eventContractContent} has. Not `unknown`:
+ * an in-port that accepts `unknown` breaks the generated project's own
+ * `in-port-unknown` rule. The publisher is an out-port, which that rule leaves
+ * alone, so it still accepts anything.
  */
 const UNNAMED_EVENT = "{ readonly occurredAt: string }";
 
@@ -428,7 +429,7 @@ export async function generateCrossContext(
         {
           name: "publish",
           paramName: "event",
-          paramType: events.join(" | ") || UNNAMED_EVENT,
+          paramType: events.join(" | ") || "unknown",
           returnType: "void",
         },
       ],
