@@ -1478,6 +1478,13 @@ function reportAndExit(
     );
   }
 
+  // Said on a failing run too, so before the banner for the same reason.
+  if (STAGED) {
+    logger.info(
+      "Partial check, no verdict: --staged reports findings on staged files only. Run without --staged for the whole tree.",
+    );
+  }
+
   if (fresh.length > 0) {
     logger.error("Architectural Integrity Check Failed. Found violations:");
     fresh.forEach((e) => logger.error(` - ${e.message}`));
@@ -1497,12 +1504,7 @@ function reportAndExit(
     process.exit(1);
   }
 
-  if (STAGED) {
-    logger.info(
-      "Partial check, no verdict: --staged reports findings on staged files only. Run without --staged for the whole tree.",
-    );
-    return;
-  }
+  if (STAGED) return;
 
   // Name what was actually checked (RCA #8: the old blanket "compliant
   // with manifest.yaml" claimed manifest governance the linter didn't do).
