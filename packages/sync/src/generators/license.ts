@@ -1,13 +1,19 @@
 import type { Manifest } from "../types/manifest.js";
 
+/** Longest accepted `monorepo.license`; real SPDX expressions are far shorter. */
+export const MAX_LICENSE_LENGTH = 256;
+
 /**
  * The project's `license` for generated package.json files, from the optional
- * `monorepo.license` manifest key. `undefined` (key absent, blank or not a
- * string) means no `license` field is written, as before the key existed.
+ * `monorepo.license` manifest key. `undefined` (key absent, blank, not a string
+ * or longer than `MAX_LICENSE_LENGTH`) means no `license` field is written, as
+ * before the key existed.
  */
 export function resolveLicense(manifest: Manifest): string | undefined {
   const raw: unknown = manifest.monorepo?.license;
-  if (typeof raw !== "string") return undefined;
+  if (typeof raw !== "string" || raw.length > MAX_LICENSE_LENGTH) {
+    return undefined;
+  }
   const license = raw.trim();
   return license.length > 0 ? license : undefined;
 }

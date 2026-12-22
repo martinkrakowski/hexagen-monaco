@@ -9,7 +9,10 @@ import path from "node:path";
 import { describe, it } from "vitest";
 import { generateApps } from "../../src/generators/apps.js";
 import { BUILTIN_FRAMEWORK_TEMPLATES } from "../../src/generators/apps-framework-templates.js";
-import { insertLicense } from "../../src/generators/license.js";
+import {
+  insertLicense,
+  MAX_LICENSE_LENGTH,
+} from "../../src/generators/license.js";
 import { generatePackageJson } from "../../src/generators/package-json.js";
 import { generateRootFiles } from "../../src/generators/root-files.js";
 import type {
@@ -99,6 +102,7 @@ describe("monorepo.license", () => {
   it.each([
     ["blank", "  "],
     ["not a string", 42],
+    ["too long", "x".repeat(MAX_LICENSE_LENGTH + 1)],
   ])(
     "a value that is %s is ignored with one warning",
     async (_label, value) => {
@@ -120,6 +124,17 @@ describe("monorepo.license", () => {
       });
     },
   );
+
+  it("accepts a value of exactly the maximum length", async () => {
+    await withTempWorkspace(async ({ workspaceRoot }) => {
+      const license = "x".repeat(MAX_LICENSE_LENGTH);
+      await generateAll(workspaceRoot, { license });
+      for (const rel of [ROOT, PKG, APP]) {
+        const pkg = await readJson(path.join(workspaceRoot, rel));
+        assert.equal(pkg.license, license, rel);
+      }
+    });
+  });
 
   it("fills a package that has none and keeps one that was set by hand", async () => {
     await withTempWorkspace(async ({ workspaceRoot }) => {

@@ -56,7 +56,8 @@ Consult `npx hexagen arch --help` for the full list of manifest operations.
 
 Generated `package.json` files are `"private": true` and carry no `license`
 field. To add one, set the optional `monorepo.license` key in the manifest to an
-SPDX expression, `UNLICENSED`, or `SEE LICENSE IN <file>`:
+SPDX expression, `UNLICENSED`, or `SEE LICENSE IN <file>` (at most 256
+characters; any other value is ignored with a warning):
 
 ```yaml
 monorepo:
