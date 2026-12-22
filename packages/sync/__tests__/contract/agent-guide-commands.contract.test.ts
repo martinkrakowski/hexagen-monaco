@@ -230,9 +230,12 @@ describe("agents-md guide: its commands, in a generated project", () => {
     await expectExit(fix, "yarn lint:arch", 2);
   });
 
-  it("the quick looks exit 0 over a finding, as the guide warns", async () => {
+  it("the quick looks can exit 0 over a finding, as the guide warns", async () => {
     await violate(fix);
+    // --staged looks at staged files only: silent now, a finding once staged.
     await expectExit(fix, "yarn hexagen-lint --staged", 0);
+    await git(fix, "add", "-A");
+    await expectExit(fix, "yarn hexagen-lint --staged", 1);
     const sync = await expectExit(
       fix,
       "yarn sync --allow-dirty --no-preflight",
