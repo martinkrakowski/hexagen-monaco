@@ -1,16 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import yaml from "js-yaml";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Manifest } from "./types/manifest.js";
 import { ok, err, type Result } from "./domain/result.js";
 import { mergeSplitManifest } from "./loaders/index.js";
-import { archLinterCommand, resolveArchLinterBin } from "./arch-linter-bin.js";
+import { resolveArchLinterExec } from "./arch-linter-bin.js";
 
 export type { Result };
 
-const execAsync = promisify(exec);
+const execAsync = promisify(execFile);
 
 export async function loadManifest(
   workspaceRoot: string,
@@ -46,7 +46,7 @@ export async function validateManifest(
     // `yarn workspace …`, which only resolves inside this monorepo. In a
     // generated project the bin comes from the @hexagen-monaco/arch-linter
     // devDependency. It walks up from cwd to find .architecture/manifest.yaml.
-    const bin = resolveArchLinterBin(workspaceRoot);
+    const bin = resolveArchLinterExec(workspaceRoot);
     if (bin === null) {
       // Distinct from a lint failure: the tool isn't installed, not "invalid".
       return err(
@@ -55,7 +55,7 @@ export async function validateManifest(
         ),
       );
     }
-    const { stderr } = await execAsync(archLinterCommand(bin), {
+    const { stderr } = await execAsync(bin.file, bin.args, {
       cwd: workspaceRoot,
       timeout: 30_000,
     });

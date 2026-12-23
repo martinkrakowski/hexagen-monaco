@@ -1,8 +1,7 @@
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  archLinterCommand,
-  resolveArchLinterBin,
+  resolveArchLinterExec,
 } from "../../arch-linter-bin.js";
 import {
   DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
@@ -24,7 +23,7 @@ import {
   type ArchValidateOutcome,
 } from "./validate-outcome.js";
 
-const execAsync = promisify(exec);
+const execAsync = promisify(execFile);
 
 export async function validateCommand(
   options: { json?: boolean; baseRef?: string } = {},
@@ -45,7 +44,13 @@ export async function validateCommand(
       console.log("Running architecture validation...\n");
     }
 
-    const bin = resolveArchLinterBin(workspaceRoot);
+    // Always --json, in human mode too: an exit 1 with no readable line
+    // (a crashed linter) is detectable in both modes. Only the
+    // classification reads the JSON line; the rendering reads stderr.
+    const bin = resolveArchLinterExec(workspaceRoot, [
+      "--json",
+      ...(baseRef === undefined ? [] : ["--pr-diff", "--base-ref", baseRef]),
+    ]);
 
     if (bin === null) {
       outcome = linterNotFoundOutcome();
@@ -53,23 +58,15 @@ export async function validateCommand(
       let linterExit: number | null;
       let stdout = "";
       try {
-        // Always --json, in human mode too: an exit 1 with no readable line
-        // (a crashed linter) is detectable in both modes. Only the
-        // classification reads the JSON line; the rendering reads stderr.
-        const base =
-          baseRef === undefined ? "" : ` --pr-diff --base-ref ${baseRef}`;
-        const result = await execAsync(
-          `${archLinterCommand(bin)} --json${base}`,
-          {
-            cwd: workspaceRoot,
-            // ARCH_LINTER_TIMEOUT_MS as for `hexagen sync`; arch validate default 300 s.
-            timeout: resolveLinterTimeoutMs(
-              process.env,
-              DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
-            ),
-            maxBuffer: 32 * 1024 * 1024,
-          },
-        );
+        const result = await execAsync(bin.file, bin.args, {
+          cwd: workspaceRoot,
+          // ARCH_LINTER_TIMEOUT_MS as for `hexagen sync`; arch validate default 300 s.
+          timeout: resolveLinterTimeoutMs(
+            process.env,
+            DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
+          ),
+          maxBuffer: 32 * 1024 * 1024,
+        });
         linterExit = 0;
         stdout = String(result.stdout);
         stderr = String(result.stderr);
