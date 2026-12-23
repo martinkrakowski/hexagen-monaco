@@ -1363,3 +1363,81 @@ describe("OntologyMigration — link and enum emission (fix round 2)", () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Row-level security statements for added entity tables
+// ---------------------------------------------------------------------------
+
+function countOf(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1;
+}
+
+describe("OntologyMigration — row-level security of added entity tables", () => {
+  it("a new entity table emits row security and both policies after its create", () => {
+    const result = diff(FROM_V1, TO_V2);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const sql = result.value.files[0]!.content;
+    expect(sql).toContain('ALTER TABLE "invoice" ENABLE ROW LEVEL SECURITY;');
+    expect(sql).toContain('ALTER TABLE "invoice" FORCE ROW LEVEL SECURITY;');
+    expect(sql).toContain("invoice_tenant_isolation");
+    expect(sql).toContain("AS RESTRICTIVE");
+    expect(sql).toContain("invoice_role_read");
+    expect(sql.indexOf('CREATE TABLE "invoice"')).toBeLessThan(
+      sql.indexOf('ALTER TABLE "invoice" ENABLE ROW LEVEL SECURITY;'),
+    );
+  });
+
+  it("an unchanged entity emits no row security statements", () => {
+    const result = diff(FROM_V1, TO_V2);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const sql = result.value.files[0]!.content;
+    expect(sql).not.toContain('ALTER TABLE "project" ENABLE ROW LEVEL');
+    expect(sql).not.toContain("project_tenant_isolation");
+    expect(sql).not.toContain("customer_role_read");
+  });
+
+  it("the change list is unchanged by the added statements", () => {
+    const result = diff(FROM_V1, TO_V2);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.value.changes.map((c) => c.kind)).toEqual([
+      "add_field",
+      "add_entity",
+    ]);
+  });
+
+  it("a new entity plus a new link emits each policy once", () => {
+    const from = linksDoc([CUSTOMER], []);
+    const to = linksDoc(
+      [CUSTOMER, PROJECT, ITEM],
+      [LINK({ name: "CUSTOMER_PROJECT", cardinality: "many_to_many" })],
+    );
+    const result = diff(from, to);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const sql = result.value.files[0]!.content;
+    for (const table of ["project", "item", "customer_project"]) {
+      expect(countOf(sql, `ALTER TABLE "${table}" ENABLE ROW LEVEL`)).toBe(1);
+      expect(countOf(sql, `CREATE POLICY "${table}_tenant_isolation"`)).toBe(1);
+      expect(countOf(sql, `CREATE POLICY "${table}_role_read"`)).toBe(1);
+    }
+    expect(sql).not.toContain('ALTER TABLE "customer" ENABLE ROW LEVEL');
+  });
+
+  it("new entity tables are emitted in code-point order", () => {
+    const result = diff(
+      entityDoc([CUSTOMER]),
+      entityDoc([CUSTOMER, PROJECT, ITEM]),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const sql = result.value.files[0]!.content;
+    expect(
+      sql.indexOf('ALTER TABLE "item" ENABLE ROW LEVEL SECURITY;'),
+    ).toBeLessThan(
+      sql.indexOf('ALTER TABLE "project" ENABLE ROW LEVEL SECURITY;'),
+    );
+  });
+});
