@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 /// <reference types='node' />
-import * as fsPromises from "fs/promises";
 import * as fs from "fs";
 import { Project } from "ts-morph";
 import path from "node:path";
@@ -11,7 +10,16 @@ import {
   type ReferenceForm,
 } from "./module-references.js";
 import { loadLinterConfig } from "./linter-config.js";
-import { isFileUnderModule, isProjectSource } from "./module-file-scope.js";
+import {
+  createCompilerFileSystem,
+  createProjectFiles,
+} from "./project-files.js";
+import {
+  isFileUnderModule,
+  isInside,
+  isProjectSource,
+  moduleRootsOutside,
+} from "./module-file-scope.js";
 // Manifest validation uses the schema from @hexagen/project-configuration
 // (packages/project-configuration/src/domain/model/manifest-schema/manifest-schema.ts)
 // via mergeSplitManifest(). Do not add a local schema to this package —
@@ -190,6 +198,12 @@ function findProjectRoot(): string {
 
 const ROOT_DIR = findProjectRoot();
 
+// `--contained` reads nothing outside the project root, with links resolved.
+// `hexagen scan` sets it: a tree to import is judged by its own files. Without
+// it a tsconfig may still extend one above the root, as in a monorepo.
+const CONTAINED = process.argv.includes("--contained");
+const projectFiles = createProjectFiles(ROOT_DIR, CONTAINED);
+
 // ─── Configuration Paths ────────────────────────────────────────────────────
 
 // --manifest <path> overrides the default manifest location.
@@ -330,7 +344,7 @@ const PKG_ROOT_PATH = path.join(ROOT_DIR, workspacesDir);
 /** Invariants files that are absent; what runs instead goes into the verdict. */
 const ruleFilesMissing: RuleFileMissing[] = [];
 
-const readUtf8 = (p: string) => fsPromises.readFile(p, "utf8");
+const readUtf8 = async (p: string) => projectFiles.readText(p);
 
 /**
  * Apply an optional-config load, holding the linter's fail-closed contract.
@@ -508,7 +522,7 @@ function loadBaseline(filePath: string): BaselineEntry[] {
     return [];
   }
   try {
-    return parseBaseline(fs.readFileSync(filePath, "utf8")).entries;
+    return parseBaseline(projectFiles.readText(filePath)).entries;
   } catch (e) {
     logger.error(
       `FATAL ERROR: arch-lint baseline exists but could not be loaded from ${filePath}`,
@@ -569,7 +583,17 @@ const CONTEXT_FILE_BY_NAME = await loadContextFileMap();
 
 function resolveTsconfigPath(): string {
   if (tsconfigArg) return path.resolve(ROOT_DIR, tsconfigArg);
-  if (layout?.tsconfig) return path.resolve(ROOT_DIR, layout.tsconfig);
+  if (layout?.tsconfig) {
+    const mapped = path.resolve(ROOT_DIR, layout.tsconfig);
+    if (isInside(ROOT_DIR, mapped)) return mapped;
+    logger.error(
+      "FATAL ERROR: `tsconfig` in layout.yaml is outside the project root.",
+    );
+    logger.error(
+      "  Set it to a file inside the project, or pass the file with --tsconfig <path>.",
+    );
+    process.exit(EXIT_COULD_NOT_RUN);
+  }
   const base = path.join(ROOT_DIR, "tsconfig.base.json");
   if (fs.existsSync(base)) return base;
   return path.join(ROOT_DIR, "tsconfig.json");
@@ -579,11 +603,12 @@ const TSCONFIG_PATH = resolveTsconfigPath();
 
 let project: Project;
 try {
-  if (!fs.existsSync(TSCONFIG_PATH)) {
+  if (!projectFiles.isFile(TSCONFIG_PATH)) {
     throw new Error(`tsconfig not found at ${TSCONFIG_PATH}`);
   }
   project = new Project({
     tsConfigFilePath: TSCONFIG_PATH,
+    fileSystem: createCompilerFileSystem(ROOT_DIR, CONTAINED),
   });
 } catch (e) {
   const message = e instanceof Error ? e.message : String(e);
@@ -676,6 +701,27 @@ function contextRootAbs(moduleName: string): string {
   return path.join(PKG_ROOT_PATH, moduleName);
 }
 
+// A verdict covers this project only, so every module directory must be in it.
+const outsideModules = moduleRootsOutside(
+  ROOT_DIR,
+  [
+    ...new Set([
+      ...(manifest.bounded_contexts ?? []).map((m: { name: string }) => m.name),
+      ...Object.keys(layout?.contexts ?? {}),
+    ]),
+  ].map((name) => ({ name, root: contextRootAbs(name) })),
+);
+if (outsideModules.length > 0) {
+  logger.error("FATAL ERROR: a module directory is outside the project root.");
+  for (const { name, root } of outsideModules) {
+    logger.error(`  ${name}: ${toRelativePosix(root)}`);
+  }
+  logger.error(
+    "  Set its `root` in layout.yaml to a directory inside the project, or pass a --root that contains it.",
+  );
+  process.exit(EXIT_COULD_NOT_RUN);
+}
+
 function isIgnoredFile(filePath: string): boolean {
   if (!layout?.ignore || layout.ignore.length === 0) return false;
   return matchesIgnorePattern(toRelativePosix(filePath), layout.ignore);
@@ -746,10 +792,10 @@ function checkArchitecturalIntegrity(): {
         path.resolve(ROOT_DIR, ctx.root),
         "package.json",
       );
-      if (!fs.existsSync(pkgJson)) return [];
+      if (!projectFiles.isFile(pkgJson)) return [];
       try {
         const name = (
-          JSON.parse(fs.readFileSync(pkgJson, "utf8")) as { name?: string }
+          JSON.parse(projectFiles.readText(pkgJson)) as { name?: string }
         ).name;
         if (typeof name === "string" && name.startsWith("@")) {
           return [name.slice(1).split("/")[0]];
@@ -1299,14 +1345,14 @@ function checkArchitecturalIntegrity(): {
         reason,
       });
     };
-    if (!fs.existsSync(pkgJsonPath)) {
+    if (!projectFiles.isFile(pkgJsonPath)) {
       skipMarkerCheck(`no ${toRelativePosix(pkgJsonPath)}`);
       return;
     }
 
     let packageJson: { name?: string; exports?: Record<string, unknown> };
     try {
-      packageJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
+      packageJson = JSON.parse(projectFiles.readText(pkgJsonPath));
     } catch {
       skipMarkerCheck(`${toRelativePosix(pkgJsonPath)} could not be parsed`);
       return;
@@ -1320,7 +1366,8 @@ function checkArchitecturalIntegrity(): {
       packageName,
       packageJson.exports ?? {},
       linterConfig,
-      (filePath: string) => fs.readFileSync(filePath, "utf8"),
+      projectFiles.readText,
+      projectFiles.isFile,
     );
     if (markerViolation) {
       const message = `[${packageName}]\n File: ${path.relative(ROOT_DIR, markerViolation.filePath)}\n ${markerViolation.message}`;
@@ -1749,7 +1796,7 @@ function writeBaseline(violations: ViolationRecord[]): void {
   let previous: BaselineEntry[] = [];
   if (fs.existsSync(BASELINE_PATH)) {
     try {
-      previous = parseBaseline(fs.readFileSync(BASELINE_PATH, "utf8")).entries;
+      previous = parseBaseline(projectFiles.readText(BASELINE_PATH)).entries;
     } catch (e) {
       logger.error(
         `FATAL ERROR: --update-baseline could not parse ${BASELINE_PATH}`,

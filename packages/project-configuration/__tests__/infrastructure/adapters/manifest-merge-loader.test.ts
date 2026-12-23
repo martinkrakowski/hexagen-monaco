@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, afterEach } from "vitest";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, truncate, writeFile, rm } from "node:fs/promises";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -121,6 +121,26 @@ describe("mergeSplitManifest", () => {
     assert.ok(Array.isArray(result.bounded_contexts));
     assert.strictEqual(result.bounded_contexts!.length, 1);
     assert.strictEqual(result.bounded_contexts![0].name, "my-context");
+  });
+
+  it("refuses a context file that is not a regular file or is too large", async () => {
+    const dir = await setupDir();
+    const archDir = join(dir, ".architecture");
+    await mkdir(join(archDir, "folder"), { recursive: true });
+    await writeFile(join(archDir, "large.yaml"), "");
+    await truncate(join(archDir, "large.yaml"), 32 * 1024 * 1024 + 1);
+    const manifestPath = join(archDir, "manifest.yaml");
+
+    for (const [file, reason] of [
+      ["folder", /Not a regular file/],
+      ["large.yaml", /Larger than/],
+    ] as const) {
+      await writeFile(
+        manifestPath,
+        `system: demo\ndescription: Demo\nversion: "2.0"\nbounded_contexts:\n  - name: a\n    type: core\n    file: ${file}\n`,
+      );
+      await assert.rejects(mergeSplitManifest(dir, manifestPath), reason);
+    }
   });
 
   it("merges index manifest with context files", async () => {

@@ -288,6 +288,24 @@ process.exit(2);
     }
   });
 
+  it("asks the linter to read the scanned folder only", async () => {
+    const root = await makeRepo();
+    try {
+      const bin = path.join(root, "linter.cjs");
+      const seen = path.join(root, "seen.json");
+      await fs.writeFile(
+        bin,
+        `require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)));`,
+      );
+      await runScan({ root, yes: true, noReport: true, linterBin: bin });
+      const args = JSON.parse(await fs.readFile(seen, "utf8")) as string[];
+      assert.deepEqual(args.slice(0, 2), ["--root", root]);
+      assert.ok(args.includes("--contained"));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("runs the CLI's linter for a folder with its own install", async () => {
     const root = await makeRepo();
     try {
