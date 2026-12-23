@@ -2268,7 +2268,8 @@ describe("ontology deploy — order of a table's row-level policies", () => {
     }
   });
 
-  it("never rolls back a read policy after its table's tenant policy", () => {
+  it("rolls back through the real path: read policy before tenant policy for added tables, tenant policy before read policy for dropped ones", () => {
+    // Customer is dropped; Alpha and Beta are added.
     const plan = expectOk<OntologyDeployPlan>(
       planCall(
         decodeDoc(baseOntology()),
@@ -2276,12 +2277,66 @@ describe("ontology deploy — order of a table's row-level policies", () => {
         planOptions(),
       ),
     );
-    const reversed = plan.steps.map((step) => step.step_id).reverse();
+    const journal = makeJournal();
+    expectOk(
+      applyCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: makeExecutor().port,
+      }),
+    );
+    const back = makeExecutor();
+    const report = expectOk<{ rolled_back: string[] }>(
+      rollbackCall(plan, {
+        isProxy,
+        digest: sha256,
+        journal: journal.port,
+        executor: back.port,
+      }),
+    );
+    const order = back.calls.map((call) => call.step_id);
+    assert.deepEqual(report.rolled_back, order);
+    assert.ok(back.calls.every((call) => call.direction === "reverse"));
+    const at = (name: string): number =>
+      order.findIndex((id) => id.includes(`:rls_policy:${name}:`));
     for (const table of ["alpha", "beta"]) {
-      const tenant = positionOf(reversed, `${table}_tenant_isolation`);
-      const role = positionOf(reversed, `${table}_role_read`);
-      assert.ok(role < tenant, `${table}: read policy reversed first`);
+      const role = at(`${table}_role_read`);
+      const tenant = at(`${table}_tenant_isolation`);
+      assert.ok(role >= 0 && tenant >= 0, `${table}: both policies reversed`);
+      assert.ok(role < tenant, `${table}: added read policy undone first`);
+      const step = plan.steps.find((s) => s.step_id === order[role]);
+      assert.equal(step?.reverse.change_kind, "removed");
     }
+    const customerTenant = at("customer_tenant_isolation");
+    const customerRole = at("customer_role_read");
+    assert.ok(customerTenant >= 0 && customerRole >= 0);
+    assert.ok(
+      customerTenant < customerRole,
+      "dropped table: tenant policy recreated before its read policy",
+    );
+    const recreated = plan.steps.find(
+      (s) => s.step_id === order[customerTenant],
+    );
+    assert.equal(recreated?.reverse.change_kind, "added");
+  });
+
+  it("orders the two policies of one table when both are modified", () => {
+    const before = baseOntology();
+    const after = baseOntology();
+    after.access = {
+      roles: { operator: ["general"] },
+      claim_mapping: { tenant_claim: "org_id", role_claim: "user_role" },
+    };
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(decodeDoc(before), decodeDoc(after), planOptions()),
+    );
+    const ids = rlsIds(plan, "modified");
+    assert.equal(ids.length, 2);
+    const tenant = positionOf(ids, "customer_tenant_isolation");
+    const role = positionOf(ids, "customer_role_read");
+    assert.ok(tenant >= 0 && role >= 0);
+    assert.ok(tenant < role, "modified: tenant policy before read policy");
   });
 
   it("keeps the plan digest stable across runs", () => {
