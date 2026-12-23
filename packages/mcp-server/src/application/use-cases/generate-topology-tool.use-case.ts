@@ -3,10 +3,10 @@ import type {
   GenerateTopologyOutput,
   GenerateTopologyToolPort,
 } from "../ports/in/generate-topology-tool.port.js";
-import type { ManifestGenerationPort } from "../ports/out/manifest-generation.port.js";
+import type { ManifestGenerationOrchestrationPort } from "../ports/out/manifest-generation-orchestration.port.js";
 
 export class GenerateTopologyToolUseCase implements GenerateTopologyToolPort {
-  constructor(private readonly port: ManifestGenerationPort) {}
+  constructor(private readonly port: ManifestGenerationOrchestrationPort) {}
 
   async execute(input: GenerateTopologyInput): Promise<GenerateTopologyOutput> {
     if (!input.description.trim()) {

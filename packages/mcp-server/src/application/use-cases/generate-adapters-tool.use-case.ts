@@ -3,10 +3,10 @@ import type {
   GenerateAdaptersOutput,
   GenerateAdaptersToolPort,
 } from "../ports/in/generate-adapters-tool.port.js";
-import type { ManifestGenerationPort } from "../ports/out/manifest-generation.port.js";
+import type { ManifestGenerationOrchestrationPort } from "../ports/out/manifest-generation-orchestration.port.js";
 
 export class GenerateAdaptersToolUseCase implements GenerateAdaptersToolPort {
-  constructor(private readonly port: ManifestGenerationPort) {}
+  constructor(private readonly port: ManifestGenerationOrchestrationPort) {}
 
   async execute(input: GenerateAdaptersInput): Promise<GenerateAdaptersOutput> {
     if (!input.contextName.trim()) {
