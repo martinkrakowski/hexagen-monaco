@@ -1,6 +1,6 @@
 # Wire the Add-On Materializer into Generation (PR 2)
 
-**Status:** Plan / not started
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #213 (PR 2a, the generated bundle and factory) and #214 (PR 2b, `AddOnMaterializerPort` in `packages/project-generation`). Nothing is left. Earlier status: Plan / not started
 **Date:** 2026-06-03
 **Parent:** `hydrate-code-view-with-addon-templates.md` (overall plan) · builds on **PR 1** (#212, the in-memory materialization engine) and **#211** (Phase 0 guard)
 

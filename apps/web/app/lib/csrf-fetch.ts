@@ -40,10 +40,36 @@ function withCsrfHeader(init: RequestInit | undefined, token: string) {
   return { ...init, headers };
 }
 
+/** The denial is a few hundred bytes; a longer 403 body is something else. */
+const MAX_DENIAL_BYTES = 4_096;
+
+/** A copy of the body, or `null` when it is longer than a denial can be. */
+async function readShortCopy(response: Response): Promise<string | null> {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let text = "";
+  let received = 0;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) return text + decoder.decode();
+    received += chunk.value.byteLength;
+    if (received > MAX_DENIAL_BYTES) {
+      // An unread copy keeps buffering. Not awaited: it settles only once the
+      // caller's side is cancelled too.
+      void reader.cancel().catch(() => undefined);
+      return null;
+    }
+    text += decoder.decode(chunk.value, { stream: true });
+  }
+}
+
 async function isCsrfDenial(response: Response): Promise<boolean> {
   if (response.status !== 403) return false;
   try {
-    const body = (await response.clone().json()) as { error?: unknown };
+    const text = await readShortCopy(response);
+    if (text === null) return false;
+    const body = JSON.parse(text) as { error?: unknown };
     return body?.error === CSRF_ERROR_CODE;
   } catch {
     return false;

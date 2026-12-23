@@ -1,7 +1,7 @@
 # Kit plan 1: unaccounted-mutation check
 
 **Date:** 2026-10-03
-**Status:** plan, not started. Checked against `origin/main` at `951acf1d`; the owner decided §4 on 2026-10-02.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #759 (lane 1A, `hexagen evidence verify` in `packages/sync/src/commands/evidence/verify.ts`), after #753 (lane 6A). Left: lane 1B (Option A, `paths` on each tool call), which §4 puts later. Earlier status: plan, not started. Checked against `origin/main` at `951acf1d`; the owner decided §4 on 2026-10-02.
 **Kernel object written:** none. Option D writes no Trace field and no Grant field; the command is a reader over Trace, the proposal metadata and Grant.
 **Type of output:** command spec and acceptance tests. No code until the owner asks.
 

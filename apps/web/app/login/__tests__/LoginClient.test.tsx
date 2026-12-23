@@ -43,6 +43,48 @@ describe("safeCallbackUrl — the open-redirect gate", () => {
       assert.equal(safeCallbackUrl(raw), "/projects/new", String(raw));
     }
   });
+
+  it("keeps the query and fragment of a relative path", () => {
+    assert.equal(
+      safeCallbackUrl("/projects/history?tab=2&q=a%2Fb#top"),
+      "/projects/history?tab=2&q=a%2Fb#top",
+    );
+  });
+
+  it("falls back for values that do not stay a same-site path", () => {
+    for (const raw of [
+      "/\t/other.example",
+      "/\n/other.example",
+      "/\r/other.example",
+      "/\t\n//other.example",
+      "\t//other.example",
+      " //other.example",
+      "/.//other.example",
+      "/..//other.example",
+      "/a/..//other.example",
+      "/%2e//other.example",
+      "/%2E%2E//other.example",
+      "/projects\u0000",
+      "/projects\u007f",
+      "projects/history",
+    ]) {
+      assert.equal(safeCallbackUrl(raw), "/projects/new", JSON.stringify(raw));
+    }
+  });
+
+  it("returns a value that resolves on the current site for decoded queries", () => {
+    for (const query of ["%2F%09%2Fother.example", "%2F%0A%2Fother.example"]) {
+      const raw = new URLSearchParams(`callbackUrl=${query}`).get(
+        "callbackUrl",
+      );
+      const target = safeCallbackUrl(raw);
+      assert.equal(
+        new URL(target, "http://localhost").origin,
+        "http://localhost",
+        query,
+      );
+    }
+  });
 });
 
 describe("LoginClient", () => {

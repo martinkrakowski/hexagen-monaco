@@ -1,6 +1,6 @@
 # Import round-trip integrity — remediation plan (items 1–4)
 
-**Status:** Proposed (2026-07-21) · **Owner:** Martin
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #432 (Item 1 Phase A and Items 2 to 4, that is PR-1 to PR-4). Left: Item 1 Phase B (PR-5, optional), which was never scoped. Earlier status: Proposed (2026-07-21) · **Owner:** Martin
 **Driver:** The alvaro-ai field test (#407–#411) fixed the import _pipeline_; this
 plan fixes what happens to an imported project _after_ acceptance. Four items,
 each traced to code before planning (4-way adversarially-verified trace,
