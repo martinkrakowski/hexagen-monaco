@@ -7,6 +7,11 @@ import type { DiffManifestToolPort } from "../../application/ports/in/diff-manif
 import type { GenerateAdaptersToolPort } from "../../application/ports/in/generate-adapters-tool.port.js";
 import type { GenerateManifestPipelineToolPort } from "../../application/ports/in/generate-manifest-pipeline-tool.port.js";
 import type { GenerateTopologyToolPort } from "../../application/ports/in/generate-topology-tool.port.js";
+import type {
+  InitializeFeatureWorktreeToolPort,
+  LogAgentRemediationToolPort,
+  SubmitArchitecturalSpecToolPort,
+} from "../../application/ports/in/feature-report-tools.port.js";
 import type { GetTransactionToolPort } from "../../application/ports/in/get-transaction-tool.port.js";
 import type { ListTransactionsToolPort } from "../../application/ports/in/list-transactions-tool.port.js";
 import type { ProposePatchToolPort } from "../../application/ports/in/propose-patch-tool.port.js";
@@ -24,9 +29,6 @@ import type { GetLinterConfigResourceUseCase } from "../../application/use-cases
 import type { GetLinterReportResourceUseCase } from "../../application/use-cases/get-linter-report-resource.use-case.js";
 import type { GetManifestResourceUseCase } from "../../application/use-cases/get-manifest-resource.use-case.js";
 import type { GetWorkspaceContextResourceUseCase } from "../../application/use-cases/get-workspace-context-resource.use-case.js";
-import type { InitializeFeatureWorktreeToolUseCase } from "../../application/use-cases/initialize-feature-worktree-tool.use-case.js";
-import type { LogAgentRemediationToolUseCase } from "../../application/use-cases/log-agent-remediation-tool.use-case.js";
-import type { SubmitArchitecturalSpecToolUseCase } from "../../application/use-cases/submit-architectural-spec-tool.use-case.js";
 
 /**
  * The manifest-structure tool family (remediation item 6.5(a) / HEX-019):
@@ -122,9 +124,9 @@ export interface MCPServerAdapterDependencies
   getLinterConfigResourceUseCase: GetLinterConfigResourceUseCase;
   getWorkspaceContextResourceUseCase: GetWorkspaceContextResourceUseCase;
   auditBoundariesToolUseCase: AuditBoundariesToolUseCase;
-  initializeFeatureWorktreeToolUseCase: InitializeFeatureWorktreeToolUseCase;
-  submitArchitecturalSpecToolUseCase: SubmitArchitecturalSpecToolUseCase;
-  logAgentRemediationToolUseCase: LogAgentRemediationToolUseCase;
+  initializeFeatureWorktreeToolUseCase: InitializeFeatureWorktreeToolPort;
+  submitArchitecturalSpecToolUseCase: SubmitArchitecturalSpecToolPort;
+  logAgentRemediationToolUseCase: LogAgentRemediationToolPort;
   /** `hexagen_propose_patch` (BW10): an inbound port, never the use-case class. */
   proposePatchToolUseCase: ProposePatchToolPort;
 }

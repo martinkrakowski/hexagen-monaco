@@ -11,6 +11,10 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+### Breaking
+
+The MCP tools `hexagen_initialize_feature_worktree`, `hexagen_submit_architectural_spec` and `hexagen_log_agent_remediation` take a `grant`: a signed grant of mode `write` that names the tool and covers the files under `.reports/<feature_id>/`. The remediation entry records the grant's `agent`; `agent_id` is now optional and, when sent, must equal it.
+
 Exit codes and the keys of the JSON line are unchanged. A project that passes with 0.20.0 passes with this version, unless its `linter-config.yaml` is larger than 1 MiB: that is now the same error as a file that does not parse (exit 2).
 
 **New opt-in rule: `npm-package-in-application`.** With `application_packages.enforce: true` in `linter-config.yaml`, an npm package imported in an `application/` layer is a violation unless `application_package_allowlist` grants it to that context. The list has the shape of `domain_package_allowlist`. A wrong type or an unknown key inside the two new keys is a config error (exit 2). The rule is off by default, and while it is off every project's `Assumptions:` line counts one more opt-in rule off than before, also under `assumptions.rulesOff`.

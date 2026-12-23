@@ -62,6 +62,10 @@ layers:
         - GenerateTopologyToolPort
         - GenerateAdaptersToolPort
         - GenerateManifestPipelineToolPort
+        # Feature-report tools: each writes at once, under a Grant.
+        - InitializeFeatureWorktreeToolPort
+        - SubmitArchitecturalSpecToolPort
+        - LogAgentRemediationToolPort
       out:
         - ProjectConfigurationReadPort
         - ManifestWritePort

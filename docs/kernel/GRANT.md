@@ -195,6 +195,29 @@ manifest nothing is written, and the reply says so). A malformed or refused
 patch is recorded as `grant_denied`, the nearest code in the shared
 vocabulary; its reason is in the tool's reply.
 
+**The third adapter, for writes without a transaction: the feature-report
+tools.** `hexagen_initialize_feature_worktree`,
+`hexagen_submit_architectural_spec` and `hexagen_log_agent_remediation` write
+under `.reports/<feature_id>/` as soon as they are called, so each takes
+`grant`. Checks, in order, each denying before the next runs
+(`authoriseDirectWrite`):
+
+1. the grant has an `id` and its signature verifies (else a `grant_missing`
+   record);
+2. `checkGrantMode`: the mode must be `write`;
+3. `checkGrantWindow`;
+4. `checkWriteAgainstGrant`: the tool is in `grant.tools`, every file the call
+   writes is under `grant.paths`, and their number is within `max_files`.
+
+The `completed` trace line is written before the files; if it cannot be written,
+nothing is written, and a write that then fails adds an `error` line. The
+remediation entry records `grant.agent`. For example:
+
+```sh
+hexagen grant issue --principal fde --agent reviewer --expires-in 4h \
+  --paths .reports/ --tools hexagen_log_agent_remediation
+```
+
 Each `PendingManifestMutation` names exactly one context it would write to
 (the create-context/scaffold-module `name`, the create-port/create-adapter
 `domain_name`/`infrastructure_name`, the remove-port/remove-context
