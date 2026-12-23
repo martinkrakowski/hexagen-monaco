@@ -12,7 +12,11 @@ import {
   type Grant,
   type GrantCheck,
 } from "../kernel/grant.js";
-import { checkGrantSignature } from "../kernel/grant-verification.js";
+import {
+  checkGrantProvenance,
+  UNRECORDED_REFUSAL_NOTE,
+  type ProvenanceCheck,
+} from "../kernel/grant-verification.js";
 import type { HaltReason } from "../kernel/trace.js";
 import {
   applyPendingManifestMutation,
@@ -30,6 +34,23 @@ import type { GrantSignaturePort } from "../ports/out/grant-signature.port.js";
 import type { ManifestWritePort } from "../ports/out/manifest-write.port.js";
 import type { ScaffoldingPort } from "../ports/out/scaffolding.port.js";
 import type { TraceWritePort } from "../ports/out/trace-write.port.js";
+
+/** Whether the trace took a line for this call. */
+interface TraceOutcome {
+  readonly recorded: boolean;
+}
+
+function refusalMessage(
+  reason: string,
+  trace: Result<TraceOutcome, Error>,
+): string {
+  if (!trace.success) {
+    return `${reason}; additionally, trace evidence write failed: ${trace.error.message}`;
+  }
+  return trace.value.recorded
+    ? reason
+    : `${reason} (${UNRECORDED_REFUSAL_NOTE})`;
+}
 
 function isTerminalStatus(status: string): boolean {
   return (
@@ -69,6 +90,13 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
   ): Promise<Result<AcceptTransactionToolResult>> {
     let tx: Transaction | null = null;
     let pending: PendingManifestMutation | null = null;
+    // Until the grant is verified, no line names it.
+    let provenance: ProvenanceCheck = {
+      allowed: false,
+      record: "signature not verified",
+      code: "grant_denied",
+      reason: "Grant was not verified",
+    };
 
     try {
       tx = this.transactionManager.get(input.transaction_id);
@@ -89,6 +117,11 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
         };
       }
 
+      provenance = await checkGrantProvenance(
+        input.grant,
+        this.grantSignaturePort,
+      );
+
       // Fail closed (brief item 1b): a present-but-refused pending mutation
       // is a denial, never "no mutation, apply nothing, commit anyway".
       const pendingRead = readPendingMutationStatus(tx);
@@ -97,38 +130,32 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
           "Pending manifest mutation was refused by the snapshot reader (hostile or malformed payload); nothing was applied";
         const traceResult = await this.appendTrace(
           input,
+          provenance,
           tx.id,
           null,
           "grant_denied",
-          undefined,
-          reason,
         );
-        const denialReason = traceResult.success
-          ? reason
-          : `${reason}; additionally, trace evidence write failed: ${traceResult.error.message}`;
         return {
           success: false,
-          error: new PendingMutationRefusedError(denialReason),
+          error: new PendingMutationRefusedError(
+            refusalMessage(reason, traceResult),
+          ),
         };
       }
       pending = pendingRead.status === "ok" ? pendingRead.mutation : null;
-      const grantCheck = await this.checkGrant(input.grant, pending);
+      const grantCheck = this.checkGrant(provenance, pending);
 
       if (!grantCheck.allowed) {
         const traceResult = await this.appendTrace(
           input,
+          provenance,
           tx.id,
           pending,
           grantCheck.code,
-          undefined,
-          grantCheck.reason,
         );
-        const reason = traceResult.success
-          ? grantCheck.reason
-          : `${grantCheck.reason}; additionally, trace evidence write failed: ${traceResult.error.message}`;
         return {
           success: false,
-          error: new Error(reason),
+          error: new Error(refusalMessage(grantCheck.reason, traceResult)),
         };
       }
 
@@ -139,7 +166,7 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
       );
 
       if (!claimed) {
-        await this.appendTrace(input, tx.id, pending, "error");
+        await this.appendTrace(input, provenance, tx.id, pending, "error");
         return {
           success: false,
           error: new Error(
@@ -161,14 +188,14 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
         }
       } catch (error) {
         this.transactionManager.fail(input.transaction_id, String(error));
-        await this.appendTrace(input, tx.id, pending, "error");
+        await this.appendTrace(input, provenance, tx.id, pending, "error");
         return { success: false, error: error as Error };
       }
 
       const committed = this.transactionManager.commit(input.transaction_id);
 
       if (!committed) {
-        await this.appendTrace(input, tx.id, pending, "error");
+        await this.appendTrace(input, provenance, tx.id, pending, "error");
         return {
           success: false,
           error: new Error("Failed to commit transaction"),
@@ -177,6 +204,7 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
 
       const traceResult = await this.appendTrace(
         input,
+        provenance,
         tx.id,
         pending,
         "completed",
@@ -197,7 +225,7 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
       };
     } catch (error) {
       if (tx) {
-        await this.appendTrace(input, tx.id, pending, "error");
+        await this.appendTrace(input, provenance, tx.id, pending, "error");
       }
       return {
         success: false,
@@ -214,22 +242,19 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
    * denies before `compareAndSetStatus` claims the transaction, so nothing
    * is written and no compensation is needed.
    *
-   * The signature check runs first and independently of every other check:
-   * a grant with every field a caller could want, but no valid signature,
-   * is not "close" to authorized — it is exactly the self-asserted grant
-   * docs/kernel/GRANT.md's "Enforcement point" warns is not enforcement at
-   * all on its own. Scope checks below only run once provenance is settled.
+   * The signature check (`checkGrantProvenance`) runs first and independently
+   * of every other check: a grant with every field a caller could want, but no
+   * valid signature, is not "close" to authorized — it is exactly the
+   * self-asserted grant docs/kernel/GRANT.md's "Enforcement point" warns is not
+   * enforcement at all on its own. Scope checks below only run once provenance
+   * is settled.
    */
-  private async checkGrant(
-    grant: Grant | undefined,
+  private checkGrant(
+    provenance: ProvenanceCheck,
     pending: PendingManifestMutation | null,
-  ): Promise<GrantCheck> {
-    const signatureCheck = await checkGrantSignature(
-      grant,
-      this.grantSignaturePort,
-    );
-    if (!signatureCheck.allowed) return signatureCheck;
-    const verified = signatureCheck.grant;
+  ): GrantCheck {
+    if (!provenance.allowed) return provenance;
+    const verified = provenance.grant;
 
     const modeCheck = checkGrantMode(verified);
     if (!modeCheck.allowed) return modeCheck;
@@ -264,36 +289,46 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
    */
   private async appendTrace(
     input: AcceptTransactionToolInput,
+    provenance: ProvenanceCheck,
     transactionId: string,
     pending: PendingManifestMutation | null,
     haltReason: HaltReason,
     appliedResult?: AppliedMutation,
-    denialReason?: string,
-  ): Promise<Result<void, Error>> {
-    const grant = input.grant;
+  ): Promise<Result<TraceOutcome, Error>> {
+    // Anything but a non-empty string would make a line the reader refuses.
+    const goalId =
+      typeof input.goal_id === "string" && input.goal_id.length > 0
+        ? input.goal_id
+        : undefined;
     const toolName = pending
       ? deriveMutationRef(pending).tool
       : "hexagen_accept_transaction";
     const args: unknown = pending
       ? pending.input
       : { transaction_id: input.transaction_id };
-    if (!grant?.id) {
-      // No grant_id to cite, so this is its own record kind, never evidence of
+    if (!provenance.allowed) {
+      // No grant to cite, so this is its own record kind, never evidence of
       // a write. The adapter decides whether its trace can hold it.
-      return this.traceWritePort.appendGrantMissing({
+      const missing = await this.traceWritePort.appendGrantMissing({
         tool: toolName,
         args,
-        goal_id: input.goal_id,
-        reason: denialReason ?? "no grant",
+        goal_id: goalId,
+        reason: provenance.record,
         time: this.now().toISOString(),
       });
+      return missing.success
+        ? {
+            success: true,
+            value: { recorded: missing.value?.recorded !== false },
+          }
+        : missing;
     }
     const result: unknown = appliedResult ?? { halt_reason: haltReason };
     const now = this.now().toISOString();
 
     const appended = await this.traceWritePort.appendLine({
-      grant_id: grant.id,
-      goal_id: input.goal_id ?? input.transaction_id,
+      grant_id: provenance.grant.id,
+      goal_id: goalId ?? input.transaction_id,
       tool_call: {
         name: toolName,
         args,
@@ -306,6 +341,8 @@ export class AcceptTransactionToolUseCase implements AcceptTransactionToolPort {
       ended_at: now,
     });
     // This caller has no use for the receipt; only success or failure.
-    return appended.success ? { success: true, value: undefined } : appended;
+    return appended.success
+      ? { success: true, value: { recorded: true } }
+      : appended;
   }
 }
