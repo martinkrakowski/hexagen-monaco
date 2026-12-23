@@ -190,7 +190,7 @@
     "grant_missing": {
       "type": "object",
       "additionalProperties": false,
-      "description": "A call that carried no grant, or a grant with no id, was denied. It has no grant_id to cite, so it is its own record kind rather than a line with an empty grant_id. Never evidence of a write.",
+      "description": "A call with no verified grant (none, one with no id, or one whose signature does not verify) was denied. It has no grant_id to cite, so it is its own record kind rather than a line with an empty grant_id. Never evidence of a write.",
       "required": ["kind", "seq", "prev_hash", "tool", "reason", "time"],
       "properties": {
         "kind": {

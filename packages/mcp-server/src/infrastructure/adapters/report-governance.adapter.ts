@@ -8,6 +8,7 @@ import type {
   LogAgentRemediationOutput,
   GetFeatureContextInput,
   GetFeatureContextOutput,
+  ReportWrite,
 } from "../../application/ports/out/report-governance.port.js";
 import {
   InitializeFeatureWorktreeUseCase,
@@ -17,6 +18,8 @@ import {
   createFeatureId,
   featureIdValue,
   FileSystemReportAdapter,
+  phaseReportPath,
+  reportManifestPath,
   timestampValue,
 } from "@hexagen/report-governance";
 
@@ -32,6 +35,19 @@ export class ReportGovernanceAdapter implements ReportGovernancePort {
     this.specUseCase = new SubmitArchitecturalSpecUseCase(repository);
     this.remediationUseCase = new LogAgentRemediationUseCase(repository);
     this.contextUseCase = new GetFeatureContextUseCase(repository);
+  }
+
+  plannedWrites(write: ReportWrite, featureId: string): readonly string[] {
+    const id = createFeatureId(featureId);
+    switch (write) {
+      case "initialize":
+        return [reportManifestPath(id)];
+      case "spec":
+        // The spec is appended, then the manifest moves to the next phase.
+        return [phaseReportPath(id, "01-blueprint"), reportManifestPath(id)];
+      case "remediation":
+        return [phaseReportPath(id, "04-remediation")];
+    }
   }
 
   async initializeFeatureWorktree(
@@ -92,9 +108,8 @@ export class ReportGovernanceAdapter implements ReportGovernancePort {
         success: true,
       };
     } catch (err) {
-      const featureId = createFeatureId(input.featureId);
       return {
-        featureId: featureIdValue(featureId),
+        featureId: String(input.featureId),
         phase: "02-implementation",
         success: false,
         error: err instanceof Error ? err.message : String(err),
@@ -109,7 +124,7 @@ export class ReportGovernanceAdapter implements ReportGovernancePort {
       const featureId = createFeatureId(input.featureId);
       const result = await this.remediationUseCase.execute(
         featureId,
-        "opencode-agent",
+        input.agentId,
         input.remediationContent,
         this.workspaceRoot,
       );
@@ -130,9 +145,8 @@ export class ReportGovernanceAdapter implements ReportGovernancePort {
         logged: true,
       };
     } catch (err) {
-      const featureId = createFeatureId(input.featureId);
       return {
-        featureId: featureIdValue(featureId),
+        featureId: String(input.featureId),
         logged: false,
         error: err instanceof Error ? err.message : String(err),
       };

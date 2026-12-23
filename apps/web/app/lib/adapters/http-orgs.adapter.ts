@@ -45,8 +45,9 @@ export interface OrgsGatewayError {
 
 /**
  * What a successful `inviteMember` means: an INVITE, never a membership.
- * The route always answers 202 — even for a handle that already has an
- * account here (stale-handle defense + D-A4 anti-enumeration). The
+ * The route answers 202 for every handle that is not already in the member
+ * list the caller can read (stale-handle defense + D-A4); for a present
+ * member it answers 409 (`conflict`). The
  * membership arrives when the invitee next signs in, so UI copy must say
  * "invited; joins at next sign-in", never "added".
  */
@@ -227,7 +228,7 @@ export class HttpOrgsAdapter {
     return { success: true, value: undefined };
   }
 
-  /** Always 202 + invite — see `OrgInviteReceipt` for why. */
+  /** 202 + invite, or 409 for a present member — see `OrgInviteReceipt`. */
   async inviteMember(
     orgId: string,
     input: { githubLogin: string; role: OrgRole },
@@ -240,6 +241,19 @@ export class HttpOrgsAdapter {
     const invite = asObject<OrgInviteReceipt>(result.value, "invite");
     if (!invite) return { success: false, error: missingPayload("invite") };
     return { success: true, value: invite };
+  }
+
+  /** Owner only. Unknown and already cancelled invitations also succeed. */
+  async cancelInvite(
+    orgId: string,
+    githubLogin: string,
+  ): Promise<Result<void, OrgsGatewayError>> {
+    const result = await this.request(
+      `/api/orgs/${encodeURIComponent(orgId)}/invites/${encodeURIComponent(githubLogin)}`,
+      { method: "DELETE" },
+    );
+    if (!result.success) return result;
+    return { success: true, value: undefined };
   }
 
   /**

@@ -15,7 +15,7 @@ class InMemoryReportRepository implements ReportRepositoryPort {
     this.shouldFail = shouldFail;
   }
 
-  async save(
+  async create(
     report: FeatureReport,
     projectRoot: string,
   ): Promise<Result<void>> {
@@ -23,6 +23,10 @@ class InMemoryReportRepository implements ReportRepositoryPort {
       return { success: false, error: new Error("save failed") };
     }
     this.savedReports.push({ report, projectRoot });
+    return { success: true, value: undefined };
+  }
+
+  async save(): Promise<Result<void>> {
     return { success: true, value: undefined };
   }
 
@@ -47,7 +51,7 @@ describe("InitializeFeatureWorktreeUseCase", () => {
     }
   });
 
-  it("calls save on the repository", async () => {
+  it("calls create on the repository", async () => {
     const repo = new InMemoryReportRepository();
     const useCase = new InitializeFeatureWorktreeUseCase(repo);
     const featureId = createFeatureId("test-feature");

@@ -65,7 +65,9 @@ import {
   CachedEditorWorkspaceAdapter,
   HttpEditorWorkspaceAdapter,
 } from "./adapters/http-editor-workspace.adapter";
-import { OwnerCheckedChatPersistence } from "./adapters/owner-checked-chat-persistence.adapter";
+import { HttpOwnerDocumentAdapter } from "./adapters/http-owner-document.adapter";
+import { IDBGovernanceSyncStore } from "./adapters/idb-governance-sync.store";
+import { ownerCheckedGovernanceThreads } from "./adapters/owner-checked-governance-threads";
 import type { StorageQuotaMonitor } from "@hexagen/web-driver";
 import { getStorageQuotaMonitor as createStorageQuotaMonitor } from "@hexagen/web-driver";
 import {
@@ -241,11 +243,20 @@ export const wireDependencies = (): {
     );
   }
 
-  // Chat Persistence → IndexedDB adapter
-  const chatPersistence = new OwnerCheckedChatPersistence(
-    new IDBChatPersistenceAdapter(),
-    () => localSavedProjects.getFirstCacheOwner(),
-  );
+  // Chat Persistence → chat history in IndexedDB only; governance threads of a
+  // saved project on the server, with IndexedDB as their cache
+  const chatPersistence = ownerCheckedGovernanceThreads({
+    browser: new IDBChatPersistenceAdapter(),
+    fallbackOwner: () => localSavedProjects.getFirstCacheOwner(),
+    stamps: new IDBGovernanceSyncStore(),
+    documents: new HttpOwnerDocumentAdapter(
+      "governance",
+      undefined,
+      undefined,
+      true,
+    ),
+    logger: createWebLogger(),
+  });
   registry.set(
     PORT_NAMES.CHAT_PERSISTENCE,
     chatPersistence satisfies ChatPersistencePort,

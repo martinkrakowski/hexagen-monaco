@@ -9,7 +9,7 @@ import type { PersistenceError } from "../../domain/persistence-error.js";
  *
  * Follows hexagonal rules: port is pure, no dependencies on concrete storage.
  *
- * Part of the shared kernel — imported by monaco-orchestration and web-driver.
+ * Part of the shared kernel — imported by web-driver.
  */
 export interface MonacoPersistencePort {
   loadLatestSession(

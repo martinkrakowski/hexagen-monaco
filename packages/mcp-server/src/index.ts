@@ -34,6 +34,7 @@ import { SubmitArchitecturalSpecToolUseCase } from "./application/use-cases/subm
 import type { ArchitectureQueryPort } from "./application/ports/out/sync-engine.port.js";
 import type { ManifestDiffPort } from "./application/ports/out/manifest-diff.port.js";
 import type { GovernanceReadPort } from "./application/ports/out/governance-read.port.js";
+import type { ManifestContextReadPort } from "./application/ports/out/manifest-context-read.port.js";
 import type { ManifestWritePort } from "./application/ports/out/manifest-write.port.js";
 import type { ProjectConfigurationReadPort } from "./application/ports/out/project-configuration-read.port.js";
 import type { LinterPort } from "./application/ports/out/linter.port.js";
@@ -45,6 +46,7 @@ import type { TraceWritePort } from "./application/ports/out/trace-write.port.js
 import { GovernanceReadAdapter } from "./infrastructure/adapters/governance-read.adapter.js";
 import { LinterAdapter } from "./infrastructure/adapters/linter.adapter.js";
 import { ManifestDiffAdapter } from "./infrastructure/adapters/manifest-diff.adapter.js";
+import { ManifestContextReadAdapter } from "./infrastructure/adapters/manifest-context-read.adapter.js";
 import { ManifestWriteAdapter } from "./infrastructure/adapters/manifest-write.adapter.js";
 import { ProjectConfigurationReadAdapter } from "./infrastructure/adapters/project-configuration-read.adapter.js";
 import { SyncEngineAdapter } from "./infrastructure/adapters/sync-engine.adapter.js";
@@ -69,6 +71,7 @@ export interface MCPCompositionRoot {
   architectureQueryPort: ArchitectureQueryPort;
   scaffoldingPort: ScaffoldingPort;
   manifestWritePort: ManifestWritePort;
+  manifestContextReadPort: ManifestContextReadPort;
   linterPort: LinterPort;
   manifestDiffPort: ManifestDiffPort;
   eventBusPort: EventBusPort;
@@ -94,7 +97,6 @@ export function createDefaultMCPCompositionRoot(
       baseUrl: envOptional("OPENAI_BASE_URL"),
       model: envOptional("OPENAI_MODEL"),
     },
-    manifestWritePort,
     eventBusPort,
   );
 
@@ -106,6 +108,7 @@ export function createDefaultMCPCompositionRoot(
     architectureQueryPort: syncEngineAdapter,
     scaffoldingPort: syncEngineAdapter,
     manifestWritePort,
+    manifestContextReadPort: new ManifestContextReadAdapter(workspaceRoot),
     linterPort: new LinterAdapter(syncEngineAdapter),
     manifestDiffPort: new ManifestDiffAdapter(workspaceRoot),
     eventBusPort,
@@ -180,11 +183,21 @@ export function createMCPServer(root: MCPCompositionRoot): MCPServerAdapter {
     root.manifestDiffPort,
   );
   const initializeFeatureWorktreeToolUseCase =
-    new InitializeFeatureWorktreeToolUseCase(root.reportGovernancePort);
+    new InitializeFeatureWorktreeToolUseCase(
+      root.reportGovernancePort,
+      root.traceWritePort,
+      root.grantSignaturePort,
+    );
   const submitArchitecturalSpecToolUseCase =
-    new SubmitArchitecturalSpecToolUseCase(root.reportGovernancePort);
+    new SubmitArchitecturalSpecToolUseCase(
+      root.reportGovernancePort,
+      root.traceWritePort,
+      root.grantSignaturePort,
+    );
   const logAgentRemediationToolUseCase = new LogAgentRemediationToolUseCase(
     root.reportGovernancePort,
+    root.traceWritePort,
+    root.grantSignaturePort,
   );
   const getTransactionToolUseCase = new GetTransactionToolUseCase(
     root.transactionManagerPort,
@@ -210,7 +223,11 @@ export function createMCPServer(root: MCPCompositionRoot): MCPServerAdapter {
     root.manifestGenerationPort,
   );
   const generateManifestPipelineToolUseCase =
-    new GenerateManifestPipelineToolUseCase(root.manifestGenerationPort);
+    new GenerateManifestPipelineToolUseCase(
+      root.manifestGenerationPort,
+      root.transactionManagerPort,
+      root.manifestContextReadPort,
+    );
 
   const proposePatchToolUseCase = new ProposePatchToolUseCase(
     root.proposalWorkspacePort,

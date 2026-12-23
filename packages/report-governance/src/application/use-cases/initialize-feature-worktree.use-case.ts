@@ -22,7 +22,7 @@ export class InitializeFeatureWorktreeUseCase {
         manifest,
         now,
       );
-      const saveResult = await this.reportRepo.save(report, projectRoot);
+      const saveResult = await this.reportRepo.create(report, projectRoot);
       if (!saveResult.success) {
         return { success: false, error: saveResult.error as Error };
       }

@@ -2,7 +2,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-function isInside(root: string, target: string): boolean {
+/** True when `target`, as written, is `root` or below it. */
+export function isInside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return (
     relative !== ".." &&

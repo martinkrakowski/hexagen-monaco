@@ -204,7 +204,6 @@ const nextConfig = {
     "@hexagen/governance",
     "@hexagen/local-llm",
     "@hexagen/messaging",
-    "@hexagen/monaco-orchestration",
     "@hexagen/project-configuration",
     "@hexagen/project-generation",
     "@hexagen/prompt-compiler",

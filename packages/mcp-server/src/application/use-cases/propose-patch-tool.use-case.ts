@@ -1,11 +1,16 @@
 import { isPathInSlice, type ProposalMeta } from "@hexagen/shared";
 import {
   checkGrantWindow,
+  type Grant,
   type GrantCheck,
   type GrantDenialCode,
 } from "../kernel/grant.js";
 import { checkWriteAgainstGrant } from "../kernel/write-grant.js";
-import { checkGrantSignature } from "../kernel/grant-verification.js";
+import {
+  checkGrantProvenance,
+  UNRECORDED_REFUSAL_NOTE,
+  type ProvenanceCheck,
+} from "../kernel/grant-verification.js";
 import { parseUnifiedDiff } from "../kernel/patch.js";
 import type {
   ProposePatchToolInput,
@@ -37,8 +42,10 @@ function isReserved(p: string): boolean {
  * applies it with `git apply -p1`.
  *
  * Checks, in order, each denying before the next runs:
- * 1. the grant has an `id` (otherwise a `grant_missing` record);
- * 2. `checkGrantSignature`, then `checkGrantWindow`;
+ * 1. the grant has an `id` and its signature verifies
+ *    (`checkGrantProvenance`; otherwise a `grant_missing` record, which names
+ *    no grant);
+ * 2. `checkGrantWindow`;
  * 3. the diff parses strictly (symlinks, submodules, binary, odd paths refused);
  * 4. `checkWriteAgainstGrant` for every touched path;
  * 5. the slice: every path inside `slice.paths` and outside `excludes`; a
@@ -63,31 +70,18 @@ export class ProposePatchToolUseCase implements ProposePatchToolPort {
     const sliceResult = await this.workspace.readSlice();
     const slice = sliceResult.success ? sliceResult.value : undefined;
     // The slice id names the cycle; without a slice the caller's id, else a fixed word.
-    const goalId = slice?.id ?? input.goal_id ?? "no-slice";
+    const goalId = slice?.id || input.goal_id || "no-slice";
 
-    // Only a non-empty string can be cited in a trace line.
-    const rawId: unknown = input.grant?.id;
-    const citedId =
-      typeof rawId === "string" && rawId.length > 0 ? rawId : undefined;
-    const deny = (code: GrantDenialCode, reason: string) =>
-      this.deny(input, citedId, goalId, code, reason);
-
-    const grant = input.grant;
-    if (grant === undefined || citedId === undefined) {
-      return deny(
-        "grant_denied",
-        grant === undefined ? "No Grant supplied" : "Grant has no id",
-      );
-    }
-
-    const signatureCheck = await checkGrantSignature(
-      grant,
+    const provenance = await checkGrantProvenance(
+      input.grant,
       this.grantSignaturePort,
     );
-    if (!signatureCheck.allowed) {
-      return deny(signatureCheck.code, signatureCheck.reason);
+    if (!provenance.allowed) {
+      return this.denyUnverified(input, goalId, provenance);
     }
-    const verified = signatureCheck.grant;
+    const verified = provenance.grant;
+    const deny = (code: GrantDenialCode, reason: string) =>
+      this.deny(input, verified, goalId, code, reason);
 
     const windowCheck = checkGrantWindow(verified, this.now());
     if (!windowCheck.allowed) return deny(windowCheck.code, windowCheck.reason);
@@ -282,43 +276,62 @@ export class ProposePatchToolUseCase implements ProposePatchToolPort {
   }
 
   /**
-   * Every denial writes its evidence: a `grant_missing` record when there is no
-   * grant id to cite, otherwise a trace line whose halt_reason is the code.
+   * A call refused before its grant was verified: a `grant_missing` record with
+   * a fixed reason, and nothing the grant claims.
    */
+  private async denyUnverified(
+    input: ProposePatchToolInput,
+    goalId: string,
+    refusal: Extract<ProvenanceCheck, { allowed: false }>,
+  ): Promise<ProposePatchToolResult> {
+    const traced = await this.traceWritePort.appendGrantMissing({
+      tool: PROPOSE_PATCH_TOOL,
+      args: { patch: input.patch },
+      goal_id: goalId,
+      reason: refusal.record,
+      time: this.now().toISOString(),
+    });
+    return {
+      allowed: false,
+      code:
+        refusal.record === "signature not verified"
+          ? refusal.code
+          : "grant_missing",
+      reason: refusal.reason,
+      ...(traced.success
+        ? traced.value?.recorded === false
+          ? { trace_note: UNRECORDED_REFUSAL_NOTE }
+          : {}
+        : { trace_write_error: traced.error.message }),
+    };
+  }
+
+  /** A refusal under a verified grant: a trace line naming that grant. */
   private async deny(
     input: ProposePatchToolInput,
-    grantId: string | undefined,
+    grant: Grant,
     goalId: string,
     code: GrantDenialCode,
     reason: string,
   ): Promise<ProposePatchToolResult> {
     const time = this.now().toISOString();
-    const args = { patch: input.patch };
-    const traced = grantId
-      ? await this.traceWritePort.appendLine({
-          grant_id: grantId,
-          goal_id: goalId,
-          tool_call: {
-            name: PROPOSE_PATCH_TOOL,
-            args,
-            result: { halt_reason: code, reason },
-            time,
-          },
-          halt_reason: code,
-          transaction_ids: [],
-          started_at: time,
-          ended_at: time,
-        })
-      : await this.traceWritePort.appendGrantMissing({
-          tool: PROPOSE_PATCH_TOOL,
-          args,
-          goal_id: goalId,
-          reason,
-          time,
-        });
+    const traced = await this.traceWritePort.appendLine({
+      grant_id: grant.id,
+      goal_id: goalId,
+      tool_call: {
+        name: PROPOSE_PATCH_TOOL,
+        args: { patch: input.patch },
+        result: { halt_reason: code, reason },
+        time,
+      },
+      halt_reason: code,
+      transaction_ids: [],
+      started_at: time,
+      ended_at: time,
+    });
     return {
       allowed: false,
-      code: grantId ? code : "grant_missing",
+      code,
       reason,
       ...(traced.success ? {} : { trace_write_error: traced.error.message }),
     };
