@@ -84,6 +84,14 @@ describe("createServerPathHider", () => {
     expect(hide("see this", true)).toBe("see this");
   });
 
+  it("keeps the end of a path in the repository that a cut text ends with", async () => {
+    const app = await createServerPathHider([], ["/app"]);
+    for (const text of ["see src/app", "see ./ap", "see src/", "see @/app"]) {
+      expect(app(text, true)).toBe(text);
+    }
+    expect(app("see /ap", true)).toBe("see ");
+  });
+
   it("drops it as well when the cut falls inside a character", async () => {
     const dir = "/srv/größe/日本";
     const unicode = await createServerPathHider([dir], []);

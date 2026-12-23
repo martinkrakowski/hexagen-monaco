@@ -25,7 +25,9 @@ const NAME_GOES_ON = "(?![\\p{L}\\p{N}_@+~$-]|\\.[\\p{L}\\p{N}_-])";
  * `src/app`, `./app`, `@/app` or `**` + `/app`. Only for folders whose name may
  * be this short; the working folder of a scan has a random part.
  */
-const PATH_STARTED_EARLIER = "(?<![\\p{L}\\p{N}_.@~*)\\]}$%+])";
+const EARLIER_PATH_CHAR = "[\\p{L}\\p{N}_.@~*)\\]}$%+]";
+const PATH_STARTED_EARLIER = `(?<!${EARLIER_PATH_CHAR})`;
+const ENDS_INSIDE_A_PATH = new RegExp(`${EARLIER_PATH_CHAR}$`, "u");
 
 function escapeForRegExp(text: string): string {
   return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
@@ -81,7 +83,11 @@ function withoutCutPath(cut: string, dirs: readonly string[]): string {
   let drop = 0;
   for (const dir of dirs) {
     for (let length = dir.length; length > drop; length -= 1) {
-      if (text.endsWith(dir.slice(0, length))) {
+      // The same start-of-path rule: `src/app` does not begin `/app`.
+      if (
+        text.endsWith(dir.slice(0, length)) &&
+        !ENDS_INSIDE_A_PATH.test(text.slice(0, -length))
+      ) {
         drop = length;
         break;
       }
