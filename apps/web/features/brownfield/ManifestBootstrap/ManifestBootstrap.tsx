@@ -40,8 +40,9 @@ export function ManifestBootstrap({ payload }: ManifestBootstrapProps) {
         <p className="text-sm text-muted-foreground">
           Creates <code className="font-mono">manifest.yaml</code> from the
           answers you confirmed. You download it and add it to your repository
-          as <code className="font-mono">{MANIFEST_FILE_PATH}</code>; the server
-          keeps no copy.
+          as <code className="font-mono">{MANIFEST_FILE_PATH}</code>. If that
+          file already exists there, this one replaces it. The server keeps no
+          copy.
         </p>
         <p className="text-sm text-muted-foreground">
           <code className="font-mono">layout.yaml</code> is not created here. It

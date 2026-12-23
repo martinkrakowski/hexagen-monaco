@@ -175,8 +175,12 @@ export class EditorWorkspaceMigrationStep implements MigrationStep {
       await this.domainRegistry.isMigrated("editor-workspace");
     if (!isMigratedResult.success || !isMigratedResult.value) return false;
 
-    const workspaceKeys = this.getWorkspaceKeys();
-    return workspaceKeys.length === 0;
+    try {
+      return this.getWorkspaceKeys().length === 0;
+    } catch {
+      // Cannot see whether anything is left, so it is not verified.
+      return false;
+    }
   }
 
   private getWorkspaceKeys(): string[] {

@@ -21,6 +21,13 @@ export type RepairOp =
   | { op: "rename-port"; context: string; from: string; to: string }
   | { op: "rename-context"; from: string; to: string };
 
+/**
+ * Most items accepted in one reviewer output, recognised or not and over all
+ * its arrays. The reviewer may emit 4,000 tokens and the shortest op takes about
+ * a dozen, so an ordinary repair stays well below this.
+ */
+export const MAX_REPAIR_OPS = 500;
+
 /** Loose structural view of an assembled manifest — only the slots ops touch. */
 interface PortSlots {
   [slot: string]: unknown[] | undefined;
@@ -140,6 +147,8 @@ export function extractBracketArrays(text: string): string[] {
 export function parseRepairOps(text: string): {
   ops: RepairOp[];
   rejected: unknown[];
+  /** Set when the text lists more than {@link MAX_REPAIR_OPS} items. */
+  overLimit?: true;
 } {
   const ops: RepairOp[] = [];
   const rejected: unknown[] = [];
@@ -153,6 +162,11 @@ export function parseRepairOps(text: string): {
     }
     if (!Array.isArray(parsed)) continue;
     sawArray = true;
+    // All or nothing: applying the first part of a list would leave edits that
+    // belong together half done.
+    if (ops.length + rejected.length + parsed.length > MAX_REPAIR_OPS) {
+      return { ops: [], rejected: [], overLimit: true };
+    }
     for (const item of parsed) {
       const op = validateOp(item);
       if (op) ops.push(op);

@@ -71,9 +71,9 @@ import { useGithubScan } from "./useGithubScan";
  *  - **No draft is persisted.** A reload starts at the form. The scan is the
  *    input to every later screen and is never stored.
  *
- * The scan route does not forward the linter's findings list today, so a real
- * run reaches the findings screen's "no findings list" arm and stops there.
- * That arm is the honest one; the count is never assumed to be zero.
+ * The route sends the linter's findings list, or says why there is none (not
+ * collected, unusable, too long). Without a list the findings screen states the
+ * reason and stops there; the count is never assumed to be zero.
  *
  * ## Cancelling is not failing
  *
@@ -92,6 +92,14 @@ const NEXT_STEP_NOTE =
 /** Added when the scan carried no readable findings, so the end is no surprise. */
 const NO_FINDINGS_NOTE =
   "This scan came back without a findings list, so the findings step will say so and stop there.";
+
+/** The same, for a list the page will not show. */
+const TOO_MANY_FINDINGS_NOTE =
+  "This scan found more findings than this page can show, so the findings step will say so and stop there. Use the hexagen CLI in your repository to work through them.";
+
+/** Copy shown when the layout was cut, so no package list can be read from it. */
+const LAYOUT_TOO_LARGE_NOTE =
+  "The layout of this repository is too large for this page, so only its beginning is shown and it cannot be confirmed here. Another scan would end the same way. Run hexagen scan in your repository to confirm the layout there.";
 
 /** Copy shown when the run finished but there is nothing to ratify. */
 const NO_REPORT_NOTE =
@@ -113,11 +121,25 @@ function hasUsableReport(outcome: ProjectScanResponse | null): boolean {
   );
 }
 
+/**
+ * A cut layout names no packages, so Continue would lead to a layout step that
+ * cannot be finished.
+ */
+function canRatifyOutcome(outcome: ProjectScanResponse | null): boolean {
+  return hasUsableReport(outcome) && outcome?.layoutTooLarge !== true;
+}
+
 function resultNoteFor(outcome: ProjectScanResponse | null): string {
   if (outcome === null || !hasUsableReport(outcome)) return NO_REPORT_NOTE;
-  return readScanFindings(outcome.findings).kind === "collected"
-    ? NEXT_STEP_NOTE
-    : `${NEXT_STEP_NOTE} ${NO_FINDINGS_NOTE}`;
+  if (!canRatifyOutcome(outcome)) return LAYOUT_TOO_LARGE_NOTE;
+  switch (readScanFindings(outcome.findings).kind) {
+    case "collected":
+      return NEXT_STEP_NOTE;
+    case "too-many":
+      return `${NEXT_STEP_NOTE} ${TOO_MANY_FINDINGS_NOTE}`;
+    default:
+      return `${NEXT_STEP_NOTE} ${NO_FINDINGS_NOTE}`;
+  }
 }
 
 /**
@@ -307,7 +329,7 @@ export function GithubScanPage() {
     setNotice(null);
   }, [foldEvents, reset]);
 
-  const canRatify = run.phase === "complete" && hasUsableReport(run.outcome);
+  const canRatify = run.phase === "complete" && canRatifyOutcome(run.outcome);
 
   /** The one place this page raises `SCAN_COMPLETE`: an explicit press. */
   const continueToRatification = useCallback(() => {

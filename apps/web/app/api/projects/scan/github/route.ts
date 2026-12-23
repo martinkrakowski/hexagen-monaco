@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import { NextRequest, NextResponse } from "next/server";
 import { safeParseScanEnvelope } from "@hexagen/shared";
 import { guardMutation } from "@/lib/request-guards";
@@ -13,6 +14,10 @@ import {
   hexagenScanArgv,
   resolveHexagenBin,
 } from "@/lib/project-scan/hexagen-bin";
+import {
+  removeInstalledPackages,
+  scanChildEnv,
+} from "@/lib/project-scan/scan-child";
 import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
 import {
   MAX_PROJECT_NAME_CHARS,
@@ -21,6 +26,7 @@ import {
   MAX_SCAN_REPORT_CHARS,
   SCAN_TIMEOUT_MS,
 } from "@/lib/project-scan/limits";
+import { forwardScanFindings } from "@/lib/project-scan/scan-findings";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
 import {
   cloneRepository,
@@ -542,6 +548,16 @@ async function runHexagenScan(
     };
   }
 
+  try {
+    await removeInstalledPackages(repoDir);
+  } catch {
+    return {
+      ok: false,
+      code: "scan_could_not_run",
+      detail: "the cloned folder could not be prepared for the scan",
+    };
+  }
+
   const { file, args } = hexagenScanArgv(bin, repoDir);
   let stdout = "";
   let exitCode: number | string | null = 0;
@@ -551,13 +567,7 @@ async function runHexagenScan(
       cwd: repoDir,
       timeout: SCAN_TIMEOUT_MS,
       maxBuffer: MAX_SCAN_STDIO_BYTES,
-      // Not `process.env`: the CLI has no business seeing this server's
-      // secrets, and the clone step already established that discipline.
-      env: {
-        PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
-        HOME: repoDir,
-        NODE_ENV: process.env.NODE_ENV ?? "production",
-      },
+      env: scanChildEnv(repoDir),
     });
     stdout = result.stdout;
   } catch (error) {
@@ -592,22 +602,26 @@ async function runHexagenScan(
     };
   }
 
+  const layout = envelope?.layout ?? null;
+  // The linter may resolve links, so the checkout can go by two names.
+  const resolvedDir = await realpath(repoDir).catch(() => repoDir);
+
   return {
     ok: true,
     result: {
       verdict,
       exitCode: typeof exitCode === "number" ? exitCode : null,
       projectName,
-      layoutExcerpt: clip(
-        envelope?.layout ?? null,
-        MAX_SCAN_LAYOUT_EXCERPT_CHARS,
-      ),
+      layoutExcerpt: clip(layout, MAX_SCAN_LAYOUT_EXCERPT_CHARS),
+      layoutTooLarge:
+        layout !== null && layout.length > MAX_SCAN_LAYOUT_EXCERPT_CHARS,
       filesScanned: envelope?.filesScanned ?? null,
       reportMarkdown: clip(
         envelope?.reportMarkdown ?? null,
         MAX_SCAN_REPORT_CHARS,
       ),
       errorMessage: clip(envelope?.error ?? null, MAX_SCAN_ERROR_CHARS),
+      findings: forwardScanFindings(envelope?.findings, [resolvedDir, repoDir]),
     },
   };
 }
@@ -617,6 +631,8 @@ interface EnvelopeFields {
   filesScanned: number | null;
   reportMarkdown: string | null;
   error: string | null;
+  /** Not covered by the envelope schema. `forwardScanFindings` reads it. */
+  findings: unknown;
 }
 
 /**
@@ -646,6 +662,7 @@ function readEnvelope(stdout: string): EnvelopeFields | null {
     filesScanned: parsed.data.filesScanned ?? null,
     reportMarkdown: parsed.data.reportMarkdown ?? null,
     error: parsed.data.error ?? null,
+    findings: parsed.data.findings,
   };
 }
 

@@ -13,6 +13,7 @@ import {
 } from "../../../../domain/manifest/dedupe-adapter-names";
 import { countManifestEntities } from "../../../../domain/manifest/count-manifest-entities";
 import {
+  MAX_REPAIR_OPS,
   parseRepairOps,
   applyManifestOps,
   type ManifestObject,
@@ -180,7 +181,9 @@ export async function runStage7Repair({
 
     if (ops.length === 0) {
       callbacks?.onChunk?.(
-        "Stage 7 · Repair proposed no actionable edits — keeping the original manifest",
+        parsedOps.overLimit
+          ? `Stage 7 · Repair proposed more than ${MAX_REPAIR_OPS} edits — keeping the original manifest`
+          : "Stage 7 · Repair proposed no actionable edits — keeping the original manifest",
       );
       callbacks?.onChunk?.(
         `Stage 7 · (diagnostic) output began: ${outputSnippet}`,

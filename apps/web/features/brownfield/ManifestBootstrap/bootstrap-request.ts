@@ -145,6 +145,20 @@ export const UNREACHABLE_FAILURE: BootstrapFailure = {
   hint: `Check your connection and try again. ${ANSWERS_KEPT}`,
 };
 
+/**
+ * How long the page waits. The route gives itself 30 seconds and answers 504
+ * when the CLI runs out of its share, so this only ends a wait nobody will
+ * answer: a dropped connection or a stalled proxy.
+ */
+export const BOOTSTRAP_CLIENT_TIMEOUT_MS = 45_000;
+
+/** The page stopped waiting. */
+export const NO_ANSWER_FAILURE: BootstrapFailure = {
+  title: "The server did not answer in time",
+  detail: `The page waited ${BOOTSTRAP_CLIENT_TIMEOUT_MS / 1_000} seconds and stopped the request.`,
+  hint: `Check your connection and try again. ${ANSWERS_KEPT}`,
+};
+
 /** A 200 whose body holds no manifest. */
 export const UNEXPECTED_RESPONSE_FAILURE: BootstrapFailure = {
   title: "The server returned an unexpected response",

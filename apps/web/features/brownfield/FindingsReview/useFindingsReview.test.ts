@@ -6,12 +6,13 @@
  * bypassed, that a new scan replaces the rows without crashing on an inline
  * literal, and that decisions restored one render late are not discarded.
  */
+import { useState } from "react";
 import { describe, it, expect, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 
 import type { ScanFindings } from "@/lib/project-scan/types";
 import { useFindingsReview } from "./useFindingsReview";
-import type { BrownfieldBaselineDraft } from "./baseline-draft";
+import { findingKey, type BrownfieldBaselineDraft } from "./baseline-draft";
 
 const NOW = new Date("2026-08-20T12:00:00.000Z");
 
@@ -91,6 +92,55 @@ describe("useFindingsReview", () => {
 
     rerender({ ratifiedKeys: [key] });
     expect(result.current.rows[0].baselined).toBe(true);
+  });
+
+  describe("inside a host that hands the reported keys back", () => {
+    /** What both pages do: store the keys, pass a new array down. */
+    function renderHosted() {
+      return renderHook(() => {
+        const [keys, setKeys] = useState<string[] | null>(null);
+        const review = useFindingsReview({
+          findings: collected(),
+          ratifiedKeys: keys,
+          onDraftChange: (draft) => setKeys(draft.entries.map(findingKey)),
+          now: NOW,
+        });
+        return { review, setKeys };
+      });
+    }
+
+    it("keeps a typed reason and expiry while another row is edited", () => {
+      const { result } = renderHosted();
+      const [first, second] = result.current.review.rows.map((row) => row.key);
+
+      act(() => result.current.review.toggleBaselined(first, true));
+      act(() => result.current.review.changeReason(first, "predates adoption"));
+      act(() => result.current.review.changeExpires(first, "2027-01-31"));
+      act(() => result.current.review.toggleBaselined(second, true));
+      act(() => result.current.review.changeReason(second, "vendor code"));
+
+      expect(
+        result.current.review.rows.map((row) => [row.reason, row.expires]),
+      ).toEqual([
+        ["predates adoption", "2027-01-31"],
+        ["vendor code", ""],
+      ]);
+      expect(result.current.review.canRatify).toBe(true);
+    });
+
+    it("still replays keys the host brings in from elsewhere", () => {
+      const { result } = renderHosted();
+      const [first, second] = result.current.review.rows.map((row) => row.key);
+      act(() => result.current.review.toggleBaselined(first, true));
+      act(() => result.current.review.changeReason(first, "predates adoption"));
+
+      act(() => result.current.setKeys([second]));
+
+      expect(result.current.review.rows.map((row) => row.baselined)).toEqual([
+        false,
+        true,
+      ]);
+    });
   });
 
   it("reports every edit to the draft seam as a projected baseline", () => {
