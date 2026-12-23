@@ -1,3 +1,4 @@
+import { BOUNDED_CONTEXT_TYPES } from "@hexagen/shared";
 import type { TransactionManagerPort } from "@hexagen/transaction-system";
 
 /**
@@ -102,6 +103,22 @@ export function validateContextName(name: string): {
   }
 
   return { valid: errors.length === 0, errors };
+}
+
+/**
+ * The one copy of create-context's input rules: the type must be a known
+ * bounded-context type and the name must pass validateContextName.
+ * Returns the refusal message, or null when both are acceptable.
+ */
+export function contextInputRefusal(
+  type: string | undefined,
+  name: string,
+): string | null {
+  if (!type || !(BOUNDED_CONTEXT_TYPES as readonly string[]).includes(type)) {
+    return `type must be one of: ${BOUNDED_CONTEXT_TYPES.join(", ")}`;
+  }
+  const validation = validateContextName(name);
+  return validation.valid ? null : validation.errors.join("; ");
 }
 
 /**
