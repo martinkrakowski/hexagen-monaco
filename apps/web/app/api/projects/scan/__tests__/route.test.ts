@@ -1,14 +1,22 @@
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
-import { ANON_SESSION_COOKIE } from "../../../../../lib/anon-session";
-import { getQuotaStore, QUOTA_LIMITS } from "../../../../../lib/quota-store";
+import { TEST_SUB_COOKIE } from "../../../../../test-support/signed-in";
+import {
+  getQuotaStore,
+  DEFAULT_USER_LIMITS,
+} from "../../../../../lib/quota-store";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
 import {
   MAX_PROJECT_NAME_CHARS,
   MAX_SCAN_REQUEST_BYTES,
 } from "@/lib/project-scan/limits";
 
+vi.mock(
+  "next-auth/jwt",
+  async () =>
+    (await import("../../../../../test-support/signed-in")).signedInJwt,
+);
 const scanZip = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/project-scan/cli-hexagen-scan.adapter", () => ({
@@ -39,7 +47,7 @@ async function postForm(fields: {
   zip?: File;
   origin?: string;
   contentLength?: string;
-  /** Anonymous-session cookie value; omit to arrive as a fresh visitor. */
+  /** Signed-in account; omit for a new one. */
   sid?: string;
   onFormData?: () => void;
 }): Promise<Response> {
@@ -56,7 +64,7 @@ async function postForm(fields: {
   } as FormData;
   const headers = new Headers();
   if (fields.origin) headers.set("origin", fields.origin);
-  if (fields.sid) headers.set("cookie", `${ANON_SESSION_COOKIE}=${fields.sid}`);
+  if (fields.sid) headers.set("cookie", `${TEST_SUB_COOKIE}=${fields.sid}`);
   if (fields.contentLength !== undefined) {
     headers.set("content-length", fields.contentLength);
   }
@@ -299,28 +307,22 @@ describe("POST /api/projects/scan — free-tier scan quota", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it("mints the anon-session cookie the daily cap is keyed on", async () => {
-    const res = await postForm({ name: "Demo", zip: dummyZip() });
-    assert.equal(res.status, 200);
-    assert.ok(res.headers.get("set-cookie")?.includes(ANON_SESSION_COOKIE));
-  });
-
   it("charges exactly one scan per successful request", async () => {
     const sid = "11111111-1111-4111-8111-111111111111";
     const store = getQuotaStore();
 
     await postForm({ name: "Demo", zip: dummyZip(), sid });
-    assert.equal(store.peek(sid, "scan").used, 1);
+    assert.equal(store.peek(`user:${sid}`, "scan").used, 1);
 
     await postForm({ name: "Demo", zip: dummyZip(), sid });
-    assert.equal(store.peek(sid, "scan").used, 2);
+    assert.equal(store.peek(`user:${sid}`, "scan").used, 2);
   });
 
   it("does not charge a scan that failed validation", async () => {
     const sid = "22222222-2222-4222-8222-222222222222";
     const res = await postForm({ zip: dummyZip(), sid }); // no name
     assert.equal(res.status, 400);
-    assert.equal(getQuotaStore().peek(sid, "scan").used, 0);
+    assert.equal(getQuotaStore().peek(`user:${sid}`, "scan").used, 0);
   });
 
   it("does not charge a cross-origin request the guard already rejected", async () => {
@@ -332,13 +334,14 @@ describe("POST /api/projects/scan — free-tier scan quota", () => {
       origin: "https://evil.example",
     });
     assert.equal(res.status, 403);
-    assert.equal(getQuotaStore().peek(sid, "scan").used, 0);
+    assert.equal(getQuotaStore().peek(`user:${sid}`, "scan").used, 0);
   });
 
   it("429s once the daily cap is spent, without running the CLI", async () => {
     const sid = "44444444-4444-4444-8444-444444444444";
     const store = getQuotaStore();
-    for (let i = 0; i < QUOTA_LIMITS.scan; i++) store.consume(sid, "scan");
+    for (let i = 0; i < DEFAULT_USER_LIMITS.scan; i++)
+      store.consume(`user:${sid}`, "scan");
 
     const res = await postForm({ name: "Demo", zip: dummyZip(), sid });
     assert.equal(res.status, 429);
@@ -351,7 +354,10 @@ describe("POST /api/projects/scan — free-tier scan quota", () => {
     assert.match(body.error, /daily limit/i);
 
     // The refusal must not have counted an 11th scan.
-    assert.equal(store.peek(sid, "scan").used, QUOTA_LIMITS.scan);
+    assert.equal(
+      store.peek(`user:${sid}`, "scan").used,
+      DEFAULT_USER_LIMITS.scan,
+    );
   });
 });
 

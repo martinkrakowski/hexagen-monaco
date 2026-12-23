@@ -4,9 +4,14 @@ import { NextRequest } from "next/server";
 import { ok, err } from "@hexagen/shared";
 import type { LLMProviderPort } from "@hexagen/agentic-interaction";
 
+vi.mock(
+  "next-auth/jwt",
+  async () =>
+    (await import("../../../../../test-support/signed-in")).signedInJwt,
+);
 // Mock the route's LLM boundary (provider wiring + server-key resolution) and
-// the session boundary; the rate limiter and the free-tier quota store run for
-// real (the quota store is in-memory under test).
+// the session boundary; the rate limiter and the daily-limit store run for
+// real (the store is in-memory under test).
 vi.mock("@/lib/wire.shared", () => ({
   createLLMProvider: vi.fn(),
   resolveWebLlmApiKey: vi.fn(),
@@ -149,9 +154,6 @@ describe("POST /api/plan/extract-decisions", () => {
       body.decisions,
       "## Decisions\n\n- adopt hexagonal core",
     );
-
-    // Anonymous free-tier call: the quota gate mints a session cookie.
-    assert.match(res.headers.get("set-cookie") ?? "", /./);
 
     assert.strictEqual(complete.mock.calls.length, 1);
     const request = complete.mock.calls[0][0];
