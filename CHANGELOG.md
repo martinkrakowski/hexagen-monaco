@@ -9,6 +9,10 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
+## Unreleased
+
+`hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings.
+
 ## 0.20.0
 
 Exit codes are unchanged, and JSON output only gained the key `protectedRoot`. A project that passes with 0.19.0 passes with this version. An existing project gets no changed file unless it sets the new manifest key.

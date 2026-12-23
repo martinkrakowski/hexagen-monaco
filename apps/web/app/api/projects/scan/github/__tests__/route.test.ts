@@ -8,6 +8,7 @@ import {
   MAX_SCAN_LAYOUT_EXCERPT_CHARS,
   MAX_SCAN_REPORT_CHARS,
 } from "@/lib/project-scan/limits";
+import { scanChildEnv } from "@/lib/project-scan/scan-child";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
 import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
 import { readDetectedPackages } from "../../../../../../features/brownfield/BrownfieldFlow/scan-artifacts";
@@ -22,6 +23,9 @@ const cloneRepository = vi.hoisted(() => vi.fn());
 const preflightRepository = vi.hoisted(() => vi.fn());
 const cleanup = vi.hoisted(() => vi.fn(async () => {}));
 const resolveHexagenBin = vi.hoisted(() => vi.fn(() => null as string | null));
+const removeInstalledPackages = vi.hoisted(() =>
+  vi.fn(async (_scanDir: string) => {}),
+);
 const execFileMock = vi.hoisted(() =>
   vi.fn(
     (
@@ -70,6 +74,12 @@ vi.mock("@/lib/project-scan/hexagen-bin", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/project-scan/hexagen-bin")>();
   return { ...actual, resolveHexagenBin };
+});
+
+vi.mock("@/lib/project-scan/scan-child", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/project-scan/scan-child")>();
+  return { ...actual, removeInstalledPackages };
 });
 
 vi.mock("@/lib/monorepo-root", () => ({
@@ -456,6 +466,39 @@ describe("NDJSON stream", () => {
         (frame) => frame.type === "stage-complete" && frame.stage === 0,
       ),
     );
+  });
+
+  it("prepares the clone and starts the CLI in a fixed environment", async () => {
+    resolveHexagenBin.mockReturnValue("/opt/hexagen/bin/hexagen");
+    execFileMock.mockClear();
+    removeInstalledPackages.mockClear();
+
+    await frames(await postJson(VALID_BODY, { sid: freshSid() }));
+
+    const repoDir = "/tmp/hexagen-clone-test/repo";
+    assert.deepEqual(removeInstalledPackages.mock.calls, [[repoDir]]);
+    assert.equal(execFileMock.mock.calls.length, 1);
+    const options = execFileMock.mock.calls[0]![2] as { env: unknown };
+    assert.deepEqual(options.env, scanChildEnv(repoDir));
+    assert.ok(
+      removeInstalledPackages.mock.invocationCallOrder[0]! <
+        execFileMock.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("does not start the CLI when the clone cannot be prepared", async () => {
+    resolveHexagenBin.mockReturnValue("/opt/hexagen/bin/hexagen");
+    execFileMock.mockClear();
+    removeInstalledPackages.mockRejectedValueOnce(new Error("EACCES"));
+
+    const parsed = await frames(
+      await postJson(VALID_BODY, { sid: freshSid() }),
+    );
+
+    const last = parsed[parsed.length - 1];
+    assert.equal(last.type, "error");
+    assert.equal(last.code, "scan_could_not_run");
+    assert.equal(execFileMock.mock.calls.length, 0);
   });
 
   describe("the findings list", () => {

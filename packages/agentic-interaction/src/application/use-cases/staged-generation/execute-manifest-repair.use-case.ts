@@ -18,6 +18,19 @@ import {
 
 const STAGE_NUMBER = 7;
 
+/**
+ * Longest reviewer output read, in characters. The request asks for at most
+ * 4,000 tokens; this leaves 25 characters for each, far above what an op-list
+ * needs, indentation included.
+ */
+export const MAX_REPAIR_OUTPUT_CHARS = 100_000;
+
+function outputTooLongError(): Error {
+  return new Error(
+    `Manifest repair output is too long (exceeds ${MAX_REPAIR_OUTPUT_CHARS.toLocaleString("en-US")} characters).`,
+  );
+}
+
 /** Drop markdown code fences if the model wrapped the op-list in them. */
 function stripCodeFences(text: string): string {
   return text
@@ -100,12 +113,21 @@ export class ExecuteManifestRepairUseCase {
       let fullResponse = "";
       let streamError: unknown = null;
       let chunkCount = 0;
+      let isTooLong = false;
 
       try {
         const stream = this.reviewerPort.streamStructuredRequest(request);
         for await (const result of stream) {
           if (!result.success) {
             streamError = result.error;
+            break;
+          }
+          if (
+            fullResponse.length + result.value.length >
+            MAX_REPAIR_OUTPUT_CHARS
+          ) {
+            isTooLong = true;
+            abortController.abort();
             break;
           }
           fullResponse += result.value;
@@ -115,6 +137,8 @@ export class ExecuteManifestRepairUseCase {
           }
         }
       } catch (thrownError) {
+        // Closing the stream may itself throw once the request is aborted.
+        if (isTooLong) return err(outputTooLongError());
         if (isTimedOut) {
           return err(
             stageTimeoutError("Manifest repair", STAGE_ATTEMPT_TIMEOUT_MS),
@@ -131,6 +155,10 @@ export class ExecuteManifestRepairUseCase {
       } finally {
         clearTimeout(timeoutHandle);
       }
+
+      // Not retried, like a timeout: the same prompt gives the same kind of
+      // output. The caller keeps the original manifest.
+      if (isTooLong) return err(outputTooLongError());
 
       if (streamError) {
         if (isTimedOut) {

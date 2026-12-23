@@ -4,12 +4,13 @@
  * Only the subprocess is faked — temp dir, zip unpack, artifact reads, and
  * cleanup run against the real filesystem.
  */
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
 import { CliHexagenScanAdapter } from "../cli-hexagen-scan.adapter";
+import { removeInstalledPackages, scanChildEnv } from "../scan-child";
 // NOT os.tmpdir(): staging moved under the application root so that
 // `hexagen scan` can walk up from `--root` and find hexagen-lint. Asserting
 // against the helper rather than a literal keeps this test honest about WHERE
@@ -20,6 +21,14 @@ import {
   MAX_SCAN_REPORT_CHARS,
   SCAN_TIMEOUT_MS,
 } from "../limits";
+
+vi.mock("../scan-child", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../scan-child")>();
+  return {
+    ...actual,
+    removeInstalledPackages: vi.fn(actual.removeInstalledPackages),
+  };
+});
 
 const ROOT = "/repo/root";
 const CLI = "/repo/packages/sync/dist/cli.js";
@@ -46,7 +55,12 @@ function adapter(
   execFileAsync: (
     file: string,
     args: readonly string[],
-    options: { cwd: string; timeout: number; maxBuffer: number },
+    options: {
+      cwd: string;
+      timeout: number;
+      maxBuffer: number;
+      env: NodeJS.ProcessEnv;
+    },
   ) => Promise<{ stdout: string; stderr: string }>,
 ) {
   return new CliHexagenScanAdapter(ROOT, execFileAsync, () => CLI, NODE);
@@ -84,6 +98,50 @@ describe("CliHexagenScanAdapter", () => {
       rootFlag.startsWith(path.join(scanWorkspaceBaseDir(), "hexagen-scan-")),
     );
     assert.equal(call.args[0], CLI);
+  });
+
+  it("starts the CLI without the project's packages, in a fixed environment", async () => {
+    const zip = await zipBuffer({
+      "package.json": "{}",
+      "node_modules/a/package.json": "{}",
+    });
+    let present: string[] = [];
+    let env: NodeJS.ProcessEnv | null = null;
+    let cwd = "";
+    const inst = adapter(async (_f, _args, opts) => {
+      cwd = opts.cwd;
+      env = opts.env;
+      present = await readdir(opts.cwd);
+      return { stdout: "", stderr: "" };
+    });
+
+    await inst.scanZip({ zip, projectName: "Demo" });
+
+    assert.deepEqual(present, ["package.json"]);
+    assert.deepEqual(env, scanChildEnv(cwd));
+  });
+
+  it("does not start the CLI when the folder cannot be prepared", async () => {
+    vi.mocked(removeInstalledPackages).mockRejectedValueOnce(
+      new Error("EACCES"),
+    );
+    let started = 0;
+    const inst = adapter(async () => {
+      started += 1;
+      return { stdout: "", stderr: "" };
+    });
+
+    const outcome = await inst.scanZip({
+      zip: await zipBuffer({ "package.json": "{}" }),
+      projectName: "Demo",
+    });
+
+    assert.equal(outcome.kind, "scanned");
+    assert.equal(
+      outcome.kind === "scanned" ? outcome.result.verdict : "",
+      "could-not-run",
+    );
+    assert.equal(started, 0);
   });
 
   it("classifies exit 0 as pass and reads a layout excerpt", async () => {

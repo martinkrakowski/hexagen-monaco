@@ -13,30 +13,10 @@ import { logger } from "../../../lib/structured-logger";
 /**
  * Where scan workspaces live — and why that is deliberately NOT `os.tmpdir()`.
  *
- * `hexagen scan` does not check anything by itself: it shells out to a second
- * binary, `hexagen-lint`, and `resolveArchLinterBin` (packages/sync) finds that
- * binary by walking UP from the directory being scanned, looking for
- * `node_modules/.bin/hexagen-lint` or `node_modules/@hexagen{,-monaco}/arch-linter`
- * at each level. There is no PATH fallback and no env override — the walk is the
- * whole contract.
- *
- * A workspace created under `os.tmpdir()` therefore produces the walk
- * `/tmp/hexagen-scan-xxxx` -> `/tmp` -> `/`, which terminates without ever
- * passing the application root. In the container that is `/app`, so
- * `/app/node_modules` — the only `node_modules` in the image — is never even
- * looked at. The scan still runs, still writes `layout.yaml` and a report, and
- * still returns `findings.collected: false` with
- * `failureReason: "hexagen-lint binary was not found"`: a scan that checks
- * nothing while reporting success-shaped output.
- *
- * The fix is to put the workspace somewhere whose PARENT CHAIN reaches that
- * `node_modules`. `<appRoot>/.scan-workspaces/hexagen-scan-xxxx` walks
- * `.../hexagen-scan-xxxx` -> `<appRoot>/.scan-workspaces` -> `<appRoot>`, and
- * `<appRoot>/node_modules` is checked at the third step.
- *
- * Deliberately NOT done here: changing the resolver. `@hexagen/sync` is a
- * published package and its resolution order is a contract shared with generated
- * projects; a PATH fallback there would be a different (and much wider) change.
+ * They live under the application root,
+ * `<appRoot>/.scan-workspaces/hexagen-scan-xxxx`. `hexagen scan` runs the
+ * `hexagen-lint` installed with the CLI, so where the workspace is does not
+ * choose the linter.
  *
  * Two consequences of leaving the OS temp directory that callers must respect:
  *
@@ -321,10 +301,6 @@ let lastReportedDegrade: string | null = null;
  *  1. This function logs at ERROR the first time it degrades, naming the
  *     directories it rejected and the override that would fix it. That line is
  *     the intended alert; `os.tmpdir()` never appears here without it.
- *  2. Failing that, the scan itself still reports the consequence: the envelope
- *     comes back `findings.collected: false` with
- *     `failureReason: "hexagen-lint binary was not found"`, which is exactly the
- *     production symptom this module was written to remove.
  *
  * The log is best-effort by design (`logger` is silent under `NODE_ENV=test`);
  * assert on {@link resolveScanWorkspaceBase} instead of on the log.
@@ -335,7 +311,7 @@ export function scanWorkspaceBaseDir(): string {
     if (base.degradedReason !== lastReportedDegrade) {
       lastReportedDegrade = base.degradedReason;
       logger.error(
-        "Scan workspaces fell back to the OS temp directory. `hexagen scan` resolves hexagen-lint by walking up from the scanned directory, and that walk cannot reach the application's node_modules from there — every scan will report findings.collected=false.",
+        "Scan workspaces fell back to the OS temp directory, outside the application root.",
         {
           fallbackDir: base.dir,
           rejected: base.degradedReason,
