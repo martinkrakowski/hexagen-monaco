@@ -122,9 +122,16 @@ export function assertSafeZipEntry(destRoot: string, entryName: string): void {
   }
 }
 
+/**
+ * Folders that belong to the machine a project came from, not to its source.
+ * They are left out at any depth, whatever their case.
+ */
+const LEFT_OUT = new Set(["node_modules", ".git"]);
+
 function shouldSkipEntry(name: string): boolean {
   const posix = name.replace(/\\/g, "/");
   return (
+    posix.split("/").some((part) => LEFT_OUT.has(part.toLowerCase())) ||
     posix.startsWith("__MACOSX/") ||
     posix.endsWith("/.DS_Store") ||
     posix === ".DS_Store"
