@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import {
   checkCrossLayerRelativeImport,
   checkNodeBuiltinInLayer,
+  checkNpmPackageInApplication,
   checkNpmPackageInDomain,
   detectLayer,
   isDomainPackageAllowed,
@@ -20,6 +21,7 @@ import {
   npmPackageNameOf,
   resolveFileHexagonalLayer,
   resolveRelativeImportPath,
+  type ApplicationPackageInput,
 } from "../src/layer-purity-violation.js";
 
 const SCOPE = "@acme";
@@ -317,6 +319,60 @@ describe("checkNpmPackageInDomain", () => {
         checkNpmPackageInDomain({ ...base, moduleSpecifier: spec }),
         null,
         spec,
+      );
+    }
+  });
+});
+
+describe("checkNpmPackageInApplication", () => {
+  const base = { contextName: "billing", scope: SCOPE };
+
+  it("flags a package, and names the application layer's fix", () => {
+    const v = checkNpmPackageInApplication({
+      ...base,
+      moduleSpecifier: "@octokit/rest/dist/index.js",
+    });
+    assert.equal(v?.rule, "npm-package-in-application");
+    assert.match(v!.detail, /npm package '@octokit\/rest'/);
+    assert.match(v!.detail, /application\/ports\/out/);
+  });
+
+  it("skips granted packages, workspace packages, builtins and relative imports", () => {
+    const allowlist = [
+      { package: "billing", allowed_packages: ["js-yaml"] },
+      { package: "*", allowed_packages: ["zod"] },
+      { package: "shipping", allowed_packages: ["jsonrepair"] },
+    ];
+    const flagged = [
+      "js-yaml/dist/js-yaml.mjs",
+      "zod",
+      "@acme/shared/server",
+      "node:fs",
+      "fs",
+      "./x.js",
+      "jsonrepair",
+    ].filter((moduleSpecifier) =>
+      checkNpmPackageInApplication({ ...base, moduleSpecifier, allowlist }),
+    );
+    assert.deepEqual(flagged, ["jsonrepair"]);
+  });
+
+  it("grants nothing for an allow-list of the wrong shape", () => {
+    for (const allowlist of [
+      [{ package: "billing", allowed_packages: "not-zod" }],
+      [{ package: "billing", allowed_packages: "zod" }],
+      [{ package: "billing", allowed_packages: { zod: true } }],
+      [{ package: "billing" }, null, "zod"],
+      { package: "billing", allowed_packages: ["zod"] },
+      "zod",
+    ]) {
+      const input = { ...base, moduleSpecifier: "zod", allowlist };
+      assert.equal(
+        checkNpmPackageInApplication(
+          input as unknown as ApplicationPackageInput,
+        )?.rule,
+        "npm-package-in-application",
+        JSON.stringify(allowlist),
       );
     }
   });

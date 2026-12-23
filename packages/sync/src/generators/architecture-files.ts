@@ -4,6 +4,7 @@ import yaml from "js-yaml";
 import { HEXAGEN_GENERATOR_NAME } from "@hexagen/project-configuration";
 import type { SyncConfig } from "../config.js";
 import { safeWriteFileAtomic, isInScope } from "../fs-utils.js";
+import { assertInside, mkdirInside } from "../path-containment.js";
 import {
   createEmptyResult,
   recordWriteStatus,
@@ -272,9 +273,12 @@ async function writeManifestIfFreshExternal(
   // PR-B1 (RCA #4): this is a deliberate raw write (not safeWriteFileAtomic),
   // so it must journal itself. The exists-check above guarantees the file is
   // fresh — pre-image is null (a create), rolled back by unlinking.
+  // The location is checked before the journal entry: a rollback must only see
+  // files of this workspace.
+  await assertInside(config.workspaceRoot, manifestPath);
   config.journal?.recordWrite(manifestPath, null);
-  await fs.mkdir(archDir, { recursive: true });
-  await fs.writeFile(manifestPath, content, { encoding: "utf8" });
+  await mkdirInside(config.workspaceRoot, archDir);
+  await fs.writeFile(manifestPath, content, { encoding: "utf8", flag: "wx" });
 
   config.logger.info(`created ${relative}`);
   if (report)
