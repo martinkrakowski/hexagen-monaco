@@ -1,8 +1,6 @@
-import { execFileSync } from "node:child_process";
-import {
-  archLinterCommand,
-  resolveArchLinterBin,
-} from "../../arch-linter-bin.js";
+import { spawnSync } from "node:child_process";
+import { resolveToolLinterBin } from "../../arch-linter-bin.js";
+import { resolveLinterTimeoutMs } from "../../linter.js";
 import type { DriftSummary, LintCollector } from "./types.js";
 
 function empty(collected: boolean, failureReason?: string): DriftSummary {
@@ -16,47 +14,55 @@ function empty(collected: boolean, failureReason?: string): DriftSummary {
   };
 }
 
+/** Same ceiling on captured linter stdout as `hexagen scan`. */
+const LINT_STDOUT_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Run the `hexagen-lint` installed with this CLI against `workspaceRoot`, as
+ * `hexagen scan` does: the package's `.js` entry on the current Node, no shell.
+ */
 export function createSpawnLintCollector(workspaceRoot: string): LintCollector {
   return {
     collect() {
-      const bin = resolveArchLinterBin(workspaceRoot);
+      const bin = resolveToolLinterBin();
       if (bin === null) {
         return empty(false, "hexagen-lint binary was not found");
       }
-      const command = archLinterCommand(bin);
-      try {
-        const output = execFileSync(command, ["--json", "--ratchet"], {
+      const result = spawnSync(
+        process.execPath,
+        [bin, "--root", workspaceRoot, "--json", "--ratchet"],
+        {
           cwd: workspaceRoot,
           encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-          timeout: 120_000,
-          shell: process.platform === "win32",
-        });
-        return parseLintJson(output);
-      } catch (error) {
-        const err = error as {
-          stdout?: string;
-          status?: number;
-          message?: string;
-          code?: string;
-        };
-        if (typeof err.stdout === "string" && err.stdout.trim()) {
-          try {
-            return parseLintJson(err.stdout);
-          } catch (parseError) {
-            return empty(
-              false,
-              `hexagen-lint output was not valid JSON: ${
-                (parseError as Error).message
-              }`,
-            );
-          }
-        }
-        const reason =
-          err.code === "ETIMEDOUT"
+          stdio: ["ignore", "pipe", "ignore"],
+          maxBuffer: LINT_STDOUT_MAX_BYTES,
+          timeout: resolveLinterTimeoutMs(),
+        },
+      );
+      if (result.error) {
+        const code = (result.error as NodeJS.ErrnoException).code;
+        return empty(
+          false,
+          code === "ETIMEDOUT"
             ? "hexagen-lint timed out"
-            : (err.message ?? "hexagen-lint failed to start");
-        return empty(false, reason);
+            : code === "ENOBUFS"
+              ? `hexagen-lint produced more than ${LINT_STDOUT_MAX_BYTES} bytes of output and was stopped`
+              : `hexagen-lint failed to start: ${result.error.message}`,
+        );
+      }
+      if (result.status === null) {
+        return empty(false, `hexagen-lint was stopped by ${result.signal}`);
+      }
+      // A non-zero exit is how the linter reports violations.
+      try {
+        return parseLintJson(result.stdout);
+      } catch (parseError) {
+        return empty(
+          false,
+          `hexagen-lint output was not valid JSON: ${
+            (parseError as Error).message
+          }`,
+        );
       }
     },
   };
