@@ -14,6 +14,13 @@ import { recordLlmUsage, type LlmUsage } from "../telemetry/llm-span";
 export { type CloudLLMPipelineAdapterConfig } from "./cloud-llm-types";
 
 /**
+ * Longest line of a streamed response, in characters, without its newline. A
+ * provider sends one small frame per line; a full answer sent as a single
+ * frame still fits many times over.
+ */
+export const MAX_STREAM_LINE_CHARS = 1_000_000;
+
+/**
  * Holder shared between the wrapper and the inner generator: usage chunks the
  * provider may send, the provider that actually served (reported on its first
  * parsed frame), and a failure the inner generator swallows after partial
@@ -311,6 +318,18 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+/**
+ * The failure for a line over {@link MAX_STREAM_LINE_CHARS}. The message holds
+ * no digits: `getErrorStatus` would read them as an HTTP status, and some of
+ * those mean "try the next provider".
+ */
+function lineTooLong(): Result<string> {
+  return {
+    success: false,
+    error: new Error("LLM API error: a line of the response is too long"),
+  };
+}
+
 async function* streamProvider(
   fetchFn: typeof fetch,
   provider: ResolvedProvider,
@@ -427,6 +446,10 @@ async function* streamProvider(
       buffer = lines.pop() || "";
 
       for (const line of lines) {
+        if (line.length > MAX_STREAM_LINE_CHARS) {
+          yield lineTooLong();
+          return;
+        }
         const trimmed = line.trim();
         if (!trimmed.startsWith("data: ")) continue;
         const data = trimmed.slice(6);
@@ -470,6 +493,10 @@ async function* streamProvider(
         } catch {
           // Skip invalid JSON chunks
         }
+      }
+      if (buffer.length > MAX_STREAM_LINE_CHARS) {
+        yield lineTooLong();
+        return;
       }
     }
   } catch (error) {
