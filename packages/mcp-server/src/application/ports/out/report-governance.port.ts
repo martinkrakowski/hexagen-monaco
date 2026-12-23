@@ -63,7 +63,15 @@ export interface GetFeatureContextOutputBase {
 
 export type GetFeatureContextOutput = GetFeatureContextOutputBase | null;
 
+/** Which of the three report writes is meant. */
+export type ReportWrite = "initialize" | "spec" | "remediation";
+
 export interface ReportGovernancePort {
+  /**
+   * Every file the write touches, relative to the project root. Throws when
+   * the feature id is not in the accepted format.
+   */
+  plannedWrites(write: ReportWrite, featureId: string): readonly string[];
   initializeFeatureWorktree(
     input: InitializeFeatureWorktreeInput,
   ): Promise<InitializeFeatureWorktreeOutput>;
