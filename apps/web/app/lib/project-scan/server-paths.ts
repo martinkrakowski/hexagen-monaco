@@ -7,6 +7,7 @@ import path from "node:path";
  * The CLI prints for the terminal of the machine it ran on, so its report names
  * the folder it scanned. On a page that folder means nothing: it was a working
  * copy that is already gone. Inside it, "." is the root of the repository.
+ * The Node program that ran the CLI is written by its name alone.
  */
 
 /** Built once per scan, while the working folder still exists. */
@@ -30,7 +31,7 @@ function escapeForRegExp(text: string): string {
   return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 }
 
-/** Each folder as given and as the filesystem resolves it, "/" left out. */
+/** Each path as given and as the filesystem resolves it, "/" left out. */
 async function namesOf(dirs: readonly string[]): Promise<string[]> {
   const resolved = await Promise.all(
     dirs.map((dir) => realpath(dir).catch(() => dir)),
@@ -49,10 +50,11 @@ export async function createServerPathHider(
   sharedDirs: readonly string[],
 ): Promise<HideServerPaths> {
   const workspace = new Set(await namesOf(workspaceDirs));
-  const all = [...new Set([...workspace, ...(await namesOf(sharedDirs))])]
+  const programs = new Set(await namesOf([process.execPath]));
+  const shared = await namesOf(sharedDirs);
+  const all = [...new Set([...workspace, ...shared, ...programs])]
     // The longest first: a folder inside another one is replaced as a whole.
     .sort((a, b) => b.length - a.length);
-  if (all.length === 0) return (text) => text;
 
   const pattern = new RegExp(
     all
@@ -67,7 +69,9 @@ export async function createServerPathHider(
   );
 
   return (text, isCut = false) =>
-    (isCut ? withoutCutPath(text, all) : text).replace(pattern, ".");
+    (isCut ? withoutCutPath(text, all) : text).replace(pattern, (found) =>
+      programs.has(found) ? path.basename(found) : ".",
+    );
 }
 
 /** Drops the start of a folder name that the end of a cut text broke off. */

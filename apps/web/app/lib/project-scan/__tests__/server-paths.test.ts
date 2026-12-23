@@ -37,6 +37,18 @@ describe("createServerPathHider", () => {
     }
   });
 
+  it("writes the Node program by its name", async () => {
+    const node = path.basename(process.execPath);
+    for (const program of [
+      process.execPath,
+      await realpath(process.execPath),
+    ]) {
+      expect(hide(`spawn "${program}" "${linked}/lint.js" ENOENT`)).toBe(
+        `spawn "${node}" "./lint.js" ENOENT`,
+      );
+    }
+  });
+
   it("leaves a folder that only shares the beginning of the name", () => {
     for (const text of [
       `${linked}-old/a.ts`,
