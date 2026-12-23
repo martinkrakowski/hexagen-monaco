@@ -6,6 +6,7 @@ import type {
   ImpactAnalysisRequest,
   ImpactAnalysisResult,
 } from "../impact-analyzer.js";
+import type { ChangeRecorder } from "../change-recorder.js";
 
 /**
  * Result of executing a refactoring pattern
@@ -44,11 +45,13 @@ export interface RefactoringPattern {
    *
    * @param request - The refactoring request
    * @param impact - The impact analysis result
+   * @param recorder - Captures each file before the pattern writes it
    * @returns Result with files modified and any errors
    */
   execute(
     request: ImpactAnalysisRequest,
     impact: ImpactAnalysisResult,
+    recorder: ChangeRecorder,
   ): Promise<Result<RefactoringResult, Error>>;
 }
 

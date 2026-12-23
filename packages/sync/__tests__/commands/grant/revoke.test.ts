@@ -193,7 +193,7 @@ describe("grant revoke", () => {
     const f = await fixture();
     await revoke(f, { at: "2026-10-01T11:00:00Z" });
     const before = await readFile(f.grantFile, "utf-8");
-    const ino = (await stat(f.grantFile)).ino;
+    const ino = (await stat(f.grantFile, { bigint: true })).ino;
     out = [];
     await revoke(f);
     expect(process.exitCode).toBe(0);
@@ -201,7 +201,7 @@ describe("grant revoke", () => {
     await revoke(f, { at: "2026-10-01T11:30:00Z" });
     expect(process.exitCode).toBe(0);
     expect(await readFile(f.grantFile, "utf-8")).toBe(before);
-    expect((await stat(f.grantFile)).ino).toBe(ino);
+    expect((await stat(f.grantFile, { bigint: true })).ino).toBe(ino);
   });
 
   it("an earlier --at moves the revocation earlier, still verifying", async () => {
@@ -246,10 +246,27 @@ describe("grant revoke", () => {
 
   it("replaces the file by atomic rename and leaves no temp files", async () => {
     const f = await fixture();
-    const ino = (await stat(f.grantFile)).ino;
-    await revoke(f);
-    expect((await stat(f.grantFile)).ino).not.toBe(ino);
-    expect(await readdir(path.dirname(f.grantFile))).toEqual(["g.json"]);
+    const dir = path.dirname(f.grantFile);
+    const old = await readFile(f.grantFile, "utf-8");
+    const ino = (await stat(f.grantFile, { bigint: true })).ino;
+    let checked = false;
+    await revoke(f, {
+      beforeRename: async () => {
+        const names = (await readdir(dir)).sort();
+        // The advisory lock file lives beside the grant while a revoke runs.
+        expect(names.filter((n) => !n.endsWith(".tmp"))).toEqual([
+          "g.json",
+          "g.json.lock",
+        ]);
+        expect(names.filter((n) => n.endsWith(".tmp"))).toHaveLength(1);
+        expect(await readFile(f.grantFile, "utf-8")).toBe(old);
+        checked = true;
+      },
+    });
+    expect(checked).toBe(true);
+    expect((await stat(f.grantFile, { bigint: true })).ino).not.toBe(ino);
+    expect(await readdir(dir)).toEqual(["g.json"]);
+    expect(await readFile(f.grantFile, "utf-8")).not.toBe(old);
   });
 
   it("refuses a grant file outside .hexagen/ in brownfield", async () => {

@@ -1,6 +1,6 @@
 # Hydrate the Code View with Add-On Template Outputs
 
-**Status:** Decisions resolved — ready for PR 1
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #211 (Phase 0), #212 and #213 (Phase 1), #214 (Phase 2) and #217 to #220 (Phase 3). Nothing is left. Earlier status: Decisions resolved — ready for PR 1
 **Date:** 2026-06-03 (updated after enterprise review)
 
 ## Problem

@@ -19,7 +19,6 @@ export interface CanvasGraphState {
   nodes: RenderableHexagonNode[];
   edges: RenderableHexagonEdge[];
   manifestHash: string | null;
-  isLayoutCalculating: boolean;
 }
 
 /**
@@ -40,7 +39,6 @@ export interface CanvasGraphActions {
     updates: Array<{ nodeId: string; position: { x: number; y: number } }>,
   ) => void;
   setManifestHash: (hash: string) => void;
-  setLayoutCalculating: (calculating: boolean) => void;
   reset: () => void;
 }
 
@@ -50,7 +48,6 @@ const initialState: CanvasGraphState = {
   nodes: [],
   edges: [],
   manifestHash: null,
-  isLayoutCalculating: false,
 };
 
 /**
@@ -73,7 +70,6 @@ export function generateManifestHash(data: unknown): string {
  *
  * Key features:
  * - Tracks structural state (nodes, edges, manifestHash)
- * - Excludes ephemeral state (isLayoutCalculating) from history
  * - Only records snapshots on specific actions (not every pixel during drag)
  * - Provides undo/redo capabilities via temporal middleware
  */
@@ -107,9 +103,6 @@ export const useCanvasGraphStore = create<CanvasGraphStore>()(
         }),
 
       setManifestHash: (hash) => set({ manifestHash: hash }),
-
-      setLayoutCalculating: (calculating) =>
-        set({ isLayoutCalculating: calculating }),
 
       reset: () => set(initialState),
     }),

@@ -99,6 +99,24 @@ describe("D-H7 — fetchWithCsrf (the one client-side mutation helper)", () => {
     assert.equal(body.error, "forbidden");
   });
 
+  it("reads only the start of a long 403 and hands it back unread", async () => {
+    const cancel = vi.fn();
+    const sent = JSON.stringify({ error: "csrf", pad: "x".repeat(5_000) });
+    // Never closes, so reading it whole would not return.
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new TextEncoder().encode(sent)),
+      cancel,
+    });
+    fetchMock.mockResolvedValue(new Response(body, { status: 403 }));
+
+    const res = await fetchWithCsrf("/api/projects", { method: "POST" });
+    assert.equal(fetchMock.mock.calls.length, 1);
+    assert.equal(res.bodyUsed, false);
+    // Settles only if the helper's copy was cancelled too.
+    await res.body?.cancel();
+    assert.equal(cancel.mock.calls.length, 1);
+  });
+
   it("a mutating Request OBJECT gets the header — method is not read from init alone", async () => {
     document.cookie = `${CSRF_COOKIE_NAME}=tok-123; path=/`;
     fetchMock.mockResolvedValue(json(200, { ok: true }));

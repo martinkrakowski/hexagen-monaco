@@ -1,5 +1,4 @@
 export interface SafeRefactoringConfig {
-  createBackup: boolean;
   runBuild: boolean;
   runTypecheck: boolean;
   runArchLint: boolean;

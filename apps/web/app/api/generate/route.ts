@@ -5,11 +5,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { createWebLogger } from "@/lib/wire.shared";
 import { getGenerateProject } from "@/lib/wire.server";
 import { wizardToManifest } from "@hexagen/wizard-orchestration";
-import type { ExportConfig } from "@hexagen/project-generation";
+import { ExportError, type ExportConfig } from "@hexagen/project-generation";
 import { readAddOnAnswers } from "@/lib/add-on-answers";
 import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import { getToken } from "next-auth/jwt";
 import { guardBrownfieldProject } from "../../../lib/platform/brownfield-guard";
+import { readGenerationBody } from "@/lib/generation-body";
 
 interface GenerateRequestBody {
   /** Optional stored-project id; a brownfield workbook is refused (BW-D7). */
@@ -27,7 +28,9 @@ interface GenerateRequestBody {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as GenerateRequestBody;
+    const read = await readGenerationBody<GenerateRequestBody>(request);
+    if (!read.ok) return read.response;
+    const body = read.body;
     const { wizardData, manifest, outputFormat = "json", githubConfig } = body;
 
     // BW-D7: a stored brownfield workbook never reaches this route. Without a
@@ -118,7 +121,13 @@ export async function POST(request: NextRequest) {
     if (!result.success) {
       return NextResponse.json(
         { error: result.error.message },
-        { status: 500 },
+        {
+          status:
+            result.error instanceof ExportError &&
+            result.error.code === "manifest-invalid"
+              ? 400
+              : 500,
+        },
       );
     }
 

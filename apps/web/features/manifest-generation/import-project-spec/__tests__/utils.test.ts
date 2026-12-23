@@ -58,6 +58,14 @@ describe("extractSpecSummary", () => {
     });
   });
 
+  test("counts the named entries of a use case list", () => {
+    const summary = extractSpecSummary({
+      bounded_contexts: [{ name: "Orders" }],
+      use_cases: { Orders: [{ name: "Charge" }, {}, "Refund", null] },
+    });
+    assert.equal(summary.useCaseCount, 1);
+  });
+
   test("malformed/invalid shapes", () => {
     const malformedSpec = {
       bounded_contexts: "not-an-array",

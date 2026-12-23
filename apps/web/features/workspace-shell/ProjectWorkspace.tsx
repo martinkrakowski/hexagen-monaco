@@ -29,6 +29,7 @@ import { PhaseToggle, type WorkspacePhase } from "./plan-phase/PhaseToggle";
 import { PlanPhaseView } from "./plan-phase/PlanPhaseView";
 import { DerivedFromPlanLink } from "./plan-phase/DerivedFromPlanLink";
 import { WorkspaceConflictNotice } from "./WorkspaceConflictNotice";
+import { WorkspaceOwnerNotice } from "./WorkspaceOwnerNotice";
 
 export interface ProjectWorkspaceProps {
   currentStepIndex: number;
@@ -205,6 +206,10 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
           projectId={editor.activeWorkspace?.projectId ?? null}
           onReload={editor.reloadAfterConflict}
         />
+        <WorkspaceOwnerNotice
+          unconfirmed={editor.unconfirmed}
+          notSaving={editor.notSaving}
+        />
         <main className="flex-1 flex flex-col overflow-hidden">
           {planPhaseActive ? (
             // Share the one wizard form instance (owned above the phase branch)
@@ -232,6 +237,11 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
                       currentStepIndex={currentStepIndex}
                       totalSteps={wizardSteps.length}
                       onViewModeChange={onViewModeChange}
+                      viewMode={viewMode}
+                      editedFiles={editor.editedFiles}
+                      editedFilesProjectId={
+                        editor.activeWorkspace?.projectId ?? null
+                      }
                       activeContextId={ui.activeContextId ?? ""}
                       activeMappingId={ui.activeMappingId ?? ""}
                       onContextSelect={(id) => ui.setContextId(id)}
@@ -241,17 +251,20 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
                 </WizardStepFormProvider>
               }
               middle={
-                <ArchitecturePreviewPane
-                  viewMode={viewMode}
-                  selectedFileId={editor.selectedFileId}
-                  editedFiles={editor.editedFiles}
-                  unpushed={editor.unpushed}
-                  onViewModeChange={onViewModeChange}
-                  onFileSelect={editor.selectFile}
-                  onFileContentChange={editor.updateFile}
-                  onFileSave={editor.markFileSaved}
-                  onPushed={editor.clearUnpushed}
-                />
+                // No editor while its stored copy is not open.
+                editor.unconfirmed ? null : (
+                  <ArchitecturePreviewPane
+                    viewMode={viewMode}
+                    selectedFileId={editor.selectedFileId}
+                    editedFiles={editor.editedFiles}
+                    unpushed={editor.unpushed}
+                    onViewModeChange={onViewModeChange}
+                    onFileSelect={editor.selectFile}
+                    onFileContentChange={editor.updateFile}
+                    onFileSave={editor.markFileSaved}
+                    onPushed={editor.clearUnpushed}
+                  />
+                )
               }
               right={
                 <GovernancePanelWrapper

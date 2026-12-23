@@ -1,7 +1,7 @@
 # Plan: a consumer contract for orchestrators (fleet-v2 integration, hexagen side)
 
 - **Date:** 2026-10-25
-- **Status:** draft. It was proposed by the fleet-v2 orchestrator session, and this repository's own session owns it, including its lanes and merge.
+- **Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #903 (H1), #902 and #904 (H2, extended by #914) and #901 (H3, ADR-0072). Left: H4 (`hexagen grant issue --from-json`), optional and deferred. Earlier status: draft. It was proposed by the fleet-v2 orchestrator session, and this repository's own session owns it, including its lanes and merge.
 - **Companion:** `fleet-v2/docs/planning/2026-10-25_hexagen-integration-plan.md` (the fleet-v2 side, lanes F1–F7).
 - **Owner decisions (2026-10-25):**
   - **Contract ownership** resides with hexagen-monaco.

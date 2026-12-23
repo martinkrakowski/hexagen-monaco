@@ -1,3 +1,6 @@
+// @vitest-environment node
+// A server route runs without a DOM. jsdom also replaces the global `File`,
+// which Node's own multipart parser rejects on newer versions.
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
@@ -145,6 +148,61 @@ describe("POST /api/projects/scan", () => {
     assert.equal(res.status, 400);
     assert.equal(formDataCalled, false);
     assert.equal(scanZip.mock.calls.length, 0);
+  });
+
+  it("413s an oversized body that declares no Content-Length", async () => {
+    // A real stream: the point is what happens while the body is being read.
+    let pushed = 0;
+    const chunk = new Uint8Array(1024 * 1024);
+    const request = new NextRequest("http://localhost/api/projects/scan", {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=----probe" },
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pushed += chunk.byteLength;
+          controller.enqueue(chunk);
+          // Finite, so a route that reads it all fails here and does not hang.
+          if (pushed >= MAX_SCAN_REQUEST_BYTES * 3) controller.close();
+        },
+      }),
+      duplex: "half",
+    });
+    const res = await POST(request);
+    assert.equal(res.status, 413);
+    assert.ok(pushed < MAX_SCAN_REQUEST_BYTES * 2, `read ${pushed} bytes`);
+    assert.equal(scanZip.mock.calls.length, 0);
+  });
+
+  it("reads a streamed form that declares no Content-Length", async () => {
+    const boundary = "----probe";
+    const part = (head: string, value: string) =>
+      `--${boundary}\r\nContent-Disposition: form-data; ${head}\r\n\r\n${value}\r\n`;
+    const text =
+      part('name="name"', "Demo") +
+      part(
+        'name="zip"; filename="repo.zip"\r\nContent-Type: application/zip',
+        "PK-bytes",
+      ) +
+      `--${boundary}--\r\n`;
+    const request = new NextRequest("http://localhost/api/projects/scan", {
+      method: "POST",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(text));
+          controller.close();
+        },
+      }),
+      duplex: "half",
+    });
+    const res = await POST(request);
+    assert.equal(res.status, 200);
+    const input = scanZip.mock.calls[0]?.[0] as {
+      zip: Buffer;
+      projectName: string;
+    };
+    assert.equal(input.projectName, "Demo");
+    assert.equal(input.zip.toString(), "PK-bytes");
   });
 
   it("400s zip-too-large from the adapter", async () => {

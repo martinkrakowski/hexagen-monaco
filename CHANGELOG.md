@@ -4,7 +4,8 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 `@hexagen-monaco/arch-linter` packages (they share one version, tagged `vX.Y.Z`).
 
 **Release order:** merge the bump PR → tag the squash commit `vX.Y.Z` →
-`publish.yml` runs on the tag → then deploy. `deploy.yml` refuses to ship
+`publish.yml` runs on the tag → approve the publish job (npm publishing now waits
+for approval in the `npm-publish` environment) → then deploy. `deploy.yml` refuses to ship
 `main` while the version in `packages/sync/package.json` is absent from npm
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
@@ -14,6 +15,36 @@ is the guard working, not a fault to bypass.
 **New: `hexagen ontology generate`, with an optional manifest key `ontology: { source, out_dir }`.** The command reads the domain ontology at `source` and writes the generated Drizzle schema, Zod contracts and row-level security policies into `out_dir`. `--dry-run` lists the files and writes nothing. A file in `out_dir` that does not carry the generated comment is never replaced without `--force`, and no file is deleted. `hexagen sync` does not generate these files. Without the key the generated files and exit codes are unchanged. A project that adds the key needs this version or later of both packages: older versions refuse a manifest with a key they do not know.
 
 **`hexagen sync --check` also covers the generated ontology files.** With the `ontology` key, a missing or changed file exits 1 and is listed, and an ontology that cannot be read or does not validate exits 1 with its reason. The JSON line gains the key `ontology` (`null` without the manifest key); these files are never counted in `pending` or `files`.
+
+Web app: a project can be saved as a copy.
+
+Web app: Generate now updates the open project. Errors are shown, and the view changes only after a successful save.
+
+Generated SQL now covers the link tables of many-to-many links.
+
+Source maps keep line numbers but no longer contain source text.
+
+Exit codes and the keys of the JSON line are unchanged. A project that passes with 0.20.0 passes with this version, unless its `linter-config.yaml` is larger than 1 MiB: that is now the same error as a file that does not parse (exit 2).
+
+**New opt-in rule: `npm-package-in-application`.** With `application_packages.enforce: true` in `linter-config.yaml`, an npm package imported in an `application/` layer is a violation unless `application_package_allowlist` grants it to that context. The list has the shape of `domain_package_allowlist`. A wrong type or an unknown key inside the two new keys is a config error (exit 2). The rule is off by default, and while it is off every project's `Assumptions:` line counts one more opt-in rule off than before, also under `assumptions.rulesOff`.
+
+**New opt-in rule: `dom-global-in-domain`.** With `domain_globals.enforce: true`, a browser global such as `window`, `document` or `localStorage` used as a value in a `domain/` layer is a violation. A wrong type or an unknown key inside `domain_globals` is a config error (exit 2). It is off by default and adds one more to the count of opt-in rules off.
+
+`hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings. `hexagen report` runs the same linter, so its "Drift vs baseline" section is filled in.
+
+**Every module directory is inside the project.** `hexagen-lint` exits 2 when `layout.yaml`, or a context name or `monorepo.workspaces` in the manifest, puts a module outside the project root, and names the module. `hexagen adopt`, `bootstrap` and `scan` stop with a message when a `workspaces` pattern in `package.json` does the same. To cover folders side by side, pass the folder that contains them as `--root`. Workspace paths are written in one form: `./packages/a/` becomes `packages/a`.
+
+**The linter reads the project's own files.** `hexagen-lint` exits 2 when `tsconfig` in `layout.yaml` is outside the project root; `--tsconfig <path>` still takes any file. A `./server` export has to name a file of its own package. Rule files, sources and other project files must be regular files of at most 32 MiB. The new flag `--contained`, off by default, reads nothing outside the root, also when `tsconfig.json` points there with `extends`, `include` or `paths`, or a link does. `hexagen scan` sets it, so a scan of a subfolder no longer uses a `tsconfig` above it.
+
+`hexagen sync` and `hexagen manifest split` write only inside the workspace, with links resolved. A manifest name or a `generator.sync.stubs.naming` template that does not fit this ends the run with an error that names it. A naming template may still add a subfolder.
+
+**Changed: `hexagen arch refactor` no longer commits by default.** Pass `--auto-commit` to commit; only the files the rename wrote are staged and committed, and a commit that fails ends the run with exit 1. The command now needs a git repository with no uncommitted changes (untracked files count). If the rename or its validation fails, only the files the rename wrote are restored. The diff of what was changed, or rolled back, is saved under `.hexagen/refactor/`, which is added to the repository's `info/exclude`, and its path is printed. A rename that changes no file, or that would move a file onto an existing one, is an error.
+
+### Breaking
+
+`hexagen_generate_manifest_pipeline` returns transaction ids; accept them to change the manifest.
+
+The MCP tools `hexagen_initialize_feature_worktree`, `hexagen_submit_architectural_spec` and `hexagen_log_agent_remediation` take a `grant`: a signed grant of mode `write` that names the tool and covers the files under `.reports/<feature_id>/`. The remediation entry records the grant's `agent`; `agent_id` is now optional and, when sent, must equal it.
 
 ## 0.20.0
 

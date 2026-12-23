@@ -67,3 +67,19 @@ describe("interpolate — placeholder vs $-prefixed expressions", () => {
     assert.equal(interpolate("${x} y", { x: "Z" }).output, "${x} y");
   });
 });
+
+describe("interpolate — unclosed ${{", () => {
+  it("keeps the `$` and reads the `{{` after it as an escape", () => {
+    const r = interpolate("${{ {a} ${{ b", { a: "1" });
+    assert.equal(r.output, "${ 1 ${ b");
+    assert.deepEqual(r.warnings, []);
+  });
+
+  it("takes linear time on many of them", () => {
+    const template = "${{".repeat(100_000);
+    const started = performance.now();
+    const r = interpolate(template, {});
+    assert.ok(performance.now() - started < 3_000);
+    assert.equal(r.output, "${".repeat(100_000));
+  });
+});

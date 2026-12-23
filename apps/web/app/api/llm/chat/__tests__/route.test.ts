@@ -62,3 +62,58 @@ describe("POST /api/llm/chat — anonymous rate-limit keying", () => {
     assert.strictEqual(bRes.status, 200);
   });
 });
+
+function chatPost(messages: unknown[], agent: string): NextRequest {
+  return new NextRequest("http://localhost/api/llm/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": agent },
+    body: JSON.stringify({ messages }),
+  });
+}
+
+describe("POST /api/llm/chat — message checks", () => {
+  const text = (length: number) => ({
+    role: "user",
+    content: "a".repeat(length),
+  });
+
+  it.each([
+    ["an unlisted role", [{ role: "tool", content: "hi" }]],
+    ["non-text content", [{ role: "user", content: ["hi"] }]],
+    ["a null entry", [null]],
+    [
+      "a later system message",
+      [
+        { role: "user", content: "u" },
+        { role: "system", content: "s" },
+      ],
+    ],
+    [
+      "a second system message",
+      [
+        { role: "system", content: "s" },
+        { role: "system", content: "t" },
+      ],
+    ],
+    ["too many messages", Array.from({ length: 201 }, () => text(1))],
+    ["an oversized message", [text(200_001)]],
+    ["an oversized total", [text(150_000), text(150_000), text(150_000)]],
+  ])("answers 400 for %s", async (name, messages) => {
+    const response = await POST(chatPost(messages, name));
+    assert.strictEqual(response.status, 400);
+  });
+
+  it("accepts the three listed roles, including an empty turn", async () => {
+    const response = await POST(
+      chatPost(
+        [
+          { role: "system", content: "s" },
+          { role: "user", content: "u" },
+          { role: "assistant", content: "" },
+        ],
+        "listed-roles",
+      ),
+    );
+    assert.strictEqual(response.status, 200);
+  });
+});

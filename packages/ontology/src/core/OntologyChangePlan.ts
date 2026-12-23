@@ -55,6 +55,7 @@ import {
   DEFAULT_ROLE_CLAIM,
   DEFAULT_TENANT_CLAIM,
 } from "./PostgresRlsPolicies.js";
+import { listLinkTables, type LinkTable } from "./LinkTables.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -462,7 +463,66 @@ function diffFileMaps(
   return out;
 }
 
-/** Diff RLS policies per entity table between the two documents. */
+/** Diff RLS policies per link table between the two documents. */
+function diffLinkRlsPolicies(
+  beforeDoc: OntologyDocument,
+  afterDoc: OntologyDocument,
+): RlsPolicyBlastEntry[] {
+  const roleSignature = (doc: OntologyDocument, link: LinkTable): string => {
+    const [from, to] = [link.fromTableId, link.toTableId].map((tableId) => {
+      const entity = doc.entities.find((e) => snakeCase(e.name) === tableId);
+      return entity === undefined
+        ? []
+        : readableRoles(doc, entity.sensitivity_group);
+    });
+    return [
+      effectiveClaims(doc).role,
+      from.filter((role) => to.includes(role)).join(","),
+    ].join("|");
+  };
+  const both = (link: LinkTable, kind: OntologyChangeKind) =>
+    [TENANT_POLICY_SUFFIX, ROLE_POLICY_SUFFIX].map((suffix) => ({
+      policy_name: `${link.tableId}${suffix}`,
+      table: link.tableId,
+      kind,
+    }));
+  // Keyed by link name, as the migration is: a link that is dropped and added
+  // under another name gets a new table, even when the table name is reused.
+  const beforeLinks = new Map(
+    listLinkTables(beforeDoc.links).map((l) => [l.linkName, l]),
+  );
+  const afterLinks = new Map(
+    listLinkTables(afterDoc.links).map((l) => [l.linkName, l]),
+  );
+  const entries: RlsPolicyBlastEntry[] = [];
+  for (const [name, before] of beforeLinks) {
+    const after = afterLinks.get(name);
+    if (after === undefined) {
+      entries.push(...both(before, "removed"));
+      continue;
+    }
+    if (tenantPolicySignature(beforeDoc) !== tenantPolicySignature(afterDoc)) {
+      entries.push({
+        policy_name: `${after.tableId}${TENANT_POLICY_SUFFIX}`,
+        table: after.tableId,
+        kind: "modified",
+      });
+    }
+    if (roleSignature(beforeDoc, before) !== roleSignature(afterDoc, after)) {
+      entries.push({
+        policy_name: `${after.tableId}${ROLE_POLICY_SUFFIX}`,
+        table: after.tableId,
+        kind: "modified",
+      });
+    }
+  }
+  for (const [name, after] of afterLinks) {
+    if (!beforeLinks.has(name)) entries.push(...both(after, "added"));
+  }
+  return entries;
+}
+
+/** Diff RLS policies per generated table between the two documents. */
 function diffRlsPolicies(
   beforeDoc: OntologyDocument,
   afterDoc: OntologyDocument,
@@ -504,6 +564,7 @@ function diffRlsPolicies(
       entries.push({ policy_name: roleName, table, kind: "modified" });
     }
   }
+  entries.push(...diffLinkRlsPolicies(beforeDoc, afterDoc));
   entries.sort((a, b) => compareCodePoint(a.policy_name, b.policy_name));
   return entries;
 }

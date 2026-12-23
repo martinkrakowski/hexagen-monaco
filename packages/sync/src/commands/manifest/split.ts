@@ -12,6 +12,8 @@ import {
   extractContextData,
   normalizeContextData,
 } from "./split-utils.js";
+import { isPathSegment } from "../../domain/services/manifest-paths.js";
+import { assertInside, mkdirInside } from "../../path-containment.js";
 
 const RELATIONSHIP_PATTERNS: IndexManifest["relationship_patterns"] = {
   "U/D": {
@@ -99,6 +101,21 @@ export const manifestSplitCommander = new Command("split")
         (rawYaml.planes as Record<string, string[]> | undefined) ?? {};
       const planeLookup = buildPlaneLookup(planes);
 
+      // Plane, context and app names become file names below; check them all
+      // before the first write.
+      const invalidNames = [
+        ...contexts.flatMap((ctx) => [
+          ctx.name,
+          planeLookup.get(ctx.name) ?? ctx.plane ?? "core",
+        ]),
+        ...(manifest.apps ?? []).map((app) => (app as App).name),
+      ].filter((name) => !isPathSegment(name));
+      if (invalidNames.length > 0) {
+        throw new Error(
+          `These manifest names cannot be used as file names: ${invalidNames.join(", ")}`,
+        );
+      }
+
       console.log("Splitting manifest into the new directory structure...");
 
       const archDir = path.join(workspaceRoot, ".architecture");
@@ -107,9 +124,9 @@ export const manifestSplitCommander = new Command("split")
       const invariantsDir = path.join(archDir, "invariants");
 
       if (!dryRun) {
-        await fs.mkdir(contextsDir, { recursive: true });
-        await fs.mkdir(appsDir, { recursive: true });
-        await fs.mkdir(invariantsDir, { recursive: true });
+        await mkdirInside(workspaceRoot, contextsDir);
+        await mkdirInside(workspaceRoot, appsDir);
+        await mkdirInside(workspaceRoot, invariantsDir);
       }
 
       const CATEGORY_B_KEYS = new Set(["monorepo", "generator"]);
@@ -177,7 +194,8 @@ export const manifestSplitCommander = new Command("split")
         if (dryRun) {
           console.log(`[dry-run] Would create: ${ctxFilePath}`);
         } else {
-          await fs.mkdir(ctxDir, { recursive: true });
+          await mkdirInside(workspaceRoot, ctxDir);
+          await assertInside(workspaceRoot, ctxFilePath);
           await fs.writeFile(ctxFilePath, ctxYaml, "utf-8");
         }
 
@@ -208,6 +226,7 @@ export const manifestSplitCommander = new Command("split")
           if (dryRun) {
             console.log(`[dry-run] Would create: ${appFilePath}`);
           } else {
+            await assertInside(workspaceRoot, appFilePath);
             await fs.writeFile(appFilePath, appYaml, "utf-8");
           }
 
@@ -230,6 +249,7 @@ export const manifestSplitCommander = new Command("split")
         console.log("\n--- Preview of workspace.config.yaml ---\n");
         console.log(workspaceConfigYaml);
       } else {
+        await assertInside(workspaceRoot, workspaceConfigPath);
         await fs.writeFile(workspaceConfigPath, workspaceConfigYaml, "utf-8");
       }
 
@@ -254,6 +274,8 @@ export const manifestSplitCommander = new Command("split")
         console.log(header + indexYaml);
       } else {
         const backupPath = monolithicManifestPath + ".pre-split-backup";
+        await assertInside(workspaceRoot, backupPath);
+        await assertInside(workspaceRoot, monolithicManifestPath);
         await fs.copyFile(monolithicManifestPath, backupPath);
         console.log(`Backup created at ${backupPath}`);
 

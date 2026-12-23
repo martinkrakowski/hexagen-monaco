@@ -93,9 +93,12 @@ export class IDBChatPersistenceAdapter implements ChatPersistencePort {
     }
   }
 
-  async purgeProjectData(projectId: string): Promise<Result<void>> {
+  async purgeProjectData(
+    projectId: string,
+    options?: { keepWorkspace?: boolean },
+  ): Promise<Result<void>> {
     try {
-      await purgeProjectDataAtomic(projectId);
+      await purgeProjectDataAtomic(projectId, options?.keepWorkspace === true);
       return { success: true, value: undefined };
     } catch (err) {
       return {
@@ -115,10 +118,13 @@ export class IDBChatPersistenceAdapter implements ChatPersistencePort {
  * trailing `-` on the governance/generation range bounds is what stops `P`
  * from matching a sibling `P2-…`. (ADR-0029: the deletes are all-or-nothing.)
  */
-async function purgeProjectDataAtomic(projectId: string): Promise<void> {
+async function purgeProjectDataAtomic(
+  projectId: string,
+  keepWorkspace: boolean,
+): Promise<void> {
   return keyvalStore("readwrite", (objectStore) => {
     objectStore.delete(`${WIZARD_DRAFT_PREFIX}${projectId}`);
-    objectStore.delete(`${WORKSPACE_PREFIX}${projectId}`);
+    if (!keepWorkspace) objectStore.delete(`${WORKSPACE_PREFIX}${projectId}`);
     objectStore.delete(
       IDBKeyRange.bound(
         `${GOVERNANCE_PREFIX}${projectId}-`,

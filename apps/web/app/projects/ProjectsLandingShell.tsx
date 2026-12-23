@@ -7,6 +7,7 @@ import { projectMode } from "@hexagen/shared";
 import { useSavedProjects } from "@/hooks/useSavedProjects";
 import { useActiveWorkspace } from "@/contexts/ActiveWorkspaceContext";
 import { ProjectCardGrid } from "@/landing/ProjectCardGrid";
+import { BrowserProjectsDialog } from "@/landing/components/BrowserProjectsDialog";
 import { ProjectsShell } from "@/ProjectsShell";
 import Link from "next/link";
 import { Button } from "@hexagen/ui";
@@ -33,7 +34,7 @@ function LoadingSkeleton() {
 
 export function ProjectsLandingShell() {
   const router = useRouter();
-  const { projects, isLoading, deleteProject, renameProject } =
+  const { projects, isLoading, deleteProject, renameProject, refreshProjects } =
     useSavedProjects();
   const { clearActiveWorkspace } = useActiveWorkspace();
 
@@ -91,12 +92,15 @@ export function ProjectsLandingShell() {
       {isLoading ? (
         <LoadingSkeleton />
       ) : (
-        <ProjectCardGrid
-          projects={projects}
-          onLoadProject={handleLoadProject}
-          onDeleteProject={deleteProject}
-          onRenameProject={renameProject}
-        />
+        <>
+          <ProjectCardGrid
+            projects={projects}
+            onLoadProject={handleLoadProject}
+            onDeleteProject={deleteProject}
+            onRenameProject={renameProject}
+          />
+          <BrowserProjectsDialog onCopied={() => void refreshProjects()} />
+        </>
       )}
     </ProjectsShell>
   );

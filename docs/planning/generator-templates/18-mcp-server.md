@@ -5,6 +5,8 @@
 - `feature/generator-template-mcp-server` — stdio base
 - `feature/generator-template-mcp-server-http` — HTTP transport + auth addon
 
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #226 (`packages/template-engine/templates/mcp-server/`) and #227 (`packages/template-engine/templates/mcp-server-http/`).
+
 ## Purpose
 
 Expose **the generated project's own application-layer use-cases as MCP tools**, so any MCP

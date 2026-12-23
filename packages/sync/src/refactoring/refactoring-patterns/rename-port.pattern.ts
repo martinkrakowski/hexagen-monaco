@@ -9,19 +9,23 @@
 // 5. Updates test doubles
 // 6. Updates MCP tool registrations
 
-import { Project } from "ts-morph";
+import type { Project } from "ts-morph";
 import path from "node:path";
 import { ok, err, type Result } from "../../domain/result.js";
 import type {
   ImpactAnalysisRequest,
   ImpactAnalysisResult,
 } from "../impact-analyzer.js";
+import type { ChangeRecorder } from "../change-recorder.js";
 import type { RefactoringPattern, RefactoringResult } from "./base-pattern.js";
 import {
   toKebabCase,
   updateImports as sharedUpdateImports,
   updateBarrelExport as sharedUpdateBarrelExport,
   updateManifestEntry,
+  moveSourceFile,
+  saveProject,
+  createProject,
 } from "./refactoring-utils.js";
 
 /**
@@ -34,14 +38,7 @@ export class RenamePortPattern implements RefactoringPattern {
   private project: Project;
 
   constructor(private readonly workspaceRoot: string) {
-    this.project = new Project({
-      skipAddingFilesFromTsConfig: true,
-      compilerOptions: {
-        target: 99, // ESNext
-        module: 99, // ESNext
-        moduleResolution: 100, // Bundler
-      },
-    });
+    this.project = createProject();
   }
 
   /**
@@ -114,6 +111,7 @@ export class RenamePortPattern implements RefactoringPattern {
   async execute(
     request: ImpactAnalysisRequest,
     impact: ImpactAnalysisResult,
+    recorder: ChangeRecorder,
   ): Promise<Result<RefactoringResult, Error>> {
     const filesModified: string[] = [];
     const errors: Error[] = [];
@@ -197,6 +195,7 @@ export class RenamePortPattern implements RefactoringPattern {
         const result = await this.updateManifest(
           request.target,
           request.newName!,
+          recorder,
         );
         if (result.success) {
           filesModified.push(".architecture/manifest.yaml");
@@ -223,7 +222,7 @@ export class RenamePortPattern implements RefactoringPattern {
       }
 
       // 7. Save all modified files
-      await this.project.save();
+      saveProject(this.project, recorder);
 
       return ok({
         success: errors.length === 0,
@@ -273,7 +272,7 @@ export class RenamePortPattern implements RefactoringPattern {
 
       if (oldFileName !== newFileName) {
         const newFilePath = path.join(path.dirname(filePath), newFileName);
-        await sourceFile.move(newFilePath);
+        await moveSourceFile(sourceFile, newFilePath);
         return ok([
           relativePath,
           path.relative(this.workspaceRoot, newFilePath),
@@ -342,25 +341,31 @@ export class RenamePortPattern implements RefactoringPattern {
   private async updateManifest(
     oldName: string,
     newName: string,
+    recorder: ChangeRecorder,
   ): Promise<Result<void, Error>> {
-    return updateManifestEntry(this.workspaceRoot, (manifest) => {
-      if (manifest.bounded_contexts) {
-        for (const context of manifest.bounded_contexts) {
-          if (context.layers?.application?.ports?.out) {
-            const index = context.layers.application.ports.out.indexOf(oldName);
-            if (index !== -1) {
-              context.layers.application.ports.out[index] = newName;
+    return updateManifestEntry(
+      this.workspaceRoot,
+      (manifest) => {
+        if (manifest.bounded_contexts) {
+          for (const context of manifest.bounded_contexts) {
+            if (context.layers?.application?.ports?.out) {
+              const index =
+                context.layers.application.ports.out.indexOf(oldName);
+              if (index !== -1) {
+                context.layers.application.ports.out[index] = newName;
+              }
             }
-          }
-          if (context.layers?.domain?.ports?.out) {
-            const index = context.layers.domain.ports.out.indexOf(oldName);
-            if (index !== -1) {
-              context.layers.domain.ports.out[index] = newName;
+            if (context.layers?.domain?.ports?.out) {
+              const index = context.layers.domain.ports.out.indexOf(oldName);
+              if (index !== -1) {
+                context.layers.domain.ports.out[index] = newName;
+              }
             }
           }
         }
-      }
-    });
+      },
+      recorder,
+    );
   }
 
   /**
@@ -419,7 +424,7 @@ export class RenamePortPattern implements RefactoringPattern {
 
         if (oldFileName !== newFileName) {
           const newFilePath = path.join(path.dirname(filePath), newFileName);
-          await sourceFile.move(newFilePath);
+          await moveSourceFile(sourceFile, newFilePath);
           return ok([
             relativePath,
             path.relative(this.workspaceRoot, newFilePath),

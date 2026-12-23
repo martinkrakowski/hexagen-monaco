@@ -259,14 +259,6 @@ monorepo:
               - '@hexagen/shared'
               - '@hexagen/core-domain'
 
-          - name: 'layout-engine'
-            allowed_imports: []
-
-          - name: 'runtime'
-            allowed_imports:
-              - '@hexagen/shared'
-              - '@hexagen/core-domain'
-
           - name: 'transaction-system'
             allowed_imports:
               - '@hexagen/shared'

@@ -233,7 +233,8 @@ describe("A hexagen-grant-issue-shaped grant, checked by the real GrantSignature
     assert.equal(result.success, false);
     assert.match(String(result.error), /no valid signature/);
     assert.equal(h.write.writes.length, 0);
-    assert.equal(h.trace.lines[0]?.halt_reason, "grant_denied");
+    assert.equal(h.trace.lines.length, 0);
+    assert.equal(h.trace.missing[0]?.reason, "signature not verified");
   });
 
   it("denies a grant when checked against a different workspace root (no matching trust root there)", async () => {

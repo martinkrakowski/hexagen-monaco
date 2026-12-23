@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 /// <reference types='node' />
-import * as fsPromises from "fs/promises";
 import * as fs from "fs";
 import { Project } from "ts-morph";
 import path from "node:path";
@@ -10,14 +9,23 @@ import {
   type ModuleReference,
   type ReferenceForm,
 } from "./module-references.js";
-import { isFileUnderModule } from "./module-file-scope.js";
+import { loadLinterConfig } from "./linter-config.js";
+import {
+  createCompilerFileSystem,
+  createProjectFiles,
+} from "./project-files.js";
+import {
+  isFileUnderModule,
+  isInside,
+  isProjectSource,
+  moduleRootsOutside,
+} from "./module-file-scope.js";
 // Manifest validation uses the schema from @hexagen/project-configuration
 // (packages/project-configuration/src/domain/model/manifest-schema/manifest-schema.ts)
 // via mergeSplitManifest(). Do not add a local schema to this package —
 // the authoritative schema lives with the domain that owns the manifest.
 import { mergeSplitManifest } from "@hexagen/project-configuration/server";
 import type { Manifest } from "@hexagen/sync";
-import type { LinterConfig } from "./subpath-violation.js";
 import {
   describeSubpathViolation,
   isSubpathViolation,
@@ -67,11 +75,13 @@ import { loadOptionalYamlConfig } from "./optional-yaml-config.js";
 import {
   checkCrossLayerRelativeImport,
   checkNodeBuiltinInLayer,
+  checkNpmPackageInApplication,
   checkNpmPackageInDomain,
   DEFAULT_LAYER_NAMES,
   resolveFileHexagonalLayer,
 } from "./layer-purity-violation.js";
 import type { BaselineEntry, ViolationRecord } from "./ratchet-baseline.js";
+import { checkDomGlobals } from "./dom-global-violation.js";
 import { checkInPortUnknown } from "./in-port-unknown-violation.js";
 import {
   DEFAULT_BASELINE_RELATIVE_PATH,
@@ -187,6 +197,12 @@ function findProjectRoot(): string {
 }
 
 const ROOT_DIR = findProjectRoot();
+
+// `--contained` reads nothing outside the project root, with links resolved.
+// `hexagen scan` sets it: a tree to import is judged by its own files. Without
+// it a tsconfig may still extend one above the root, as in a monorepo.
+const CONTAINED = process.argv.includes("--contained");
+const projectFiles = createProjectFiles(ROOT_DIR, CONTAINED);
 
 // ─── Configuration Paths ────────────────────────────────────────────────────
 
@@ -328,7 +344,7 @@ const PKG_ROOT_PATH = path.join(ROOT_DIR, workspacesDir);
 /** Invariants files that are absent; what runs instead goes into the verdict. */
 const ruleFilesMissing: RuleFileMissing[] = [];
 
-const readUtf8 = (p: string) => fsPromises.readFile(p, "utf8");
+const readUtf8 = async (p: string) => projectFiles.readText(p);
 
 /**
  * Apply an optional-config load, holding the linter's fail-closed contract.
@@ -434,10 +450,7 @@ const layoutLayers = resolveLayoutLayers(layoutConfig);
 const DOMAIN_LAYER = layoutLayers.domain;
 const APPLICATION_LAYER = layoutLayers.application;
 
-const linterConfigLoad = await loadOptionalYamlConfig<LinterConfig>(
-  LINTER_CONFIG_PATH,
-  readUtf8,
-);
+const linterConfigLoad = await loadLinterConfig(LINTER_CONFIG_PATH);
 if (linterConfigLoad.kind === "missing") {
   ruleFilesMissing.push({
     file: LINTER_CONFIG_FILE,
@@ -462,6 +475,13 @@ const ENFORCE_CONTEXT_DECLARATIONS = contextDeclarationsEnforced(linterConfig);
 
 /** Opt-in, same shape: see `import_forms` in LinterConfig. */
 const ENFORCE_IMPORT_FORMS = linterConfig.import_forms?.enforce === true;
+
+/** Opt-in, same shape: see `application_packages` in LinterConfig. */
+const ENFORCE_APPLICATION_PACKAGES =
+  linterConfig.application_packages?.enforce === true;
+
+/** Opt-in, same shape: see `domain_globals` in LinterConfig. */
+const ENFORCE_DOMAIN_GLOBALS = linterConfig.domain_globals?.enforce === true;
 
 const layoutLoad = await loadLayoutConfig(LAYOUT_PATH, readUtf8);
 let layout: LayoutConfig | undefined;
@@ -502,7 +522,7 @@ function loadBaseline(filePath: string): BaselineEntry[] {
     return [];
   }
   try {
-    return parseBaseline(fs.readFileSync(filePath, "utf8")).entries;
+    return parseBaseline(projectFiles.readText(filePath)).entries;
   } catch (e) {
     logger.error(
       `FATAL ERROR: arch-lint baseline exists but could not be loaded from ${filePath}`,
@@ -563,7 +583,17 @@ const CONTEXT_FILE_BY_NAME = await loadContextFileMap();
 
 function resolveTsconfigPath(): string {
   if (tsconfigArg) return path.resolve(ROOT_DIR, tsconfigArg);
-  if (layout?.tsconfig) return path.resolve(ROOT_DIR, layout.tsconfig);
+  if (layout?.tsconfig) {
+    const mapped = path.resolve(ROOT_DIR, layout.tsconfig);
+    if (isInside(ROOT_DIR, mapped)) return mapped;
+    logger.error(
+      "FATAL ERROR: `tsconfig` in layout.yaml is outside the project root.",
+    );
+    logger.error(
+      "  Set it to a file inside the project, or pass the file with --tsconfig <path>.",
+    );
+    process.exit(EXIT_COULD_NOT_RUN);
+  }
   const base = path.join(ROOT_DIR, "tsconfig.base.json");
   if (fs.existsSync(base)) return base;
   return path.join(ROOT_DIR, "tsconfig.json");
@@ -573,11 +603,12 @@ const TSCONFIG_PATH = resolveTsconfigPath();
 
 let project: Project;
 try {
-  if (!fs.existsSync(TSCONFIG_PATH)) {
+  if (!projectFiles.isFile(TSCONFIG_PATH)) {
     throw new Error(`tsconfig not found at ${TSCONFIG_PATH}`);
   }
   project = new Project({
     tsConfigFilePath: TSCONFIG_PATH,
+    fileSystem: createCompilerFileSystem(ROOT_DIR, CONTAINED),
   });
 } catch (e) {
   const message = e instanceof Error ? e.message : String(e);
@@ -619,14 +650,14 @@ function countsAsContextExportSource(filePath: string): boolean {
  * A co-located test file — `thing.test.ts` / `thing.spec.ts` (or `.tsx`) —
  * sitting NEXT TO the code it tests, rather than under `__tests__/`.
  *
- * `node-builtin-in-layer` and `npm-package-in-domain` do not apply to such a
+ * `node-builtin-in-layer` and the two npm-package rules do not apply to such a
  * file: a unit test's `import { it } from "vitest"` and `import assert from
  * "node:assert/strict"` are the harness, not a domain dependency on I/O or a
- * third-party package. Since 0.11.0 the two rules flagged every one of them,
+ * third-party package. Since 0.11.0 the first two rules flagged every one of them,
  * so a project that keeps tests beside the code collected a finding per test
  * file — a verdict no changelog line, ADR or test ever asked for.
  *
- * The exemption is deliberately EXACTLY those two rules, and it is NOT the
+ * The exemption is deliberately EXACTLY those rules, and it is NOT the
  * `isTestDoubleOrTest` skip: that one silences every import check in the
  * file, which would also drop cross-package, layer-import and subpath
  * findings from co-located tests. A test file is still held to those.
@@ -668,6 +699,27 @@ function contextRootAbs(moduleName: string): string {
   const mapped = layout?.contexts?.[moduleName]?.root;
   if (mapped) return path.resolve(ROOT_DIR, mapped);
   return path.join(PKG_ROOT_PATH, moduleName);
+}
+
+// A verdict covers this project only, so every module directory must be in it.
+const outsideModules = moduleRootsOutside(
+  ROOT_DIR,
+  [
+    ...new Set([
+      ...(manifest.bounded_contexts ?? []).map((m: { name: string }) => m.name),
+      ...Object.keys(layout?.contexts ?? {}),
+    ]),
+  ].map((name) => ({ name, root: contextRootAbs(name) })),
+);
+if (outsideModules.length > 0) {
+  logger.error("FATAL ERROR: a module directory is outside the project root.");
+  for (const { name, root } of outsideModules) {
+    logger.error(`  ${name}: ${toRelativePosix(root)}`);
+  }
+  logger.error(
+    "  Set its `root` in layout.yaml to a directory inside the project, or pass a --root that contains it.",
+  );
+  process.exit(EXIT_COULD_NOT_RUN);
 }
 
 function isIgnoredFile(filePath: string): boolean {
@@ -740,10 +792,10 @@ function checkArchitecturalIntegrity(): {
         path.resolve(ROOT_DIR, ctx.root),
         "package.json",
       );
-      if (!fs.existsSync(pkgJson)) return [];
+      if (!projectFiles.isFile(pkgJson)) return [];
       try {
         const name = (
-          JSON.parse(fs.readFileSync(pkgJson, "utf8")) as { name?: string }
+          JSON.parse(projectFiles.readText(pkgJson)) as { name?: string }
         ).name;
         if (typeof name === "string" && name.startsWith("@")) {
           return [name.slice(1).split("/")[0]];
@@ -1128,9 +1180,10 @@ function checkArchitecturalIntegrity(): {
             return;
           }
 
-          // AUD-011 hole 2, application half. (Hole 3 — npm packages — is
-          // domain-only by ADR-0054 §2c: application is the composition seam.)
-          const builtin = isColocatedTestFile(filePath)
+          // AUD-011 hole 2, application half. Hole 3 — npm packages — is
+          // opt-in here: ADR-0054 §2c leaves them to the application layer.
+          const isColocatedTest = isColocatedTestFile(filePath);
+          const builtin = isColocatedTest
             ? undefined
             : checkNodeBuiltinInLayer("application", moduleSpecifier);
           if (builtin) {
@@ -1138,6 +1191,23 @@ function checkArchitecturalIntegrity(): {
           }
 
           const sourceFile = target();
+          if (
+            ENFORCE_APPLICATION_PACKAGES &&
+            !isColocatedTest &&
+            !scopedImport &&
+            !unscopedImport &&
+            !isProjectSource(sourceFile)
+          ) {
+            const npmPackage = checkNpmPackageInApplication({
+              moduleSpecifier,
+              contextName: moduleName,
+              scope: SCOPE,
+              allowlist: linterConfig.application_package_allowlist,
+            });
+            if (npmPackage) {
+              report(applicationFinding(npmPackage.detail, npmPackage.rule));
+            }
+          }
           if (sourceFile) {
             const importPath = sourceFile.getFilePath();
             const isAllowed =
@@ -1172,6 +1242,22 @@ function checkArchitecturalIntegrity(): {
           target: () => declaration.getModuleSpecifierSourceFile(),
         }),
       );
+      if (
+        ENFORCE_DOMAIN_GLOBALS &&
+        fileLayer === "domain" &&
+        !isColocatedTestFile(filePath)
+      ) {
+        for (const { rule, specifier, detail } of checkDomGlobals(file)) {
+          errors.push(
+            record(
+              rule,
+              filePath,
+              specifier,
+              `Domain Violation in [${moduleName}]:\n  Domain file: ${path.relative(ROOT_DIR, filePath)}\n  ${detail}`,
+            ),
+          );
+        }
+      }
       const other = collectOtherReferences(file);
       other.references.forEach(checkReference);
       if (fileLayer === "domain") {
@@ -1259,14 +1345,14 @@ function checkArchitecturalIntegrity(): {
         reason,
       });
     };
-    if (!fs.existsSync(pkgJsonPath)) {
+    if (!projectFiles.isFile(pkgJsonPath)) {
       skipMarkerCheck(`no ${toRelativePosix(pkgJsonPath)}`);
       return;
     }
 
     let packageJson: { name?: string; exports?: Record<string, unknown> };
     try {
-      packageJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
+      packageJson = JSON.parse(projectFiles.readText(pkgJsonPath));
     } catch {
       skipMarkerCheck(`${toRelativePosix(pkgJsonPath)} could not be parsed`);
       return;
@@ -1280,7 +1366,8 @@ function checkArchitecturalIntegrity(): {
       packageName,
       packageJson.exports ?? {},
       linterConfig,
-      (filePath: string) => fs.readFileSync(filePath, "utf8"),
+      projectFiles.readText,
+      projectFiles.isFile,
     );
     if (markerViolation) {
       const message = `[${packageName}]\n File: ${path.relative(ROOT_DIR, markerViolation.filePath)}\n ${markerViolation.message}`;
@@ -1684,7 +1771,10 @@ async function reportAndExit(
   // Never claim a check that did not run (RCA #8). The declaration rule is
   // opt-in, so it is named only when linter-config.yaml turned it on.
   logger.info(
-    "Architecture is compliant. Checked: cross-context imports (manifest depends_on + shared-kernel types + linter-config), layer rules (incl. cross-layer relative imports, node builtins in domain/application, npm packages in domain), subpath conventions, server markers, required communication, in-port unknown check" +
+    "Architecture is compliant. Checked: cross-context imports (manifest depends_on + shared-kernel types + linter-config), layer rules (incl. cross-layer relative imports, node builtins in domain/application, npm packages in domain" +
+      (ENFORCE_APPLICATION_PACKAGES ? " and application" : "") +
+      "), subpath conventions, server markers, required communication, in-port unknown check" +
+      (ENFORCE_DOMAIN_GLOBALS ? ", browser globals in domain" : "") +
       (ENFORCE_CONTEXT_DECLARATIONS
         ? ", context-declaration accuracy (declared ports/adapters name an exported symbol)."
         : "."),
@@ -1706,7 +1796,7 @@ function writeBaseline(violations: ViolationRecord[]): void {
   let previous: BaselineEntry[] = [];
   if (fs.existsSync(BASELINE_PATH)) {
     try {
-      previous = parseBaseline(fs.readFileSync(BASELINE_PATH, "utf8")).entries;
+      previous = parseBaseline(projectFiles.readText(BASELINE_PATH)).entries;
     } catch (e) {
       logger.error(
         `FATAL ERROR: --update-baseline could not parse ${BASELINE_PATH}`,

@@ -46,3 +46,58 @@ export async function checkGrantSignature(
   }
   return { allowed: true, grant };
 }
+
+/**
+ * The fixed words a `grant_missing` record carries. Nothing the caller sent is
+ * part of them.
+ */
+export type UnverifiedGrantReason =
+  | "no grant"
+  | "grant has no id"
+  | "signature not verified";
+
+export type ProvenanceCheck =
+  | { readonly allowed: true; readonly grant: Grant }
+  | {
+      readonly allowed: false;
+      /** For the trace. */
+      readonly record: UnverifiedGrantReason;
+      /** For the caller. */
+      readonly reason: string;
+      readonly code: GrantDenialCode;
+    };
+
+/**
+ * A grant is named in the trace only once this allows it: it has an id and its
+ * signature verifies.
+ */
+export async function checkGrantProvenance(
+  grant: Grant | undefined,
+  signaturePort: GrantSignaturePort,
+): Promise<ProvenanceCheck> {
+  if (!grant) {
+    return {
+      allowed: false,
+      record: "no grant",
+      code: "grant_denied",
+      reason: "No Grant supplied",
+    };
+  }
+  const id: unknown = grant.id;
+  if (typeof id !== "string" || id.length === 0) {
+    return {
+      allowed: false,
+      record: "grant has no id",
+      code: "grant_denied",
+      reason: "Grant has no id",
+    };
+  }
+  const signature = await checkGrantSignature(grant, signaturePort);
+  return signature.allowed
+    ? signature
+    : { ...signature, record: "signature not verified" };
+}
+
+/** Added to a reply when the refusal left no record. */
+export const UNRECORDED_REFUSAL_NOTE =
+  "not recorded in the trace: a repository with a manifest keeps no record of a call without a verified grant";

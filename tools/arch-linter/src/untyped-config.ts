@@ -16,3 +16,19 @@ export function asList(value: unknown): unknown[] {
 export function strings(value: unknown): string[] {
   return asList(value).filter((v): v is string => typeof v === "string");
 }
+
+/**
+ * What an allow-list of `{ package, <values>: [...] }` entries grants to one
+ * context, `*` entries included. A value of the wrong shape grants nothing: a
+ * string would otherwise match by substring.
+ */
+export function grantsFor(
+  allowlist: unknown,
+  contextName: string,
+  values: string,
+): string[] {
+  return asList(allowlist)
+    .map(asMapping)
+    .filter((entry) => entry.package === contextName || entry.package === "*")
+    .flatMap((entry) => strings(entry[values]));
+}

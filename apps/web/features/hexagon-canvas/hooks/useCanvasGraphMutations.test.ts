@@ -125,7 +125,6 @@ describe("useCanvasGraphMutations", () => {
     const before = result.current;
 
     act(() => {
-      useCanvasGraphStore.getState().setLayoutCalculating(true);
       useCanvasGraphStore.getState().setGraph([node("z", 0, 0)], []);
     });
     rerender();

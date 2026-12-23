@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFormContext } from "react-hook-form";
 import type {
   ProjectConfig,
@@ -11,6 +11,7 @@ import { useZipExport } from "@/contexts/ZipExportContext";
 import { useGithubPublish } from "@/contexts/GithubPublishContext";
 import { useProjectExportRecord } from "@/contexts/ProjectExportRecordContext";
 import type { ViewMode } from "@/types/view-mode";
+import type { GenerationOutcome } from "../../workspace-shell/hooks/useProjectGenerationFlow";
 import { StepHeader } from "./StepHeader";
 import { WizardFooter } from "../WizardFooter";
 import {
@@ -21,14 +22,28 @@ import {
   AddOnsSummary,
   ExportActions,
   GenerateConfirmDialog,
+  SaveCopyDialog,
 } from "./summary-step";
 
 interface SummaryStepProps {
   onBack: () => void;
-  onGenerate: () => void;
+  onGenerate: () => Promise<GenerationOutcome>;
   canProceed: boolean;
   isGenerating: boolean;
+  /** Toggles the view, so it is only called when not already on the code view. */
   onViewModeChange: (mode: ViewMode) => void;
+  viewMode?: ViewMode;
+  /** Why the last generation did not complete. */
+  errorMessage?: string | null;
+  /** Name of the saved project that generating will update. */
+  openProjectName?: string;
+  /** Files of that project edited in the code view. */
+  editedFilePaths?: readonly string[];
+  /** Set when the page holds a project that can be saved as a copy. */
+  saveCopy?: {
+    suggestedName: () => string;
+    save: (name: string, tenantId: string | null) => Promise<string | null>;
+  };
   currentStep?: number;
   totalSteps?: number;
   title?: string;
@@ -47,6 +62,11 @@ export function SummaryStep({
   canProceed,
   isGenerating,
   onViewModeChange,
+  viewMode,
+  errorMessage,
+  openProjectName,
+  editedFilePaths,
+  saveCopy,
   currentStep = 6,
   totalSteps = 6,
   title,
@@ -54,6 +74,11 @@ export function SummaryStep({
 }: SummaryStepProps) {
   const { watch } = useFormContext<ProjectConfig>();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // What the copy dialog was opened with; kept while the copy takes its place.
+  const [copyOffer, setCopyOffer] = useState<{
+    suggestedName: string;
+    sourceName?: string;
+  } | null>(null);
 
   const { state: zipState, canExport, exportZip } = useZipExport();
   const {
@@ -84,10 +109,23 @@ export function SummaryStep({
     0,
   );
 
-  const handleConfirm = () => {
+  // Read after the generation, when the props from the click are out of date.
+  const viewRef = useRef({ viewMode, onViewModeChange });
+  viewRef.current = { viewMode, onViewModeChange };
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleConfirm = async () => {
     setConfirmOpen(false);
-    onGenerate();
-    onViewModeChange("code");
+    const outcome = await onGenerate();
+    if (outcome.kind !== "success" || !outcome.shown) return;
+    if (!mountedRef.current || viewRef.current.viewMode === "code") return;
+    viewRef.current.onViewModeChange("code");
   };
 
   return (
@@ -111,6 +149,19 @@ export function SummaryStep({
           )}
           <WorkspaceTemplateSummary workspaceTemplate={workspaceTemplate} />
           <AddOnsSummary />
+          {isGenerating && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Generating the project…
+            </p>
+          )}
+          {!isGenerating && errorMessage && (
+            <p
+              role="alert"
+              className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {errorMessage}
+            </p>
+          )}
           {canExport && (
             <ExportActions
               isAuthenticated={isAuthenticated}
@@ -132,7 +183,24 @@ export function SummaryStep({
         currentStep={currentStep}
         totalSteps={totalSteps}
         showNext={false}
+        onSaveCopy={
+          saveCopy
+            ? () =>
+                setCopyOffer({
+                  suggestedName: saveCopy.suggestedName(),
+                  sourceName: openProjectName,
+                })
+            : undefined
+        }
       />
+
+      {copyOffer && saveCopy && (
+        <SaveCopyDialog
+          {...copyOffer}
+          onSave={saveCopy.save}
+          onClose={() => setCopyOffer(null)}
+        />
+      )}
 
       <GenerateConfirmDialog
         open={confirmOpen}
@@ -140,7 +208,9 @@ export function SummaryStep({
         peerMappingCount={peerMappings.length}
         totalPorts={totalPorts}
         workspaceName={governance?.workspaceName}
-        onConfirm={handleConfirm}
+        openProjectName={openProjectName}
+        editedFilePaths={editedFilePaths}
+        onConfirm={() => void handleConfirm()}
         onCancel={() => setConfirmOpen(false)}
       />
     </div>

@@ -5,7 +5,7 @@ import { StructuredDiffReconciliationAdapter } from "../infrastructure/adapters/
 import { VerdictComparatorAdapter } from "../infrastructure/adapters/verdict-comparator.adapter.js";
 import { GovernanceAwareConflictResolverAdapter } from "../infrastructure/adapters/governance-aware-conflict-resolver.adapter.js";
 import type { ReconcileRequest } from "../application/ports/in/reconcile.port.js";
-import type { LinterReportLike } from "../application/ports/in/lint-filter.port.js";
+import type { LinterReportLike } from "@hexagen/core-domain";
 import type {
   ProjectSpecLike,
   ArchitectureGraphLike,

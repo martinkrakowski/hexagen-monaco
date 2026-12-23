@@ -1,6 +1,9 @@
 import { test, describe } from "vitest";
 import assert from "node:assert";
-import { ExecuteManifestRepairUseCase } from "../../../src/application/use-cases/staged-generation/execute-manifest-repair.use-case";
+import {
+  ExecuteManifestRepairUseCase,
+  MAX_REPAIR_OUTPUT_CHARS,
+} from "../../../src/application/use-cases/staged-generation/execute-manifest-repair.use-case";
 import type { SendStructuredRequestPort } from "@hexagen/local-llm/client";
 import { StageMaxRetriesError } from "../../../src/domain/errors/stage-errors";
 import type { StageTelemetry } from "../../../src/domain/value-objects/stage-telemetry";
@@ -99,4 +102,52 @@ describe("ExecuteManifestRepairUseCase", () => {
       assert.ok(result.error instanceof StageMaxRetriesError);
     }
   });
+
+  test("returns an output of exactly the length limit", async () => {
+    const half = "x".repeat(MAX_REPAIR_OUTPUT_CHARS / 2);
+    const port = createMockReviewerPort(async function* () {
+      yield { success: true, value: half };
+      yield { success: true, value: half };
+    });
+    const result = await new ExecuteManifestRepairUseCase(port).execute(
+      "x",
+      report,
+    );
+    assert.ok(result.success);
+    assert.strictEqual(result.value.length, MAX_REPAIR_OUTPUT_CHARS);
+  });
+
+  for (const closing of ["closes", "throws while closing"]) {
+    test(`stops reading above the length limit, without a retry, when the stream ${closing}`, async () => {
+      let calls = 0;
+      let chunks = 0;
+      let closed = 0;
+      const port = createMockReviewerPort(async function* () {
+        calls++;
+        try {
+          for (;;) {
+            chunks++;
+            yield { success: true, value: "x".repeat(10_000) };
+          }
+        } finally {
+          closed++;
+          // eslint-disable-next-line no-unsafe-finally
+          if (closing !== "closes") throw new Error("aborted");
+        }
+      });
+      const result = await new ExecuteManifestRepairUseCase(port).execute(
+        "x",
+        report,
+      );
+      assert.ok(!result.success);
+      assert.match(
+        String(result.error),
+        /output is too long \(exceeds 100,000 characters\)/,
+      );
+      assert.deepStrictEqual(
+        { calls, chunks, closed },
+        { calls: 1, chunks: 11, closed: 1 },
+      );
+    });
+  }
 });

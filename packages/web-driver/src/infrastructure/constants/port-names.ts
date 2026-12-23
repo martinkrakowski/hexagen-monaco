@@ -112,8 +112,6 @@ export const PORT_NAMES = {
   // ============================================================================
   /** Map semantic nodes to visual components and properties */
   MAP_NODE_VISUAL_USE_CASE: "MapNodeVisualUseCase",
-  /** Solve graph auto-layout (dagre, ELK, etc.) */
-  SOLVE_GRAPH_LAYOUT_USE_CASE: "SolveGraphLayoutUseCase",
 
   // ============================================================================
   // Project Generation Ports

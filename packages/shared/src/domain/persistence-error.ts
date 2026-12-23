@@ -1,7 +1,7 @@
 /**
  * Discriminated union of persistence-specific errors.
  *
- * Part of the shared kernel — imported by monaco-orchestration and web-driver.
+ * Part of the shared kernel — imported by web-driver.
  */
 export type PersistenceError =
   | { kind: "NotFound"; message: string }

@@ -47,6 +47,3 @@ export type TopologyInvariants =
         appliesTo: NodeKind[]; // If empty, applies to all nodes
       };
     };
-
-// Runtime type guards moved to @hexagen/runtime
-// Use isAcyclicInvariant(), isConnectedInvariant(), isContainmentInvariant(), isDegreeConstraintInvariant() from @hexagen/runtime instead

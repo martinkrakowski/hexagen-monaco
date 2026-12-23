@@ -1,6 +1,6 @@
 # Surface Add-On Materialization Warnings & Errors (PR 3)
 
-**Status:** Approved — A1 locked; ready for PR 3a
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #217 (PR 3a), #218 (PR 3b, code view), #219 (ZIP) and #220 (GitHub dialog), with follow-up #223. Nothing is left of the required steps. Earlier status: Approved — A1 locked; ready for PR 3a
 **Date:** 2026-06-04
 **Parent:** `hydrate-code-view-with-addon-templates.md` (overall plan, Phase 3) · builds on the merged series **#211 → #212 → #213 → #214 → #215**
 

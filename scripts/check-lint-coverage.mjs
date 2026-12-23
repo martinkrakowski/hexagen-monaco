@@ -17,9 +17,10 @@
  * Exit codes: 0 compliant · 1 drift · 2 the check could not run.
  */
 
-import { readFileSync, readdirSync, existsSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { CheckCannotRun, discoverWorkspaces } from "./lib/workspaces.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -36,10 +37,6 @@ const UNLINTED = new Set([
   "@hexagen/template-engine",
 ]);
 
-function readJson(path) {
-  return JSON.parse(readFileSync(path, "utf8"));
-}
-
 /**
  * A `lint` script only counts if it actually invokes eslint. `turbo run lint`
  * is satisfied by `"lint": "echo ok"` or `"lint": "exit 0"` just as well as by
@@ -55,47 +52,15 @@ function invokesEslint(script) {
   );
 }
 
-function workspaceGlobs() {
-  const root = readJson(join(ROOT, "package.json"));
-  const globs = root.workspaces;
-  if (!Array.isArray(globs) || globs.length === 0) {
-    console.error(
-      "❌ Root package.json declares no `workspaces` array — cannot enumerate packages.",
-    );
-    process.exit(2);
-  }
-  return globs;
-}
-
-function discoverPackages() {
-  const found = [];
-  for (const glob of workspaceGlobs()) {
-    // The repo only uses single-level `dir/*` globs; anything else is a schema
-    // change this check must be updated for rather than quietly ignore.
-    if (!glob.endsWith("/*")) {
-      console.error(
-        `❌ Unsupported workspace glob "${glob}" — update this check.`,
-      );
-      process.exit(2);
-    }
-    const parent = join(ROOT, glob.slice(0, -2));
-    if (!existsSync(parent)) continue;
-    for (const entry of readdirSync(parent, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const manifest = join(parent, entry.name, "package.json");
-      if (!existsSync(manifest)) continue;
-      const pkg = readJson(manifest);
-      if (!pkg.name) continue;
-      found.push({ name: pkg.name, hasLint: invokesEslint(pkg.scripts?.lint) });
-    }
-  }
-  return found;
-}
-
-const packages = discoverPackages();
-
-if (packages.length === 0) {
-  console.error("❌ Discovered zero workspaces — refusing to report coverage.");
+let packages;
+try {
+  packages = discoverWorkspaces(ROOT).map(({ name, manifest }) => ({
+    name,
+    hasLint: invokesEslint(manifest.scripts?.lint),
+  }));
+} catch (error) {
+  if (!(error instanceof CheckCannotRun)) throw error;
+  console.error(`❌ ${error.message}`);
   process.exit(2);
 }
 

@@ -1,6 +1,6 @@
 # Orchestration package hardening (wave `orchestration-parity-w02`)
 
-**Status:** r3. **The owner decided every item in §2 on 2026-10-01.** Each recommendation was adopted, and P-D7 took option **(G), an explicit marker**. Lane PB1 is in flight, and the other lanes follow the order in §3. A read-only review ran twice, and its findings are folded in.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #710 (PB1), #715 (PB2), #720 (PB3), #712 (PB4), #719 (PB5), #718 (PB6), #725 (PB7) and #714 (PB8), all in `tools/orchestration/`. Nothing is left. Earlier status: r3. **The owner decided every item in §2 on 2026-10-01.** Each recommendation was adopted, and P-D7 took option **(G), an explicit marker**. Lane PB1 is in flight, and the other lanes follow the order in §3. A read-only review ran twice, and its findings are folded in.
 
 **Source.** This plan takes 14 hardening items that came from operating these tools on real waves and turns them into a plan. Every item, including the A-to-D labels, is described here on its own terms. Every change stays generic, and machine facts stay in consumer config (OW-D7 of `2026-09-29_orchestration-template.md`).
 

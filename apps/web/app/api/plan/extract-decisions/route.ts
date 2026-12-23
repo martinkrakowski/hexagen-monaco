@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth.js";
 import { createLLMProvider, resolveWebLlmApiKey } from "@/lib/wire.shared";
 import { enforceDailyQuota } from "../../../../lib/enforce-quota";
 import { checkRateLimit } from "../../../../lib/rate-limiter";
+import { MAX_EXTRACT_TITLE_CHARS } from "../../../../lib/chat-request-limits";
 
 /** Generous cap on the pasted transcript (same bound as the spec-convert
  * route) — a runaway payload should 400, not be forwarded to the provider. */
@@ -103,6 +104,12 @@ export async function POST(request: NextRequest) {
       { error: "Transcript too large." },
       { status: 400 },
     );
+  }
+  if (
+    typeof body.title === "string" &&
+    body.title.length > MAX_EXTRACT_TITLE_CHARS
+  ) {
+    return NextResponse.json({ error: "Title too long." }, { status: 400 });
   }
   const title =
     typeof body.title === "string" && body.title.trim()

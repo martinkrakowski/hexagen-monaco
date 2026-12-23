@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { SyncConfig } from "../config.js";
+import { assertInside } from "../path-containment.js";
 import type { ReportRecorder } from "../domain/types.js";
 
 /**
@@ -26,6 +27,9 @@ export async function reapLegacyFolders(
   for (const layer of legacyLayers) {
     const layerPath = path.join(moduleDir, layer);
     const relativePath = path.relative(config.workspaceRoot, layerPath);
+
+    // Before any listing or removal, and outside the ENOENT catch below.
+    await assertInside(config.workspaceRoot, layerPath);
 
     try {
       const entries = await fs.readdir(layerPath);
