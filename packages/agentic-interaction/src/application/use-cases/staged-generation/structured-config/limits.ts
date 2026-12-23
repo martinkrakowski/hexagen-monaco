@@ -23,6 +23,12 @@ export const MAX_STRUCTURED_CONFIG_TEXT = 5 * MAX_STRUCTURED_CONFIG_CHARS;
 export const MAX_STRUCTURED_CONFIG_DEPTH = 100;
 
 /**
+ * Most bounded contexts a config may declare. Port mapping and type review ask
+ * the model once per context. Matches the codec generators' context limit.
+ */
+export const MAX_STRUCTURED_CONFIG_CONTEXTS = 64;
+
+/**
  * The one key no map may hold: assigning to it replaces an object's prototype
  * instead of adding an entry. Other names of built-in members (`constructor`,
  * `prototype`, `toString`) are ordinary keys; lookups by name use own keys only.
@@ -33,6 +39,15 @@ export function assertConfigLength(rawConfig: string): void {
   if (rawConfig.length > MAX_STRUCTURED_CONFIG_CHARS) {
     throw new StructuredConfigShapeError(
       `Config is too large (exceeds ${MAX_STRUCTURED_CONFIG_CHARS.toLocaleString("en-US")} characters).`,
+    );
+  }
+}
+
+export function assertContextCount(count: number): void {
+  if (count > MAX_STRUCTURED_CONFIG_CONTEXTS) {
+    throw new StructuredConfigShapeError(
+      `Config declares too many bounded contexts: ${count.toLocaleString("en-US")} ` +
+        `(limit: ${MAX_STRUCTURED_CONFIG_CONTEXTS}). Split it into smaller configs.`,
     );
   }
 }
