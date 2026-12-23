@@ -1242,7 +1242,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@hexagen/ontology@workspace:packages/ontology":
+"@hexagen/ontology@workspace:*, @hexagen/ontology@workspace:packages/ontology":
   version: 0.0.0-use.local
   resolution: "@hexagen/ontology@workspace:packages/ontology"
   dependencies:
@@ -1414,6 +1414,7 @@ __metadata:
   dependencies:
     "@eslint/js": "npm:^9.0.0"
     "@hexagen/governance": "workspace:*"
+    "@hexagen/ontology": "workspace:*"
     "@hexagen/project-configuration": "workspace:*"
     "@hexagen/shared": "workspace:*"
     "@hexagen/template-engine": "workspace:*"

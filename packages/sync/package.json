@@ -43,6 +43,7 @@
   ],
   "dependencies": {
     "@hexagen/governance": "workspace:*",
+    "@hexagen/ontology": "workspace:*",
     "@hexagen/project-configuration": "workspace:*",
     "@hexagen/shared": "workspace:*",
     "@hexagen/template-engine": "workspace:*",
