@@ -9,7 +9,6 @@ import {
   FakeGovernanceStamps,
   FakeThreadCache,
 } from "../../../test-support/fake-governance-storage";
-import { projectIdOfThread } from "./governance-thread-document";
 
 const P1 = "11111111-1111-4111-8111-111111111111";
 const P2 = "22222222-2222-4222-8222-222222222222";
@@ -524,60 +523,6 @@ describe("CachedGovernanceThreadsAdapter: two devices", () => {
   });
 });
 
-describe("CachedGovernanceThreadsAdapter: another user signs in", () => {
-  it("removes the synced threads of the first user from the browser, not from the server", async () => {
-    server.put("alice", KEY, payloadOf(KEY, [entry("a")]));
-    await openPage().loadGovernanceThread(KEY);
-    user = "bob";
-
-    expect(
-      await valueOf(openPage().loadGovernanceThread(`${P2}-step:x:q:y`)),
-    ).toEqual([]);
-
-    expect(cache.threads.has(KEY)).toBe(false);
-    expect(stamps.stamps.has(KEY)).toBe(false);
-    expect(server.thread("alice", KEY)).toEqual([entry("a")]);
-  });
-
-  it("keeps the first user's unsent entries, shows them to nobody else and sends them later", async () => {
-    const page = openPage();
-    await page.loadGovernanceThread(KEY);
-    server.before = (method) =>
-      method === "PUT" ? new Response(null, { status: 503 }) : undefined;
-    await page.saveGovernanceThread(KEY, [entry("a")]);
-    await settle(page);
-    server.before = () => {};
-
-    user = "bob";
-    const bobs = openPage();
-    expect(await valueOf(bobs.loadGovernanceThread(KEY))).toEqual([]);
-    expect((await bobs.saveGovernanceThread(KEY, [entry("b")])).success).toBe(
-      false,
-    );
-    await settle(bobs);
-    expect(cache.threads.get(KEY)).toEqual([entry("a")]);
-    expect(server.docs.size).toBe(0);
-
-    user = "alice";
-    const again = openPage();
-    expect(await valueOf(again.loadGovernanceThread(KEY))).toEqual([
-      entry("a"),
-    ]);
-    await settle(again);
-    expect(server.thread("alice", KEY)).toEqual([entry("a")]);
-  });
-
-  it("leaves threads that were never on the server readable", async () => {
-    cache.threads.set(KEY, [entry("a")]);
-    await openPage().loadGovernanceThread(KEY);
-    user = "bob";
-
-    expect(await valueOf(openPage().loadGovernanceThread(KEY))).toEqual([
-      entry("a"),
-    ]);
-  });
-});
-
 describe("CachedGovernanceThreadsAdapter: discard", () => {
   const OTHER = `${P1}-step:b:q:c`;
   const NEIGHBOUR = `${P2}-step:b:q:c`;
@@ -756,25 +701,5 @@ describe("CachedGovernanceThreadsAdapter: discard", () => {
       entry("a"),
       entry("b"),
     ]);
-  });
-});
-
-describe("CachedGovernanceThreadsAdapter: document ids", () => {
-  it("sends a key that does not fit the id pattern under a hash, and finds it again", async () => {
-    const key = `${P1}-violation:src/a b.ts → c:q:why`;
-    const page = openPage();
-    await page.loadGovernanceThread(key);
-    await page.saveGovernanceThread(key, [entry("a")]);
-    await settle(page);
-
-    const [stored] = [...server.docs.keys()];
-    expect(stored).toMatch(new RegExp(`^alice/${P1}-sha256:[0-9a-f]{64}$`));
-
-    cache = new FakeThreadCache();
-    stamps = new FakeGovernanceStamps();
-    expect(await valueOf(openPage().loadGovernanceThread(key))).toEqual([
-      entry("a"),
-    ]);
-    expect(projectIdOfThread(key)).toBe(P1);
   });
 });

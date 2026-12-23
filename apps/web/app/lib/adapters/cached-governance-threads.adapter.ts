@@ -39,6 +39,14 @@ interface Address {
   documentId: string;
 }
 
+/** Steps on the browser copy that an owner check must treat apart. */
+export interface BrowserCopy {
+  /** Removes a synced copy, whoever wrote it, when another user signs in. */
+  remove(contextKey: string): Promise<Result<void>>;
+  /** Reads what a save is about to change. */
+  readForSave(contextKey: string): Promise<Result<GovernanceEntry[]>>;
+}
+
 type ServerThread =
   | { state: "found"; entries: GovernanceEntry[]; rev: number }
   | { state: "absent" }
@@ -49,6 +57,10 @@ const failure = (message: string): { success: false; error: Error } => ({
   success: false,
   error: new Error(message),
 });
+
+/** Whether this browser sent every entry the server copy holds. */
+const wroteAll = (stamp: GovernanceStamp, entries: GovernanceEntry[]) =>
+  entries.every((entry) => stamp.unsent.includes(entry.id));
 
 /**
  * Governance threads on the server, with the browser copy as the cache. Chat
@@ -87,11 +99,11 @@ export class CachedGovernanceThreadsAdapter
       string | null
     > = defaultUserIdSource,
     private readonly userIdTimeoutMs: number = REMOTE_REQUEST_TIMEOUT_MS,
-    /** Removes a synced copy whoever wrote it, when another user signs in. */
-    private readonly removeCopy: (
-      contextKey: string,
-    ) => Promise<Result<void>> = (contextKey) =>
-      cache.clearGovernanceThread(contextKey),
+    /** The browser copy where this adapter acts for itself, not for a view. */
+    private readonly browser: BrowserCopy = {
+      remove: (contextKey) => cache.clearGovernanceThread(contextKey),
+      readForSave: (contextKey) => cache.loadGovernanceThread(contextKey),
+    },
   ) {}
 
   loadChatHistory(): Promise<Result<ChatMessage[]>> {
@@ -177,7 +189,7 @@ export class CachedGovernanceThreadsAdapter
       const saved = await this.local.run(
         projectId,
         async (): Promise<Result<void>> => {
-          const stored = await this.cache.loadGovernanceThread(contextKey);
+          const stored = await this.browser.readForSave(contextKey);
           if (!stored.success) return stored;
           const current = readEntries(stored.value);
           if (current === null) {
@@ -206,7 +218,11 @@ export class CachedGovernanceThreadsAdapter
               ownerId: stamp.ownerId,
               rev: stamp.rev,
               unsent: [
-                ...new Set([...stamp.unsent, ...changes.map((e) => e.id)]),
+                ...new Set([
+                  // What a discard kept track of is gone from the browser.
+                  ...(stamp.discarded ? [] : stamp.unsent),
+                  ...changes.map((e) => e.id),
+                ]),
               ],
             });
           }
@@ -328,6 +344,10 @@ export class CachedGovernanceThreadsAdapter
 
     if (server.state === "absent") {
       if (stamp === undefined) return show(mine);
+      if (stamp.discarded) {
+        await this.setStamp(contextKey, null);
+        return show(mine);
+      }
       const unsent = stamp.unsent.length > 0;
       // With nothing unsent it was deleted elsewhere, or the database is a new
       // one: the browser copy stays, as a thread that is only in this browser.
@@ -335,7 +355,11 @@ export class CachedGovernanceThreadsAdapter
       return show(mine, unsent);
     }
 
-    if (stamp?.discarded && (stamp.rev === null || stamp.rev === server.rev)) {
+    if (
+      stamp?.discarded &&
+      (stamp.rev === server.rev ||
+        (stamp.rev === null && wroteAll(stamp, server.entries)))
+    ) {
       this.laterRemote(address.projectId, async () => {
         await this.deleteDiscarded(address.projectId, contextKey);
       });
@@ -440,11 +464,14 @@ export class CachedGovernanceThreadsAdapter
     let stamp = (await this.stamps.readAll()).get(contextKey);
     if (stamp !== undefined) {
       if (stamp.ownerId !== userId || stamp.unsent.length === 0) return null;
+      if (stamp.discarded) return null;
     }
     const stored = await this.cache.loadGovernanceThread(contextKey);
     const entries = stored.success ? readEntries(stored.value) : null;
     if (entries === null || entries.length === 0) return null;
-    if (stamp === undefined) {
+    // A first write carries every entry: the stamp names them all, so that a
+    // later discard can tell this write from another device's.
+    if (stamp === undefined || stamp.rev === null) {
       stamp = { ownerId: userId, rev: null, unsent: entries.map((e) => e.id) };
       await this.setStamp(contextKey, stamp);
     }
@@ -501,10 +528,12 @@ export class CachedGovernanceThreadsAdapter
     if (address === null || stamp.ownerId !== address.userId) return false;
     let { rev } = stamp;
     if (rev === null) {
-      // The answer to the first write never came: ask what is there.
+      // The answer to the first write never came: ask what is there. A thread
+      // with entries this browser did not send is another device's.
       const server = await this.readServer(address);
-      if (server.state === "found") rev = server.rev;
-      else if (server.state !== "absent") return false;
+      if (server.state === "found") {
+        if (wroteAll(stamp, server.entries)) rev = server.rev;
+      } else if (server.state !== "absent") return false;
     }
     // Refused: the next load decides. It deletes the same revision, and shows
     // one that another device has written since.
@@ -607,21 +636,25 @@ export class CachedGovernanceThreadsAdapter
 
   private async signedInUser(): Promise<string | null> {
     if (this.tenantIdSource() !== null) return null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), this.userIdTimeoutMs);
-    });
-    let userId: string | null;
-    try {
-      userId = await Promise.race([this.userIdSource(), timedOut]);
-    } finally {
-      clearTimeout(timer);
-    }
+    const userId = await this.sessionUser();
     if (userId !== null && userId !== this.currentUserId) {
       await this.forgetOtherUsers(userId);
       this.currentUserId = userId;
     }
     return userId;
+  }
+
+  /** The session's user id, or null when it does not say in time. */
+  private async sessionUser(): Promise<string | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), this.userIdTimeoutMs);
+    });
+    try {
+      return await Promise.race([this.userIdSource(), timedOut]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -643,7 +676,7 @@ export class CachedGovernanceThreadsAdapter
         ) {
           return;
         }
-        const cleared = await this.removeCopy(contextKey);
+        const cleared = await this.browser.remove(contextKey);
         if (!cleared.success) return;
         this.shown.delete(contextKey);
         await this.setStamp(contextKey, null);
@@ -651,7 +684,10 @@ export class CachedGovernanceThreadsAdapter
     }
   }
 
-  /** Turns the stamps of discarded threads into markers. Runs in `local`. */
+  /**
+   * Turns the signed-in user's stamps of discarded threads into markers; those
+   * of another user stay as they are. Runs in `local`.
+   */
   private async markDiscarded(
     matches: (contextKey: string) => boolean,
   ): Promise<void> {
@@ -661,11 +697,15 @@ export class CachedGovernanceThreadsAdapter
     for (const contextKey of [...this.deviceOnly]) {
       if (matches(contextKey)) this.setDeviceOnly(contextKey, false);
     }
+    const owner =
+      (await this.sessionUser().catch(() => null)) ?? this.currentUserId;
     await this.stamps.change((stamps) => {
       for (const [contextKey, stamp] of [...stamps]) {
-        if (!matches(contextKey)) continue;
-        // Also without a revision: a first write may have arrived unanswered.
-        stamps.set(contextKey, { ...stamp, unsent: [], discarded: true });
+        if (!matches(contextKey) || stamp.ownerId !== owner) continue;
+        // Also without a revision: a first write may have arrived unanswered,
+        // and the ids it sent then say which server copy is this one.
+        const unsent = stamp.rev === null ? stamp.unsent : [];
+        stamps.set(contextKey, { ...stamp, unsent, discarded: true });
       }
     });
   }
