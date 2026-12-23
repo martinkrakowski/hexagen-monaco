@@ -9,6 +9,8 @@ export interface ChangeEntry {
   after: string | null;
   /** The relations this command removed, with or without a context. */
   removedRelations?: PeerContextMapping[];
+  /** How many stored copies one removal took, when more than one. */
+  copies?: number;
 }
 
 export interface ChangeSummary {
@@ -18,11 +20,15 @@ export interface ChangeSummary {
     contextsBefore: number;
     contextsAfter: number;
     contextsRemoved: number;
+    /** Pairs of contexts that were related before and are not afterwards. */
     relationsRemoved: number;
   };
   /** True when most of the contexts the project started with are dropped. */
   removesManyContexts: boolean;
 }
+
+const pairOf = (m: PeerContextMapping) =>
+  JSON.stringify([m.consumerContext, m.providerContext]);
 
 export function summarizeChanges(
   changes: ChangeEntry[],
@@ -34,6 +40,7 @@ export function summarizeChanges(
   const contextsBefore = original.length;
   const kept = new Set(after.boundedContexts.map((c) => c.id));
   const contextsRemoved = original.filter((c) => !kept.has(c.id)).length;
+  const related = new Set((after.peerMappings ?? []).map(pairOf));
   return {
     changes,
     counts: {
@@ -41,10 +48,11 @@ export function summarizeChanges(
       contextsBefore,
       contextsAfter: after.boundedContexts.length,
       contextsRemoved,
-      relationsRemoved: changes.reduce(
-        (sum, c) => sum + (c.removedRelations?.length ?? 0),
-        0,
-      ),
+      relationsRemoved: new Set(
+        (before.peerMappings ?? [])
+          .map(pairOf)
+          .filter((pair) => !related.has(pair)),
+      ).size,
     },
     removesManyContexts: contextsRemoved * 2 > contextsBefore,
   };

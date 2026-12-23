@@ -10,6 +10,7 @@ vi.mock("idb-keyval", () => ({
   del: vi.fn(async (key: string) => {
     idb.store.delete(key);
   }),
+  keys: vi.fn(async () => [...idb.store.keys()]),
   update: vi.fn(async (key: string, updater: (val: unknown) => unknown) => {
     idb.store.set(key, updater(idb.store.get(key)));
   }),
@@ -25,7 +26,11 @@ import {
   CachedEditorWorkspaceAdapter,
   HttpEditorWorkspaceAdapter,
 } from "./http-editor-workspace.adapter";
-import { IDBEditorWorkspaceAdapter } from "./idb-editor-workspace.adapter";
+import {
+  IDBEditorWorkspaceAdapter,
+  LIFT_STAMP_KEY,
+  WORKSPACE_KEY_PREFIX,
+} from "./idb-editor-workspace.adapter";
 import { IDBSavedProjectsAdapter } from "./idb-saved-projects.adapter";
 import { OwnerCheckedChatPersistence } from "./owner-checked-chat-persistence.adapter";
 
@@ -316,5 +321,143 @@ describe("governance threads: the cache owner is checked", () => {
     user = null;
     await open().saveGovernanceThread("key", [entry("local")]);
     assert.deepEqual(await read(open(), "key"), ["local"]);
+  });
+});
+
+describe("project purge: the workspace owner is checked", () => {
+  const WS_KEY = `${WORKSPACE_KEY_PREFIX}${ID}`;
+  const CACHED = { files: "cached" };
+
+  /** An inner purge that deletes what the browser adapter's purge does. */
+  function purgeSetup(
+    stampOwner: string | null,
+    cacheOwner: string | null = null,
+  ) {
+    idb.store.set(WS_KEY, CACHED);
+    idb.store.set(`hexagen:wizard-draft:${ID}`, "draft");
+    idb.store.set(`hexagen:governance:${ID}-a`, [entry("g")]);
+    idb.store.set(`hexagen:generation:${ID}-a`, "gen");
+    if (stampOwner !== null) {
+      idb.store.set(LIFT_STAMP_KEY, {
+        [ID]: {
+          ownerId: stampOwner,
+          rev: 1,
+          syncedUpdatedAt: 1,
+          confirmed: true,
+        },
+      });
+    }
+    const hooks = { duringPurge: async () => {} };
+    const inner = {
+      loadGovernanceThread: async (key: string) => ({
+        success: true as const,
+        value: (idb.store.get(`hexagen:governance:${key}`) ??
+          []) as GovernanceEntry[],
+      }),
+      saveGovernanceThread: async (key: string, entries: GovernanceEntry[]) => {
+        idb.store.set(`hexagen:governance:${key}`, entries);
+        return { success: true as const, value: undefined };
+      },
+      purgeProjectData: async (
+        id: string,
+        options?: { keepWorkspace?: boolean },
+      ) => {
+        await hooks.duringPurge();
+        for (const key of [...idb.store.keys()]) {
+          if (
+            (key === `${WORKSPACE_KEY_PREFIX}${id}` &&
+              options?.keepWorkspace !== true) ||
+            key === `hexagen:wizard-draft:${id}` ||
+            key.startsWith(`hexagen:governance:${id}-`) ||
+            key.startsWith(`hexagen:generation:${id}-`)
+          ) {
+            idb.store.delete(key);
+          }
+        }
+        return { success: true as const, value: undefined };
+      },
+    } as unknown as ChatPersistencePort;
+    const port = new OwnerCheckedChatPersistence(
+      inner,
+      async () => cacheOwner,
+      userId,
+    );
+    return { port, hooks };
+  }
+
+  it("keeps a workspace recorded for another sign-in", async () => {
+    const { port } = purgeSetup(ALICE);
+    user = BOB;
+    const purged = await port.purgeProjectData(ID);
+    assert.equal(purged.success, true);
+    assert.equal(idb.store.has(WS_KEY), true);
+    assert.deepEqual(idb.store.get(WS_KEY), CACHED);
+    assert.equal(idb.store.has(`hexagen:wizard-draft:${ID}`), false);
+    assert.equal(idb.store.has(`hexagen:governance:${ID}-a`), false);
+    assert.equal(idb.store.has(`hexagen:generation:${ID}-a`), false);
+  });
+
+  it("keeps a workspace with a recorded owner when signed out", async () => {
+    const { port } = purgeSetup(ALICE);
+    user = null;
+    await port.purgeProjectData(ID);
+    assert.deepEqual(idb.store.get(WS_KEY), CACHED);
+  });
+
+  it("removes the workspace for the user it is recorded for", async () => {
+    const { port } = purgeSetup(ALICE);
+    await port.purgeProjectData(ID);
+    assert.equal(idb.store.has(WS_KEY), false);
+  });
+
+  it("removes a workspace that has no recorded owner", async () => {
+    const { port } = purgeSetup(null);
+    user = BOB;
+    await port.purgeProjectData(ID);
+    assert.equal(idb.store.has(WS_KEY), false);
+  });
+
+  it("checks a workspace with no stamp against the cache owner", async () => {
+    const other = purgeSetup(null, ALICE);
+    user = BOB;
+    await other.port.purgeProjectData(ID);
+    assert.deepEqual(idb.store.get(WS_KEY), CACHED);
+
+    const own = purgeSetup(null, ALICE);
+    user = ALICE;
+    await own.port.purgeProjectData(ID);
+    assert.equal(idb.store.has(WS_KEY), false);
+  });
+
+  it("does not lose a workspace written while the purge runs", async () => {
+    const { port, hooks } = purgeSetup(ALICE);
+    user = BOB;
+    hooks.duringPurge = async () => {
+      idb.store.set(WS_KEY, { files: "newer" });
+    };
+    await port.purgeProjectData(ID);
+    assert.deepEqual(idb.store.get(WS_KEY), { files: "newer" });
+  });
+
+  it("removes a workspace first written while the purge runs, when none was cached at the check", async () => {
+    const { port, hooks } = purgeSetup(ALICE);
+    idb.store.delete(WS_KEY);
+    user = BOB;
+    hooks.duringPurge = async () => {
+      idb.store.set(WS_KEY, { files: "late" });
+    };
+    await port.purgeProjectData(ID);
+    // Accepted: the check found nothing to keep, so the purge removes it.
+    assert.equal(idb.store.has(WS_KEY), false);
+  });
+
+  it("puts back another sign-in's thread and keeps the workspace", async () => {
+    const { port } = purgeSetup(ALICE);
+    user = BOB;
+    idb.store.set(`hexagen:governance-owner:${ID}-a`, ALICE);
+    const purged = await port.purgeProjectData(ID);
+    assert.equal(purged.success, true);
+    assert.deepEqual(idb.store.get(WS_KEY), CACHED);
+    assert.deepEqual(idb.store.get(`hexagen:governance:${ID}-a`), [entry("g")]);
   });
 });

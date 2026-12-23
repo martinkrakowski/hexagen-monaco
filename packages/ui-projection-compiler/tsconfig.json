@@ -13,7 +13,6 @@
   "exclude": ["node_modules", "dist", ".turbo"],
   "references": [
     { "path": "../../packages/core-domain" },
-    { "path": "../../packages/layout-engine" },
     { "path": "../../packages/shared" }
   ]
 }

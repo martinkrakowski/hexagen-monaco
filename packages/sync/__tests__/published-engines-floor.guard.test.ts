@@ -12,7 +12,7 @@ import { stagePublishedManifest } from "./helpers/stage-publish-package.js";
  *
  * Why this exists (ADR-0052 / MOD-004). Both published packages declared
  * `engines.node: ">=20"` while every CI leg provisions Node 22 (`capstone.yml`
- * and `sync-integrity.yml` pin 22.7, `publish.yml` pins 22.12.0) and the root
+ * and `sync-integrity.yml` pin 22.7, `publish.yml` builds on 22.12.0) and the root
  * manifest declares `>=22.7.0`. Nothing ever exercised Node 20, so the published
  * contract was a fiction: an advertised support guarantee the pipeline never
  * backed. ADR-0052 aligns the two published manifests with the root floor.
@@ -178,7 +178,7 @@ describe("published engines.node floor (ADR-0052)", () => {
       `Published packages must advertise the Node floor CI actually exercises ` +
         `("${ADR_0052_NODE_FLOOR}", ADR-0052).\n` +
         `A lower floor is a support claim no CI leg backs: the artifacts are built and\n` +
-        `smoke-tested on Node 22 only (publish.yml pins 22.12.0, the rest of CI 22.7).\n\n` +
+        `smoke-tested on Node 22 only (publish.yml builds on 22.12.0, the rest of CI on 22.7).\n\n` +
         violations.map((v) => `  - ${v}`).join("\n"),
     );
   });

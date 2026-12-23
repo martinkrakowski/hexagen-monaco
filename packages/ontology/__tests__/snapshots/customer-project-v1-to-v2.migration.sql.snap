@@ -11,3 +11,7 @@ CREATE TABLE "invoice" (
   "taxRegion" "invoice_tax_region_enum" NOT NULL,
   UNIQUE ("tenant_id", "invoice_number")
 );
+ALTER TABLE "invoice" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "invoice" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "invoice_tenant_isolation" ON "invoice" AS RESTRICTIVE FOR ALL USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+CREATE POLICY "invoice_role_read" ON "invoice" AS PERMISSIVE FOR SELECT USING (current_setting('app.role', true) IN ('owner'));

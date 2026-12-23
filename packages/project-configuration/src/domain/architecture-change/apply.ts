@@ -55,6 +55,7 @@ const RESERVED_NAME =
   /^(web|api|constructor|dist|coverage|test-results|playwright-report|blob-report)$/;
 /** Item names become file names: no separators, dot prefixes or controls. */
 const ITEM_NAME = /^[A-Za-z0-9][A-Za-z0-9 _-]*$/;
+const UNUSABLE_EXTERNAL_NAME = /[\p{Cc}/\\]/u;
 
 const ITEM_FIELDS = {
   entity: "coreDomainEntities",
@@ -112,15 +113,61 @@ function assertFree(
 const folderKey = (name: string) =>
   /[a-z0-9]/i.test(name) ? slugifyContextName(name) : name;
 
+/** The ASCII letters and digits of a name, ignoring case. */
+const letters = (name: string) => name.replace(/[^a-z0-9]/gi, "").toLowerCase();
+
 /**
  * Items compare as the generator names their files (`toPascalCaseIdentifier`:
  * only ASCII letters and digits kept, `Stub` before a digit), ignoring case for
  * file systems that do. A name with none of those is generated as `Stub`.
  */
 const itemKey = (name: string) =>
-  (name.replace(/[^a-z0-9]/gi, "") || "stub")
-    .toLowerCase()
-    .replace(/^(?=[0-9])/, "stub");
+  (letters(name) || "stub").replace(/^(?=[0-9])/, "stub");
+
+/**
+ * Shared event and DTO files are named from a domain event or a context, with
+ * `Context` before a digit.
+ */
+const contractKey = (name: string) =>
+  letters(name).replace(/^(?=[0-9])/, "context");
+/** A context with no letter or digit is generated as `Context`. */
+const contextContractKey = (name: string) => contractKey(name) || "context";
+/** A domain event with no letter or digit gets no file. */
+const eventKey = (name: string) => contractKey(name) || name;
+
+/**
+ * A name as the generator exports it (`toPascalCaseIdentifier`). Exports are
+ * case-sensitive, unlike the file comparisons above.
+ */
+const exportName = (name: string) =>
+  (
+    name
+      .split(/[^a-zA-Z0-9]+/)
+      .filter(Boolean)
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join("") || "Stub"
+  ).replace(/^(?=[0-9])/, "Stub");
+
+const portExport = (port: string) => `${exportName(port)}Port`;
+
+/**
+ * What the context's package exports beside its items: its own ports, the
+ * persistence and messaging adapters and its use cases. Names that come only
+ * from a relation's transport are not checked.
+ */
+const contextExports = (context: BoundedContext) =>
+  new Set([
+    ...[
+      ...(context.portConfiguration?.inboundPorts ?? []),
+      ...(context.portConfiguration?.outboundPorts ?? []),
+    ].map(portExport),
+    ...[context.persistenceAdapter, context.messagingAdapter]
+      .filter((adapter) => adapter !== undefined && adapter !== "")
+      .map((adapter) => `${exportName(adapter)}Adapter`),
+    ...(context.useCases ?? []).map(
+      (useCase) => `${exportName(useCase)}UseCase`,
+    ),
+  ]);
 
 const externalKey = (name: string) => name.trim().toLowerCase();
 
@@ -139,6 +186,7 @@ function assertContextName(
   }
   const names = others.map((c) => c.name);
   assertFree(name, names, "context", folderKey);
+  assertFree(name, names, "context", contextContractKey);
   // Strict templates give each context an app named `web-<context>`.
   const appOf = (context: string) => `web-${folderKey(context)}`;
   const clash = names.find(
@@ -168,11 +216,15 @@ function byName(
 const describeRelation = (m: PeerContextMapping) =>
   `${m.integrationPattern}, ${m.communicationBoundary}`;
 
+/** Said only when one removal took more than one stored copy. */
+const copies = (count: number) => (count > 1 ? { copies: count } : {});
+
 /** Apply one command to `spec` in place, or throw a `Refusal`. */
 function applyOne(
   spec: ProjectSpec,
   command: ArchitectureCommand,
   newId: () => string,
+  original: readonly BoundedContext[],
 ): ChangeEntry {
   const { type } = command;
   const entry = (
@@ -184,9 +236,12 @@ function applyOne(
   switch (command.type) {
     case "add_context": {
       assertContextName(command.name, spec.boundedContexts);
+      // With none left, the choices are the ones the project started with.
       const context = createBoundedContext(
         newId(),
-        inheritedContextDefaults(spec.boundedContexts),
+        inheritedContextDefaults(
+          spec.boundedContexts.length > 0 ? spec.boundedContexts : original,
+        ),
       );
       context.name = command.name;
       context.description = command.description ?? "";
@@ -239,9 +294,13 @@ function applyOne(
             `"${command.name}" is not a usable name.`,
           );
         }
-        // Entities and value objects share one barrel and its `index` file.
+        // Entities and value objects share one export list.
         const inBarrel = command.kind !== "domain_event";
-        if (inBarrel && itemKey(command.name) === "index") {
+        // An entity's file is `<Name>.ts`, so `Index` would be the barrel.
+        if (
+          (command.kind === "entity" && itemKey(command.name) === "index") ||
+          (inBarrel && contextExports(context).has(exportName(command.name)))
+        ) {
           throw new Refusal("invalid_name", `"${command.name}" is reserved.`);
         }
         const taken = inBarrel
@@ -250,7 +309,7 @@ function applyOne(
               ...(context.valueObjects ?? []),
             ]
           : items;
-        assertFree(command.name, taken, "item", itemKey);
+        assertFree(command.name, taken, "item", inBarrel ? itemKey : eventKey);
         context[field] = [...items, command.name];
         return entry(target, null, command.name);
       }
@@ -260,8 +319,12 @@ function applyOne(
           `"${context.name}" has no ${command.kind} "${command.name}".`,
         );
       }
-      context[field] = items.filter((item) => item !== command.name);
-      return entry(target, command.name, null);
+      const kept = items.filter((item) => item !== command.name);
+      context[field] = kept;
+      return {
+        ...entry(target, command.name, null),
+        ...copies(items.length - kept.length),
+      };
     }
     case "add_port":
     case "remove_port": {
@@ -278,6 +341,19 @@ function applyOne(
           `"${context.name}" ${adding ? "already has" : "has no"} port "${command.port}".`,
         );
       }
+      const items = [
+        ...(context.coreDomainEntities ?? []),
+        ...(context.valueObjects ?? []),
+      ];
+      if (
+        adding &&
+        items.some((item) => exportName(item) === portExport(command.port))
+      ) {
+        throw new Refusal(
+          "name_exists",
+          `"${context.name}" has an item named like the port "${command.port}".`,
+        );
+      }
       // The command schema fixes which side each value belongs to.
       const side = isInboundPort(command.port)
         ? "inboundPorts"
@@ -289,11 +365,19 @@ function applyOne(
           ? [...values, command.port]
           : values.filter((v) => v !== command.port),
       };
-      return entry(
-        context.name,
-        adding ? null : command.port,
-        adding ? command.port : null,
-      );
+      return {
+        ...entry(
+          context.name,
+          adding ? null : command.port,
+          adding ? command.port : null,
+        ),
+        ...(adding
+          ? {}
+          : copies(
+              [...inbound, ...outbound].filter((v) => v === command.port)
+                .length,
+            )),
+      };
     }
     case "add_relation":
     case "remove_relation": {
@@ -342,10 +426,17 @@ function applyOne(
       spec.peerMappings = spec.peerMappings.filter((m) => !samePair(m));
       return {
         ...entry(target, describeRelation(existing[0]), null),
+        ...copies(existing.length),
         removedRelations: existing.map((m) => byName(spec, m)),
       };
     }
     case "add_external_context": {
+      if (!command.name.trim() || UNUSABLE_EXTERNAL_NAME.test(command.name)) {
+        throw new Refusal(
+          "invalid_name",
+          `${JSON.stringify(command.name)} is not a usable name.`,
+        );
+      }
       assertFree(
         command.name,
         spec.externalContexts.map((c) => c.name),
@@ -452,7 +543,7 @@ export function applyCommands(
   const changes: ChangeEntry[] = [];
   for (const [commandIndex, command] of proposal.data.entries()) {
     try {
-      changes.push(applyOne(next, command, takeId));
+      changes.push(applyOne(next, command, takeId, spec.boundedContexts ?? []));
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       return refuse({
@@ -461,6 +552,15 @@ export function applyCommands(
         commandIndex,
       });
     }
+  }
+
+  // A list the project omits stays omitted unless a command added to it.
+  const added = new Set(proposal.data.map((c) => c.type));
+  if (!spec.externalContexts && !added.has("add_external_context")) {
+    delete (next as Partial<ProjectSpec>).externalContexts;
+  }
+  if (!spec.peerMappings && !added.has("add_relation")) {
+    delete (next as Partial<ProjectSpec>).peerMappings;
   }
 
   const resultError = projectError(next);

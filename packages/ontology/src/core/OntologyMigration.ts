@@ -1698,10 +1698,12 @@ function buildPlan(
   const entityAlterStatements: string[] = [];
   const enumStatements: string[] = [];
   const changes: OntologyMigrationChange[] = [];
+  const addedEntityTables: string[] = [];
   for (const tableId of tableIds) {
     const fromEntity = fromByTableId.get(tableId);
     const toEntity = toByTableId.get(tableId);
     if (fromEntity === undefined && toEntity !== undefined) {
+      addedEntityTables.push(tableId);
       emitCreateTable(entityCreateStatements, changes, registry, toEntity);
     } else if (fromEntity !== undefined && toEntity === undefined) {
       emitDropTable(
@@ -1738,13 +1740,21 @@ function buildPlan(
     fromByTableId,
     toByTableId,
   );
-  // -- row-level policies of added link tables ------------------------------
+  // -- row-level policies of added entity and link tables -------------------
+  // Compiled once and reused for both. These statements go only into the SQL
+  // file: no `changes` entry is added, so the deploy plan is unaffected.
   const addedLinkTables = listLinkTables([...toLinks.values()]).filter(
     (table) => !fromLinks.has(table.linkName),
   );
-  if (addedLinkTables.length > 0) {
+  if (addedEntityTables.length > 0 || addedLinkTables.length > 0) {
     const rls = compilePostgresRlsPolicies(toNormalized, { isProxy });
     if (!rls.success) throw rls.error;
+    for (const tableId of [...addedEntityTables].sort(compareCodePoint)) {
+      entityCreateStatements.push(
+        ...rowSecurityStatements(rls.value, tableId),
+        ...policyStatements(rls.value, tableId),
+      );
+    }
     for (const { tableId } of addedLinkTables) {
       linkAddStatements.push(
         ...rowSecurityStatements(rls.value, tableId),

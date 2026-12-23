@@ -11,6 +11,10 @@ import {
   defaultUserIdSource,
   resetCachedUserId,
 } from "./http-owner-document.adapter";
+import {
+  LIFT_STAMP_KEY,
+  WORKSPACE_KEY_PREFIX,
+} from "./idb-editor-workspace.adapter";
 
 const THREAD_OWNER_PREFIX = "hexagen:governance-owner:";
 /** The browser adapter's key prefix for a stored thread. */
@@ -62,7 +66,12 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
     try {
       const userId = await this.confirmedUser();
       const kept = await this.threadsOfOthers(projectId, userId);
-      const purged = await this.inner.purgeProjectData(projectId);
+      const keepWorkspace = await this.holdsOthersWorkspace(projectId, userId);
+      // The inner purge leaves the workspace key alone, so it is never
+      // removed and written back, and a write made meanwhile is not lost.
+      const purged = await this.inner.purgeProjectData(projectId, {
+        keepWorkspace,
+      });
       for (const [contextKey, entries] of kept) {
         const back = await this.inner.saveGovernanceThread(contextKey, entries);
         if (!back.success) return back;
@@ -198,6 +207,26 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
       if (stored.value.length > 0) found.push([contextKey, stored.value]);
     }
     return found;
+  }
+
+  /**
+   * Whether the project's cached workspace is recorded for another sign-in, so
+   * the purge must leave it. The owner rule is the one used for threads.
+   */
+  private async holdsOthersWorkspace(
+    projectId: string,
+    userId: string | null,
+  ): Promise<boolean> {
+    if ((await get<unknown>(WORKSPACE_KEY_PREFIX + projectId)) === undefined) {
+      return false;
+    }
+    const stamps =
+      await get<Record<string, { ownerId?: string } | undefined>>(
+        LIFT_STAMP_KEY,
+      );
+    const owner =
+      stamps?.[projectId]?.ownerId ?? (await this.fallbackOwner()) ?? NO_OWNER;
+    return !(owner === NO_OWNER || owner === userId);
   }
 
   private async currentUser(): Promise<string | null> {
