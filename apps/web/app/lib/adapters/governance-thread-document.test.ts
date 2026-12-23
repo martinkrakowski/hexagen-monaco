@@ -133,4 +133,14 @@ describe("mergeThreads", () => {
     ]);
     expect(mergeThreads([entry("a", "theirs")], merged, ["a"])).toEqual(merged);
   });
+
+  it("numbers a second content past the ids the local thread holds", () => {
+    const local = [entry("a", "mine"), entry("a~2", "older")];
+    const merged = mergeThreads([entry("a", "theirs")], local, ["a"]);
+    expect(merged).toEqual([
+      entry("a", "theirs"),
+      { ...entry("a", "mine"), id: "a~3" },
+      entry("a~2", "older"),
+    ]);
+  });
 });

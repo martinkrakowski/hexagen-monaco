@@ -187,7 +187,10 @@ export function mergeThreads(
       }
     }
     let copy = 2;
-    while (result.some((known) => known.id === `${entry.id}~${copy}`)) copy++;
+    // Free on both sides: a later local entry may already carry a number.
+    const taken = (id: string) =>
+      [...result, ...local].some((known) => known.id === id);
+    while (taken(`${entry.id}~${copy}`)) copy++;
     result.push({ ...entry, id: `${entry.id}~${copy}` });
   }
   return result;
