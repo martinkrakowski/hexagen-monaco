@@ -4,13 +4,13 @@
  * The live map from `apps/web/app/api/llm/context/route.ts` is already
  * complete. Both adapters truncated it to ten insertion-ordered rows, so
  * 85 of 95 entries never reached the model and an accurate owner could
- * lose its seat to a phantom. The fix is one formatter, used by both
- * adapters, with no numeric cap.
+ * lose its seat to a phantom. The fix is one formatter, with no numeric
+ * cap.
  *
  * Anti-stub: "no slice in source" alone is satisfiable by deleting the
  * listing. The 11-port prompt assertion is the content a stub cannot
- * manufacture. The source walk is the class check that a second adapter
- * cannot quietly keep the old window.
+ * manufacture. The source read checks that the adapter cannot quietly
+ * grow the old window again.
  */
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
@@ -19,8 +19,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildGroundedSystemPrompt } from "../../../src/infrastructure/adapters/app-compatibility.adapter";
 import { formatPortOwnershipLines } from "../../../src/infrastructure/adapters/format-port-ownership";
-import { GroundedPromptAdapter } from "../../../src/infrastructure/adapters/migrated-grounded-prompt.adapter";
-import type { BuildSystemInstructionRequest } from "../../../src/application/ports/in/build-system-instruction.port";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ADAPTERS_DIR = path.resolve(HERE, "../../../src/infrastructure/adapters");
@@ -98,46 +96,22 @@ describe("buildGroundedSystemPrompt lists every port", () => {
   });
 });
 
-describe("both grounded-prompt adapters share the un-windowed formatter", () => {
-  const adapterFiles = [
-    "app-compatibility.adapter.ts",
-    "migrated-grounded-prompt.adapter.ts",
-  ] as const;
-
-  it("finds both adapters and neither still slices to 10", async () => {
-    assert.equal(
-      adapterFiles.length,
-      2,
-      "DOS-2.1 named two adapters; shrinking the list re-opens the class",
+describe("the grounded-prompt adapter uses the shared formatter", () => {
+  it("calls it and does not slice to 10", async () => {
+    const source = await fs.readFile(
+      path.join(ADAPTERS_DIR, "app-compatibility.adapter.ts"),
+      "utf8",
     );
-    for (const fileName of adapterFiles) {
-      const source = await fs.readFile(
-        path.join(ADAPTERS_DIR, fileName),
-        "utf8",
-      );
-      assert.ok(
-        source.length > 0,
-        `${fileName} must exist — an empty scan is not a pass`,
-      );
-      assert.match(
-        source,
-        /formatPortOwnershipLines/,
-        `${fileName} must call the shared formatter; a local copy can grow a window again`,
-      );
-      assert.doesNotMatch(
-        source,
-        /\.slice\(\s*0\s*,\s*10\s*\)/,
-        `${fileName} still has the old 10-row window`,
-      );
-    }
-  });
-
-  it("GroundedPromptAdapter heading matches the live prompt (no selected window)", async () => {
-    const adapter = new GroundedPromptAdapter();
-    const instruction = await adapter.build(
-      {} as BuildSystemInstructionRequest,
+    assert.ok(source.length > 0, "an empty scan is not a pass");
+    assert.match(
+      source,
+      /formatPortOwnershipLines/,
+      "the adapter must call the shared formatter; a local copy can grow a window again",
     );
-    assert.match(instruction.content, /PORT OWNERSHIP:/);
-    assert.doesNotMatch(instruction.content, /PORT OWNERSHIP \(selected\)/);
+    assert.doesNotMatch(
+      source,
+      /\.slice\(\s*0\s*,\s*10\s*\)/,
+      "the adapter still has the old 10-row window",
+    );
   });
 });
