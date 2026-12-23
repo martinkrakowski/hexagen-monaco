@@ -99,6 +99,10 @@ Q13 ("Should `runtime` be a shared kernel?") is resolved: `runtime` provides typ
 
 The `runtime` package had no importers and was removed under ADR-0058. Q13 and the `runtime` entry in the infrastructure list no longer name a living package. The MVK contract types stay in `core-domain`.
 
+## Amendment — 2026-12-23: the `deployment` and `persistence` packages are removed
+
+The `deployment` and `persistence` packages had no importers and were removed under ADR-0058. Their entries in the infrastructure list of Q7 no longer name living packages.
+
 ---
 
 ## Consequences

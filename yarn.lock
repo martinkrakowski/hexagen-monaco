@@ -1079,19 +1079,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@hexagen/deployment@workspace:packages/deployment":
-  version: 0.0.0-use.local
-  resolution: "@hexagen/deployment@workspace:packages/deployment"
-  dependencies:
-    "@hexagen/shared": "workspace:*"
-    "@types/js-yaml": "npm:^4.0.9"
-    "@types/node": "npm:^20.0.0"
-    eslint: "npm:^8.57.0"
-    js-yaml: "npm:^4.1.1"
-    typescript: "npm:^5.4.5"
-  languageName: unknown
-  linkType: soft
-
 "@hexagen/eslint-plugin-ui@workspace:*, @hexagen/eslint-plugin-ui@workspace:packages/eslint-plugin-ui":
   version: 0.0.0-use.local
   resolution: "@hexagen/eslint-plugin-ui@workspace:packages/eslint-plugin-ui"
@@ -1275,19 +1262,6 @@ __metadata:
     hexagen-orchestration-verify-manifests: bin/verify-manifests
     hexagen-orchestration-wave-event: dist/bins/wave-event.js
     hexagen-orchestration-wave-status: dist/bins/wave-status.js
-  languageName: unknown
-  linkType: soft
-
-"@hexagen/persistence@workspace:packages/persistence":
-  version: 0.0.0-use.local
-  resolution: "@hexagen/persistence@workspace:packages/persistence"
-  dependencies:
-    "@hexagen/shared": "workspace:*"
-    "@types/js-yaml": "npm:^4.0.9"
-    "@types/node": "npm:^20.0.0"
-    eslint: "npm:^8.57.0"
-    js-yaml: "npm:^4.1.1"
-    typescript: "npm:^5.4.5"
   languageName: unknown
   linkType: soft
 
