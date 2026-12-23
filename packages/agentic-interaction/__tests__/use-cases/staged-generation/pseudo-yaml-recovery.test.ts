@@ -87,6 +87,21 @@ describe("sanitizePseudoYaml", () => {
     assert.equal(out, `derived: "() => Date.now()"`);
   });
 
+  it("reads a long run of spaces after a list dash in one pass", () => {
+    // The line ends in a break that is not `\n`, so it is not a list item.
+    const line = `- ${" ".repeat(60_000)}\u2028`;
+    const started = performance.now();
+    assert.equal(sanitizePseudoYaml(line), line);
+    assert.ok(performance.now() - started < 2_000);
+  });
+
+  it("keeps the spaces around a list item", () => {
+    assert.equal(sanitizePseudoYaml(" -  a(b: C)  "), ' -  "a(b: C)"');
+    for (const line of ["-", "- ", "-   ", "- \t", "- a\r", "-a(b: C)"]) {
+      assert.equal(sanitizePseudoYaml(line), line);
+    }
+  });
+
   it("skips mapping values carrying an inline comment (space OR tab before #)", () => {
     // Quoting would swallow the comment into the value — leave the line alone.
     // Both whitespace forms must be recognized (qodo #409: a tab before `#`
