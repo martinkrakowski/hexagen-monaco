@@ -21,6 +21,8 @@ Exit codes and the keys of the JSON line are unchanged. A project that passes wi
 
 `hexagen sync` and `hexagen manifest split` write only inside the workspace, with links resolved. A manifest name or a `generator.sync.stubs.naming` template that does not fit this ends the run with an error that names it. A naming template may still add a subfolder.
 
+**Changed: `hexagen arch refactor` no longer commits by default.** Pass `--auto-commit` to commit; only the files the rename wrote are staged and committed, and a commit that fails ends the run with exit 1. The command now needs a git repository with no uncommitted changes (untracked files count). If the rename or its validation fails, only the files the rename wrote are restored. The diff of what was changed, or rolled back, is saved under `.hexagen/refactor/`, which is added to the repository's `info/exclude`, and its path is printed. A rename that changes no file, or that would move a file onto an existing one, is an error.
+
 ## 0.20.0
 
 Exit codes are unchanged, and JSON output only gained the key `protectedRoot`. A project that passes with 0.19.0 passes with this version. An existing project gets no changed file unless it sets the new manifest key.
