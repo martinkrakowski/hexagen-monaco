@@ -19,3 +19,13 @@ export {
   inferOutboundPortType,
   deriveOutboundPortsFromConfig,
 } from "./port-inference.js";
+export {
+  coercePortName,
+  collectMalformedManifestEntries,
+  sanitizeBannedContextNames,
+} from "./sanitize.js";
+export {
+  detectSharedPortOwnership,
+  buildPreDefinedPortMap,
+  buildPreDefinedAdapterBindings,
+} from "./pre-defined-maps.js";
