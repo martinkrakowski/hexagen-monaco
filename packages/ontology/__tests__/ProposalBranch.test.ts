@@ -299,9 +299,11 @@ describe("compileProposalBranch — RLS parity", () => {
     if (!main.success) throw new Error("main RLS compilation refused");
     // Every ALTER TABLE / CREATE POLICY statement of the main output is
     // replayed onto the branch schema, unqualified table names qualified.
+    // Link tables are not part of a branch.
     const mainStatements = main.value
       .split("\n")
-      .filter((line) => line !== "" && !line.startsWith("--"));
+      .filter((line) => line !== "" && !line.startsWith("--"))
+      .filter((line) => !line.includes('"customer_project"'));
     const branchStatements = descriptor.rls_sql
       .split("\n")
       .filter((line) => line !== "" && !line.startsWith("--"));

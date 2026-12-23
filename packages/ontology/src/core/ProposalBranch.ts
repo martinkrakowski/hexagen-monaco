@@ -488,29 +488,39 @@ function qualifyRlsSql(
   branchSchema: string,
   tableIds: ReadonlySet<string>,
 ): string {
-  return rlsSql
-    .split("\n")
-    .filter((line) => line !== "" && !line.startsWith("--"))
-    .map((line) => {
-      const alter = line.match(/^ALTER TABLE "([A-Za-z_][A-Za-z0-9_]*)"/);
-      if (alter !== null && tableIds.has(alter[1])) {
-        return line.replace(
-          `ALTER TABLE "${alter[1]}"`,
-          `ALTER TABLE "${branchSchema}"."${alter[1]}"`,
+  return (
+    rlsSql
+      .split("\n")
+      .filter((line) => line !== "" && !line.startsWith("--"))
+      // A branch holds entity tables only: statements for any other table are
+      // left out, so nothing here is applied to "public".
+      .filter((line) => {
+        const table = line.match(
+          /^(?:ALTER TABLE|CREATE POLICY "[^"]*" ON) "([A-Za-z_][A-Za-z0-9_]*)"/,
         );
-      }
-      const policy = line.match(
-        /^CREATE POLICY "[^"]*" ON "([A-Za-z_][A-Za-z0-9_]*)"/,
-      );
-      if (policy !== null && tableIds.has(policy[1])) {
-        return line.replace(
-          ` ON "${policy[1]}"`,
-          ` ON "${branchSchema}"."${policy[1]}"`,
+        return table === null || tableIds.has(table[1]);
+      })
+      .map((line) => {
+        const alter = line.match(/^ALTER TABLE "([A-Za-z_][A-Za-z0-9_]*)"/);
+        if (alter !== null && tableIds.has(alter[1])) {
+          return line.replace(
+            `ALTER TABLE "${alter[1]}"`,
+            `ALTER TABLE "${branchSchema}"."${alter[1]}"`,
+          );
+        }
+        const policy = line.match(
+          /^CREATE POLICY "[^"]*" ON "([A-Za-z_][A-Za-z0-9_]*)"/,
         );
-      }
-      return line;
-    })
-    .join("\n");
+        if (policy !== null && tableIds.has(policy[1])) {
+          return line.replace(
+            ` ON "${policy[1]}"`,
+            ` ON "${branchSchema}"."${policy[1]}"`,
+          );
+        }
+        return line;
+      })
+      .join("\n")
+  );
 }
 
 /** Deterministic `CREATE SCHEMA` + per-entity `CREATE TABLE ... LIKE`. */

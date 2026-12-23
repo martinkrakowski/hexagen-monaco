@@ -54,6 +54,7 @@ import {
 import { diffOntologyMigrations } from "./OntologyMigration.js";
 import { planOntologyChange } from "./OntologyChangePlan.js";
 import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
+import { rowSecurityStatements } from "./LinkTables.js";
 import {
   compileMcpReadTools,
   type McpReadToolDescriptor,
@@ -1414,6 +1415,9 @@ interface JsonDecodeBudget {
   bytes: number;
 }
 
+/** Payload fields that carry generated SQL. */
+const SQL_FIELDS: ReadonlySet<string> = new Set(["target_sql", "prior_sql"]);
+
 /** Deep-copy one untrusted JSON payload value through own descriptors only. */
 function decodeJsonData(
   raw: unknown,
@@ -1544,6 +1548,24 @@ function decodeJsonData(
     }
     const out: Record<string, unknown> = {};
     for (const key of plain.value.keys) {
+      // Generated SQL is longer than an ontology string; the aggregate byte
+      // budget of the payload bounds it instead.
+      const sql = plain.value.record[key];
+      if (depth === 0 && SQL_FIELDS.has(key) && typeof sql === "string") {
+        budget.nodes += 1;
+        budget.bytes += sql.length + 2;
+        if (budget.bytes > MAX_STEP_CONTENT_BYTES) {
+          return err(
+            new OntologyCodecError(
+              "BOUNDS_EXCEEDED",
+              `${path}.${key}`,
+              `payload decoding at ${path}.${key} exceeds the aggregate byte budget (MAX_STEP_CONTENT_BYTES, ${MAX_STEP_CONTENT_BYTES}) during decode`,
+            ),
+          );
+        }
+        out[key] = sql;
+        continue;
+      }
       const value = decodeJsonData(
         plain.value.record[key],
         `${path}.${safeEcho(key)}`,
@@ -2071,11 +2093,25 @@ function extractPolicyStatement(
 }
 
 /**
+ * The SQL that creates a policy together with its table: row-level security
+ * is switched on first. Re-running those two statements is harmless, so each
+ * policy step of a new table carries them.
+ */
+function withRowSecurity(
+  sql: string,
+  table: string,
+  policyStatement: string,
+): string {
+  return [...rowSecurityStatements(sql, table), policyStatement].join("\n");
+}
+
+/**
  * Build the FORWARD payload for one RLS policy change: the change metadata
  * PLUS, for added and modified policies, the complete deterministic TARGET
  * artefact — the generated CREATE POLICY statement compiled from the AFTER
  * document (its access claims and roles), without which the executor
- * receives only metadata and could not construct the policy.
+ * receives only metadata and could not construct the policy. For a new table
+ * the statements that switch row-level security on come first.
  */
 function rlsForwardPayload(
   policy: { kind: string; policy_name: string; table: string },
@@ -2097,7 +2133,10 @@ function rlsForwardPayload(
         ),
       );
     }
-    forward.target_sql = statement;
+    forward.target_sql =
+      policy.kind === "added"
+        ? withRowSecurity(afterSql, policy.table, statement)
+        : statement;
   }
   return ok(forward);
 }
@@ -2141,7 +2180,10 @@ function rlsReversePayload(
         ),
       );
     }
-    reverse.prior_sql = priorStatement;
+    reverse.prior_sql =
+      policy.kind === "removed"
+        ? withRowSecurity(beforeSql, policy.table, priorStatement)
+        : priorStatement;
   }
   return ok(reverse);
 }
