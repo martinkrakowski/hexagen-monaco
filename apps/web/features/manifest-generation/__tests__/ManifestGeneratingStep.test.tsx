@@ -2,7 +2,7 @@ import React from "react";
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 import { render, screen } from "@testing-library/react";
-import { ManifestGeneratingStep } from "../import-project-spec/ManifestGeneratingStep";
+import { ManifestGeneratingStep } from "../ManifestGeneratingStep";
 import { isAutoAppliedNotice } from "../import-project-spec/utils";
 import type { StageValidationReport } from "../../../app/lib/useStagedGenerationStream";
 
@@ -180,5 +180,71 @@ describe("ManifestGeneratingStep completion summary", () => {
     assert.ok(
       screen.getByText(/Manifest generated successfully — ready to review/),
     );
+  });
+});
+
+/** The "Generate with AI" flow's use of the step. */
+describe("ManifestGeneratingStep in the AI flow", () => {
+  const remedy = "edit the manifest after proceeding, then generate again.";
+  const aiProps = {
+    stepDetail: "",
+    stageProgress: {},
+    verboseLog: [],
+    showSuccessSummary: false,
+    intendedItemRemedy: remedy,
+  };
+
+  it("uses ThinkingBlock's built-in stage labels", () => {
+    render(<ManifestGeneratingStep {...aiProps} phase="stage-0" />);
+    assert.ok(screen.getAllByText("Normalizing Prompt").length >= 1);
+    assert.equal(screen.queryByText("Parsing Configuration"), null);
+  });
+
+  it("shows no success box on complete and keeps its heading", () => {
+    render(
+      <ManifestGeneratingStep
+        {...aiProps}
+        phase="complete"
+        validationReport={report()}
+      />,
+    );
+    assert.equal(screen.queryByText(/Manifest generated successfully/), null);
+    assert.ok(screen.getByRole("heading", { name: "Generating Manifest" }));
+  });
+
+  it("ends the adjustment notice with the remedy it was given", () => {
+    render(
+      <ManifestGeneratingStep
+        {...aiProps}
+        phase="complete"
+        validationReport={report(
+          [],
+          [
+            "Renamed context 'ZipAdapter' to 'zip' to remove the banned technology token 'adapter' (R01) — a context is named for a business capability, not a technical pattern.",
+          ],
+        )}
+      />,
+    );
+    assert.ok(screen.getByText(/then generate again/));
+    assert.equal(screen.queryByText(/source spec and re-import/), null);
+  });
+
+  it("shows no error banner", () => {
+    render(<ManifestGeneratingStep {...aiProps} phase="stage-3" />);
+    assert.equal(screen.queryByText(/^Error:/), null);
+  });
+});
+
+describe("ManifestGeneratingStep stage labels", () => {
+  it("uses the labels it is given", () => {
+    render(
+      <ManifestGeneratingStep
+        {...baseProps}
+        phase="stage-0"
+        stageLabels={{ "stage-0": "Parsing Configuration" }}
+      />,
+    );
+    assert.ok(screen.getAllByText("Parsing Configuration").length >= 1);
+    assert.equal(screen.queryByText("Normalizing Prompt"), null);
   });
 });
