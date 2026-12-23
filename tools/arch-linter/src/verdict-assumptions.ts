@@ -160,6 +160,7 @@ const LINTER_CONFIG_SHAPE: KeyShape = {
   global_whitelist: true,
   domain_package_allowlist: [{ package: true, allowed_packages: true }],
   application_packages: { enforce: true },
+  domain_globals: { enforce: true },
   application_package_allowlist: [{ package: true, allowed_packages: true }],
   package_rules: [
     {
@@ -304,6 +305,12 @@ export function collectRulesOff(linterConfig: unknown): RuleOff[] {
     off.push({
       rule: "npm-package-in-application",
       enabledBy: "application_packages.enforce: true",
+    });
+  }
+  if (asMapping(config.domain_globals).enforce !== true) {
+    off.push({
+      rule: "dom-global-in-domain",
+      enabledBy: "domain_globals.enforce: true",
     });
   }
   for (const kind of ["server", "client"] as const) {
