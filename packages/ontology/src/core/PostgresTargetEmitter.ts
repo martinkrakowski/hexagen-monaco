@@ -14,6 +14,7 @@
 
 import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
 import { linkTableFor } from "./LinkTables.js";
+import { uniqueIndexName } from "./UniqueIndexNames.js";
 import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
 import type {
   IsProxyDetector,
@@ -288,6 +289,7 @@ interface JunctionPlan {
   readonly toColumn: string;
   readonly fromTableId: string;
   readonly toTableId: string;
+  readonly indexName: string;
 }
 
 interface TablePlan {
@@ -442,16 +444,21 @@ function buildTablePlan(
     });
   }
 
+  const indexName =
+    entity.identity_keys.length > 0
+      ? uniqueIndexName(tableId, entity.identity_keys)
+      : undefined;
+  if (indexName !== undefined) {
+    registry.claimSql(indexName, `${path}.identity_keys`, "unique index");
+  }
+
   return {
     tableId,
     tsName,
     entity,
     enums,
     props: propEntries.map((key) => [key, entity.properties[key]] as const),
-    uniqueIndexName:
-      entity.identity_keys.length > 0
-        ? `${tableId}_tenant_id_${entity.identity_keys.join("_")}_key`
-        : undefined,
+    uniqueIndexName: indexName,
     foreignKeys: [],
     junctions: [],
   };
@@ -501,6 +508,11 @@ function planLinks(
       registry.claimSql(junctionId, path, "junction table");
       const tsName = camelCase(junctionId);
       registry.claimTs(tsName, path, "junction table variable");
+      const indexName = uniqueIndexName(junctionId, [
+        table.fromColumn,
+        table.toColumn,
+      ]);
+      registry.claimSql(indexName, path, "unique index");
       from.junctions.push({
         junctionId,
         tsName,
@@ -508,6 +520,7 @@ function planLinks(
         toColumn: table.toColumn,
         fromTableId: from.tableId,
         toTableId: to.tableId,
+        indexName,
       });
     } else if (link.cardinality === "one_to_many") {
       const columnName = `${from.tableId}_id`;
@@ -676,7 +689,6 @@ function renderSchema(plans: readonly TablePlan[]): string {
     for (const junction of plan.junctions) {
       const fromTarget = plans.find((p) => p.tableId === junction.fromTableId);
       const toTarget = plans.find((p) => p.tableId === junction.toTableId);
-      const indexName = `${junction.junctionId}_tenant_id_${junction.fromColumn}_${junction.toColumn}_key`;
       usedImports.add("uniqueIndex");
       tableBlocks.push(
         `export const ${junction.tsName} = pgTable("${junction.junctionId}", {\n` +
@@ -687,7 +699,7 @@ function renderSchema(plans: readonly TablePlan[]): string {
           `  ${junction.fromColumn}: ${referencedIdColumn(fromTarget, junction.fromColumn, usedImports, localEnumRefs)}.notNull().references(() => ${fromTarget?.tsName}.id),\n` +
           `  ${junction.toColumn}: ${referencedIdColumn(toTarget, junction.toColumn, usedImports, localEnumRefs)}.notNull().references(() => ${toTarget?.tsName}.id),\n` +
           `}, (table) => [\n` +
-          `  uniqueIndex("${indexName}").on(table.tenant_id, table.${junction.fromColumn}, table.${junction.toColumn}),\n` +
+          `  uniqueIndex("${junction.indexName}").on(table.tenant_id, table.${junction.fromColumn}, table.${junction.toColumn}),\n` +
           `]);`,
       );
     }
