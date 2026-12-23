@@ -438,7 +438,11 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
    * Runs the adapter over a CLI that leaves a layout and a report beside its
    * output, so a fallback would show in the result.
    */
-  async function scan(stdout: string, exitCode = 0) {
+  async function scan(
+    stdout: string,
+    exitCode = 0,
+    stderr = "Files scanned: 7",
+  ) {
     const zip = await zipBuffer({ "package.json": "{}" });
     const inst = adapter(async (_f, args) => {
       const root = args[args.indexOf("--root") + 1];
@@ -449,9 +453,9 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
       );
       await writeFile(path.join(root, "hexagen-report.md"), "# From a file");
       if (exitCode !== 0) {
-        throw execFailure(exitCode, "Files scanned: 7", stdout);
+        throw execFailure(exitCode, stderr, stdout);
       }
-      return { stdout, stderr: "Files scanned: 7" };
+      return { stdout, stderr };
     });
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
     assert.equal(outcome.kind, "scanned");
@@ -515,10 +519,10 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
   );
 
   it("keeps the CLI's own words when it failed and its result is unreadable", async () => {
-    const result = await scan("Refusing to write.\n{ cut", 2);
+    const result = await scan("{ cut", 2, "Refusing to write.\n");
     assert.equal(result.verdict, "could-not-run");
     assert.equal(result.exitCode, 2);
-    assert.equal(result.errorMessage, "Files scanned: 7");
+    assert.equal(result.errorMessage, "Refusing to write.");
   });
 
   it("reads the files beside a result line that leaves them out", async () => {
