@@ -15,8 +15,8 @@ import {
   type Result,
   type Validated,
 } from "./OntologyAst.js";
-import { compareCodePoint, normalizeOntologyAst } from "./OntologyCodec.js";
-import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
+import { emitOntologyFiles } from "./OntologyEmission.js";
+import type { TargetEmitterPort } from "./TargetEmitterPort.js";
 
 /** Kind of divergence between emitted expectations and on-disk reality. */
 export type OntologyDriftKind = "missing" | "modified";
@@ -79,22 +79,6 @@ function utf8ByteLength(text: string): number {
 }
 
 /**
- * Refuse any path that could escape the output directory or hide a
- * traversal: it must be a non-empty relative path with no `..` / `.`
- * segments, no empty segments (`//` or a trailing `/`), no leading `/`, no
- * backslash, and no NUL byte.
- */
-function isSafeRelativePath(candidate: string): boolean {
-  if (typeof candidate !== "string" || candidate.length === 0) return false;
-  if (candidate.includes("\\") || candidate.includes("\0")) return false;
-  if (candidate.startsWith("/")) return false;
-  const segments = candidate.split("/");
-  return segments.every(
-    (segment) => segment.length > 0 && segment !== "." && segment !== "..",
-  );
-}
-
-/**
  * Compare the emitters' output for a validated ontology document against the
  * on-disk files reported by the injected reader. Never throws and never
  * reports `"converged"` on an error — every failure path below returns a
@@ -119,75 +103,9 @@ export function checkOntologyDrift(
   emitters: readonly TargetEmitterPort[],
   readFile: OntologyFileReader,
 ): Result<OntologyDriftReport, OntologyCodecError> {
-  if (!Array.isArray(emitters) || emitters.length === 0) {
-    return err(
-      new OntologyCodecError(
-        "MALFORMED_ONTOLOGY",
-        "emitters",
-        "at least one TargetEmitterPort is required — an empty emitter list can never report converged",
-      ),
-    );
-  }
-
-  let normalized: Validated<OntologyDocument>;
-  try {
-    normalized = normalizeOntologyAst(doc);
-  } catch (cause) {
-    if (cause instanceof OntologyCodecError) return err(cause);
-    return err(
-      new OntologyCodecError(
-        "HOSTILE_INPUT",
-        "ontology",
-        `normalisation refused: ${cause instanceof Error ? cause.message : String(cause)}`,
-      ),
-    );
-  }
-
-  // Run every emitter, propagating refusals and wrapping thrown errors.
-  const emitted: EmittedFile[] = [];
-  for (const emitter of emitters) {
-    let result: Result<readonly EmittedFile[], OntologyCodecError>;
-    try {
-      result = emitter.emit(normalized);
-    } catch (cause) {
-      return err(
-        new OntologyCodecError(
-          "UNSUPPORTED_TYPE",
-          emitter.targetId,
-          `emitter "${emitter.targetId}" threw: ${cause instanceof Error ? cause.message : String(cause)}`,
-        ),
-      );
-    }
-    if (!result.success) return err(result.error);
-    emitted.push(...result.value);
-  }
-
-  // Validate every emitted path and fail closed on duplicates.
-  const seen = new Set<string>();
-  for (const file of emitted) {
-    if (!isSafeRelativePath(file.path)) {
-      return err(
-        new OntologyCodecError(
-          "INVALID_IDENTIFIER",
-          file.path,
-          `emitted path is not a safe relative path (refuses traversal, empty segments, backslash, NUL, leading or trailing slash): ${JSON.stringify(file.path)}`,
-        ),
-      );
-    }
-    if (seen.has(file.path)) {
-      return err(
-        new OntologyCodecError(
-          "DUPLICATE_NAME",
-          file.path,
-          `two emitters produced the same output path: ${JSON.stringify(file.path)}`,
-        ),
-      );
-    }
-    seen.add(file.path);
-  }
-
-  // Deterministic order: code-point sort by path.
-  emitted.sort((a, b) => compareCodePoint(a.path, b.path));
+  const emission = emitOntologyFiles(doc, emitters);
+  if (!emission.success) return emission;
+  const emitted = emission.value;
 
   const entries: OntologyDriftEntry[] = [];
   for (const file of emitted) {

@@ -152,6 +152,10 @@ export const manifestSplitCommander = new Command("split")
         indexManifest.mvk = rawYaml.mvk as Record<string, unknown>;
       }
 
+      if (manifest.ontology !== undefined) {
+        indexManifest.ontology = manifest.ontology;
+      }
+
       for (const ctx of contexts) {
         const plane = (planeLookup.get(ctx.name) ??
           ctx.plane ??

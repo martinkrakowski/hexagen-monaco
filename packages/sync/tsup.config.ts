@@ -97,10 +97,10 @@ export default defineConfig({
   /**
    * Bundle all @hexagen/* workspace packages into the sync output.
    *
-   * Rationale: The four workspace dependencies (project-configuration, shared,
-   * governance, visualization) are internal implementation details of sync.
-   * Consumers run `npx hexagen` and never import them directly. Publishing them
-   * as separate npm packages would:
+   * Rationale: The workspace dependencies (project-configuration, shared,
+   * governance, visualization, template-engine, ontology) are internal
+   * implementation details of sync. Consumers run `npx hexagen` and never
+   * import them directly. Publishing them as separate npm packages would:
    *   - force coordinated semver bumps across 5 packages for internal refactors
    *   - add 4 entries to consumer node_modules / lockfile / audit surface
    *   - expose API surface we'd be obligated to preserve forever

@@ -88,6 +88,11 @@ export type {
   OntologyDriftReport,
 } from "./core/OntologyDrift.js";
 export { checkOntologyDrift } from "./core/OntologyDrift.js";
+export {
+  emitOntologyFiles,
+  isGeneratedOntologyFile,
+  ONTOLOGY_GENERATED_MARKER,
+} from "./core/OntologyEmission.js";
 export type {
   OntologyDiskFileRead,
   OntologyFileReader,
@@ -107,7 +112,9 @@ export {
 export {
   checkOntologyDiskDrift,
   decodeOntologyFromNode,
+  emitOntologyFromDisk,
   type OntologyDiskDriftOptions,
+  type OntologyDiskEmitOptions,
 } from "./adapters/node/index.js";
 export {
   compileWorkOrders,

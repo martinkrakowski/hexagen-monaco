@@ -1,0 +1,196 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { loadManifest } from "../../manifest-service.js";
+import { safeReadBytes } from "../observe/imports/safe-read.js";
+import { findProjectRoot } from "../shared/project-root.js";
+import {
+  writeFileExclusive,
+  writeFileReplace,
+} from "../shared/sidecar-write.js";
+import {
+  parseOntologyYaml,
+  refuseSymlinkedPath,
+  resolveOntologyWorkspace,
+  type OntologyWorkspace,
+} from "./config.js";
+
+export interface OntologyGenerateOptions {
+  /** Where to look for the project; defaults to cwd, searched upward. */
+  root?: string;
+  dryRun?: boolean;
+  /** Also replace files that do not carry the generated comment. */
+  force?: boolean;
+}
+
+export type OntologyFileAction = "create" | "update" | "unchanged";
+
+export interface OntologyGenerateOutcome {
+  /** 0 done (or previewed), 1 an existing file was refused, 2 could not run. */
+  exitCode: 0 | 1 | 2;
+  /** Planned files on exit 0 with `dryRun`, otherwise the files dealt with. */
+  files: { path: string; action: OntologyFileAction }[];
+  /** Files that stopped the run; nothing was written. */
+  refused: { path: string; reason: string }[];
+  /** Why the run could not start or finish; `null` on exit 0 and 1. */
+  reason: string | null;
+}
+
+/** Larger than any output of a source within the codec's size limit. */
+const MAX_EXISTING_BYTES = 64 * 1024 * 1024;
+
+interface PlannedFile {
+  path: string;
+  target: string;
+  content: string;
+  action: OntologyFileAction;
+}
+
+const messageOf = (e: unknown): string =>
+  e instanceof Error ? e.message : String(e);
+
+const couldNotRun = (
+  reason: string,
+  files: OntologyGenerateOutcome["files"] = [],
+): OntologyGenerateOutcome => ({ exitCode: 2, files, refused: [], reason });
+
+async function exists(target: string): Promise<boolean> {
+  try {
+    await fs.lstat(target);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
+}
+
+/** What to do with one emitted file, or the reason it may not be written. */
+async function planFile(
+  workspace: OntologyWorkspace,
+  target: string,
+  content: string,
+  force: boolean,
+  isGenerated: (content: string) => boolean,
+): Promise<{ action: OntologyFileAction } | { refusal: string }> {
+  if (target === workspace.sourcePath) {
+    return { refusal: "is the ontology source itself" };
+  }
+  const symlink = await refuseSymlinkedPath(workspace.root, target);
+  if (symlink !== null) return { refusal: symlink };
+  if (!(await exists(target))) return { action: "create" };
+  const current = await safeReadBytes(target, MAX_EXISTING_BYTES);
+  if (!current.ok) {
+    return {
+      refusal:
+        current.why === "too-large"
+          ? "is too large to compare"
+          : "is not a readable regular file",
+    };
+  }
+  if (current.bytes.equals(Buffer.from(content, "utf8"))) {
+    return { action: "unchanged" };
+  }
+  if (!force && !isGenerated(current.bytes.toString("utf8"))) {
+    return {
+      refusal:
+        "has no generated comment on its first line; use --force to replace it",
+    };
+  }
+  return { action: "update" };
+}
+
+async function writePlanned(
+  workspace: OntologyWorkspace,
+  file: PlannedFile,
+): Promise<void> {
+  const guard = async (): Promise<void> => {
+    const refusal = await refuseSymlinkedPath(workspace.root, file.target);
+    if (refusal !== null) throw new Error(refusal);
+  };
+  await guard();
+  if (file.action === "create") {
+    // Never replaces: a file that appeared since the plan makes this fail.
+    await writeFileExclusive(file.target, file.content, guard);
+  } else {
+    await writeFileReplace(file.target, file.content);
+  }
+}
+
+/**
+ * Write the files generated from the manifest's ontology into its output
+ * folder. The whole set is checked first, so one refused file means nothing is
+ * written. Never deletes a file and never throws.
+ */
+export async function runOntologyGenerate(
+  options: OntologyGenerateOptions = {},
+): Promise<OntologyGenerateOutcome> {
+  const done: OntologyGenerateOutcome["files"] = [];
+  try {
+    const from = path.resolve(options.root ?? process.cwd());
+    const root = findProjectRoot(from);
+    if (root === null) {
+      return couldNotRun(`no .architecture/manifest.yaml found from ${from}`);
+    }
+    const manifest = await loadManifest(root);
+    if (!manifest.success) {
+      return couldNotRun(`manifest: ${manifest.error.message}`);
+    }
+    const resolved = await resolveOntologyWorkspace(root, manifest.value);
+    if (!resolved.success) return couldNotRun(resolved.error.message);
+    const workspace = resolved.value;
+    if (workspace === null) {
+      return couldNotRun(
+        "the manifest has no `ontology` key; add `ontology: { source, out_dir }`",
+      );
+    }
+
+    const compiler = await import("./compiler.js");
+    const emitted = await compiler.emitOntologyFromDisk({
+      ontologyPath: workspace.sourcePath,
+      knownBoundedContexts: workspace.knownBoundedContexts,
+      parse: parseOntologyYaml,
+    });
+    if (!emitted.success) {
+      const { code, message } = emitted.error;
+      return couldNotRun(`${workspace.source}: [${code}] ${message}`);
+    }
+
+    const plan: PlannedFile[] = [];
+    const refused: OntologyGenerateOutcome["refused"] = [];
+    for (const { path: relative, content } of emitted.value) {
+      const shown = `${workspace.outDir}/${relative}`;
+      const target = path.join(workspace.outDirPath, ...relative.split("/"));
+      const planned = await planFile(
+        workspace,
+        target,
+        content,
+        options.force === true,
+        compiler.isGeneratedOntologyFile,
+      );
+      if ("refusal" in planned) {
+        refused.push({ path: shown, reason: planned.refusal });
+      } else {
+        plan.push({ path: shown, target, content, action: planned.action });
+      }
+    }
+    if (refused.length > 0) {
+      return { exitCode: 1, files: [], refused, reason: null };
+    }
+
+    for (const file of plan) {
+      if (options.dryRun !== true && file.action !== "unchanged") {
+        try {
+          await writePlanned(workspace, file);
+        } catch (e) {
+          return couldNotRun(
+            `${file.path} was not written: ${messageOf(e)}`,
+            done,
+          );
+        }
+      }
+      done.push({ path: file.path, action: file.action });
+    }
+    return { exitCode: 0, files: done, refused: [], reason: null };
+  } catch (e) {
+    return couldNotRun(messageOf(e), done);
+  }
+}
