@@ -10,6 +10,53 @@ import type {
 
 const WORKSPACE_KEY_PREFIX = "hexagen-editor-workspace-";
 const EXPECTED_SCHEMA_VERSION = 1;
+/** Browsers keep at most 5 MiB of localStorage per origin, so no real copy is longer. */
+const MAX_STORED_LENGTH = 5 * 1024 * 1024;
+
+const messageOf = (error: unknown, fallback: string): string =>
+  error instanceof Error ? error.message : fallback;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The value as a workspace; throws with the reason when it is not one. It checks
+ * what the editor needs to open a workspace. The editor checks each file entry
+ * itself and skips a bad one, so a bad entry does not hold back the others here.
+ */
+function asWorkspace(
+  value: unknown,
+  sessionId: string,
+): PersistedEditorWorkspace {
+  if (!isRecord(value) || typeof value.schemaVersion !== "number") {
+    throw new Error("missing schemaVersion");
+  }
+  if (value.schemaVersion !== EXPECTED_SCHEMA_VERSION) {
+    throw new Error(
+      `expected schemaVersion ${EXPECTED_SCHEMA_VERSION}, got ${value.schemaVersion}`,
+    );
+  }
+  if (value.sessionId !== sessionId) throw new Error("sessionId mismatch");
+  if (!Number.isFinite(value.updatedAt)) {
+    throw new Error("updatedAt is not a finite number");
+  }
+  if (
+    value.selectedFileId !== null &&
+    typeof value.selectedFileId !== "string"
+  ) {
+    throw new Error("selectedFileId is neither text nor null");
+  }
+  if (!isRecord(value.files)) throw new Error("files is not an object");
+  return value as PersistedEditorWorkspace;
+}
+
+function parseOldCopy(
+  raw: string,
+  sessionId: string,
+): PersistedEditorWorkspace {
+  if (raw.length > MAX_STORED_LENGTH) throw new Error("too large");
+  return asWorkspace(JSON.parse(raw), sessionId);
+}
 
 export class EditorWorkspaceMigrationStep implements MigrationStep {
   id = "editor-workspace-ls-to-idb";
@@ -54,96 +101,19 @@ export class EditorWorkspaceMigrationStep implements MigrationStep {
       }
 
       const errors: string[] = [];
-      const migrated: {
-        sessionId: string;
-        workspace: PersistedEditorWorkspace;
-      }[] = [];
+      let recordsMigrated = 0;
 
+      // One key at a time, so a key that cannot be moved holds back no other.
       for (const key of workspaceKeys) {
-        const raw = localStorage.getItem(key);
-        if (!raw) continue;
-
-        let parsed: unknown;
         try {
-          parsed = JSON.parse(raw);
+          if (await this.moveKey(key)) recordsMigrated += 1;
         } catch (e) {
-          errors.push(
-            `Key ${key}: ${e instanceof Error ? e.message : "parse error"}`,
-          );
-          continue;
-        }
-
-        if (
-          !parsed ||
-          typeof parsed !== "object" ||
-          !("schemaVersion" in parsed) ||
-          typeof (parsed as { schemaVersion: unknown }).schemaVersion !==
-            "number"
-        ) {
-          errors.push(`Key ${key}: missing schemaVersion`);
-          continue;
-        }
-
-        if (
-          (parsed as { schemaVersion: number }).schemaVersion !==
-          EXPECTED_SCHEMA_VERSION
-        ) {
-          errors.push(
-            `Key ${key}: expected schemaVersion ${EXPECTED_SCHEMA_VERSION}, got ${(parsed as { schemaVersion: number }).schemaVersion}`,
-          );
-          continue;
-        }
-
-        const sessionId = key.slice(WORKSPACE_KEY_PREFIX.length);
-        const workspace = parsed as PersistedEditorWorkspace;
-
-        if (
-          typeof (workspace as { sessionId?: unknown }).sessionId ===
-            "string" &&
-          (workspace as { sessionId: string }).sessionId !== sessionId
-        ) {
-          errors.push(
-            `Key ${key}: sessionId mismatch (key=${sessionId}, payload=${(workspace as { sessionId: string }).sessionId})`,
-          );
-          continue;
-        }
-
-        const saveResult = await this.editorWorkspacePersistence.saveWorkspace(
-          sessionId,
-          workspace,
-        );
-        if (!saveResult.success) {
-          errors.push(`Key ${key}: failed to write to IndexedDB`);
-          continue;
-        }
-
-        migrated.push({ sessionId, workspace });
-      }
-
-      if (errors.length > 0) {
-        return { success: false, recordsMigrated: migrated.length, errors };
-      }
-
-      for (const { sessionId, workspace } of migrated) {
-        const loadResult =
-          await this.editorWorkspacePersistence.loadWorkspace(sessionId);
-        if (
-          !loadResult.success ||
-          !loadResult.value ||
-          loadResult.value.sessionId !== workspace.sessionId
-        ) {
-          errors.push(
-            `Session ${sessionId}: verification read-back failed from IndexedDB`,
-          );
+          errors.push(`Key ${key}: ${messageOf(e, "could not be moved")}`);
         }
       }
 
       if (errors.length > 0) {
-        return { success: false, recordsMigrated: 0, errors };
-      }
-
-      for (const key of workspaceKeys) {
-        localStorage.removeItem(key);
+        return { success: false, recordsMigrated, errors };
       }
 
       const markResult =
@@ -151,19 +121,17 @@ export class EditorWorkspaceMigrationStep implements MigrationStep {
       if (!markResult.success) {
         return {
           success: false,
-          recordsMigrated: 0,
+          recordsMigrated,
           errors: ["Failed to mark editor-workspace as migrated"],
         };
       }
 
-      return { success: true, recordsMigrated: migrated.length, errors: [] };
+      return { success: true, recordsMigrated, errors: [] };
     } catch (e) {
       return {
         success: false,
         recordsMigrated: 0,
-        errors: [
-          e instanceof Error ? e.message : "Failed to migrate editor workspace",
-        ],
+        errors: [messageOf(e, "Failed to migrate editor workspace")],
       };
     }
   }
@@ -180,6 +148,58 @@ export class EditorWorkspaceMigrationStep implements MigrationStep {
     } catch {
       // Cannot see whether anything is left, so it is not verified.
       return false;
+    }
+  }
+
+  /**
+   * Moves one old copy and answers whether it was written to IndexedDB. The old
+   * copy is removed only once IndexedDB is known to hold it or a newer one; in
+   * every other case this throws and both copies stay. Running it again after
+   * any outcome never replaces a copy that is as new or newer.
+   */
+  private async moveKey(key: string): Promise<boolean> {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return false;
+    if (raw === "") {
+      localStorage.removeItem(key);
+      return false;
+    }
+
+    const sessionId = key.slice(WORKSPACE_KEY_PREFIX.length);
+    const oldCopy = parseOldCopy(raw, sessionId);
+
+    const current = await this.loadCurrent(sessionId);
+    if (current && current.updatedAt >= oldCopy.updatedAt) {
+      localStorage.removeItem(key);
+      return false;
+    }
+
+    const saved = await this.editorWorkspacePersistence.saveWorkspace(
+      sessionId,
+      oldCopy,
+    );
+    if (!saved.success) throw new Error("failed to write to IndexedDB");
+
+    const readBack = await this.loadCurrent(sessionId);
+    if (!readBack || readBack.updatedAt < oldCopy.updatedAt) {
+      throw new Error("verification read-back failed from IndexedDB");
+    }
+    localStorage.removeItem(key);
+    return true;
+  }
+
+  /** The IndexedDB copy, or null when there is none; throws when it cannot be read or judged. */
+  private async loadCurrent(
+    sessionId: string,
+  ): Promise<PersistedEditorWorkspace | null> {
+    const loaded =
+      await this.editorWorkspacePersistence.loadWorkspace(sessionId);
+    if (!loaded.success) throw new Error("failed to read from IndexedDB");
+    if (loaded.value === null) return null;
+    try {
+      return asWorkspace(loaded.value, sessionId);
+    } catch (e) {
+      throw new Error(`copy in IndexedDB: ${messageOf(e, "unreadable")}`);
     }
   }
 
