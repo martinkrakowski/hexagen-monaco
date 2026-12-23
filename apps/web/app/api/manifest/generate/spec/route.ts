@@ -32,11 +32,8 @@ interface SpecRequestBody {
 }
 
 /**
- * Largest request body, in bytes. The binding limit is
- * `MAX_STRUCTURED_CONFIG_CHARS` on `config`; this one only has to let every
- * config within it through. JSON may spell one character as a six-byte
- * `\uXXXX` escape, which is more than any UTF-8 form takes; the remainder is
- * room for the other fields.
+ * Largest request body, in bytes: six (a `\uXXXX` escape) for each character
+ * `config` may hold, and room for the other fields.
  */
 const MAX_REQUEST_BYTES = MAX_STRUCTURED_CONFIG_CHARS * 6 + 64 * 1024;
 

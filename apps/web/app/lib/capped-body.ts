@@ -1,13 +1,7 @@
 /**
- * Read a request body as text with a hard byte ceiling.
- *
- * `request.json()` buffers whatever arrives before any validation can run. This
- * refuses on the declared `Content-Length` when there is one, and counts the
- * bytes as they arrive in every case, because a chunked request declares no
- * length and a declared one may be wrong. Reading stops at the ceiling.
- *
- * A stream that errors mid-read (a client that disconnects) is reported as
- * `unreadable` instead of rejecting out of the handler.
+ * Read a request body as text with a hard byte ceiling, checked against the
+ * declared `Content-Length` and against the bytes as they arrive. A stream that
+ * errors mid-read is `unreadable` instead of rejecting out of the handler.
  */
 export type CappedBody =
   | { kind: "ok"; text: string }

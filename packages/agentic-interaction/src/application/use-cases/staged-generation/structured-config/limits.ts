@@ -2,24 +2,20 @@ import type { LoadOptions } from "js-yaml";
 import { StructuredConfigShapeError, formatConfigPath } from "./shape";
 
 /**
- * Longest config text `parseStructuredConfig` accepts, in characters (the unit
- * of the repo's other text caps). The loose-spec conversion parses its model's
- * output with the same function, so this must never be lower than
- * `MAX_LOOSE_SPEC_INPUT_CHARS` — `structured-config-limits.test.ts` pins that.
+ * Longest config text `parseStructuredConfig` accepts, in characters. Never
+ * lower than `MAX_LOOSE_SPEC_INPUT_CHARS`, which the tests pin.
  */
 export const MAX_STRUCTURED_CONFIG_CHARS = 200_000;
 
 /**
- * Most values a config may hold once every YAML alias is written out. One value
- * needs at least one character of source, so a config WITHOUT aliases that
- * respects the length limit can never reach this number.
+ * Most values a config may hold once every YAML alias is written out; out of
+ * reach without aliases.
  */
 export const MAX_STRUCTURED_CONFIG_NODES = MAX_STRUCTURED_CONFIG_CHARS;
 
 /**
  * Most text (keys plus string values) a config may hold once every YAML alias
- * is written out. Five times the length limit: again out of reach without
- * aliases, with room for ordinary reuse.
+ * is written out: five times the length limit, room for ordinary reuse.
  */
 export const MAX_STRUCTURED_CONFIG_TEXT = 5 * MAX_STRUCTURED_CONFIG_CHARS;
 
