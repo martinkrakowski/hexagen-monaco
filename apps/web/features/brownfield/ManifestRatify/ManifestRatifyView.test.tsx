@@ -197,6 +197,50 @@ describe("the context grid", () => {
     );
   });
 
+  it.each([
+    ["renamed", { name: "invoicing" }],
+    ["excluded", { include: false }],
+  ])(
+    "lets the user remove an edge whose target was %s",
+    async (_, change: Partial<BrownfieldManifestContextDraft>) => {
+      const user = userEvent.setup();
+      const handlers = renderView(
+        draftOf({
+          contexts: [
+            contextOf({ name: "orders", dependsOn: ["billing"] }),
+            contextOf({ name: "billing", ...change }),
+          ],
+        }),
+      );
+      expect(
+        (screen.getByRole("button", { name: /Continue/ }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+
+      await user.click(
+        screen.getByRole("button", { name: "Dependencies of orders" }),
+      );
+      const edge = screen.getByRole("checkbox", {
+        name: "orders depends on billing, which is not an included context",
+      }) as HTMLInputElement;
+      expect(edge.checked).toBe(true);
+      await user.click(edge);
+
+      expect(handlers.onToggleDependency).toHaveBeenCalledWith(
+        0,
+        "billing",
+        false,
+      );
+    },
+  );
+
+  it("says that the file replaces an existing manifest", () => {
+    renderView();
+    expect(document.body.textContent).toMatch(
+      /manifest\.yaml, replacing that file if your repository already has one/,
+    );
+  });
+
   it("explains an empty dependency panel instead of showing an empty box", async () => {
     const user = userEvent.setup();
     renderView(draftOf({ contexts: [contextOf({ name: "orders" })] }));

@@ -538,11 +538,8 @@ export interface CloneWorkspace {
  * one `mkdtemp` root so a single `rm -rf` removes both, and neither path is
  * derived from user input.
  *
- * `baseDir` defaults to {@link scanWorkspaceBaseDir}, NOT to `os.tmpdir()`:
- * `hexagen scan` locates `hexagen-lint` by walking UP from the directory it is
- * pointed at, and that walk only reaches the application's `node_modules` when
- * the workspace lives under the application root. See `workspace-root.ts` for
- * the walk, path by path.
+ * `baseDir` defaults to {@link scanWorkspaceBaseDir}, NOT to `os.tmpdir()`.
+ * See `workspace-root.ts`.
  *
  * Because that base is outside the OS temp directory, nothing on the host
  * sweeps a leaked workspace — `/tmp` gets cleaned, `<appRoot>/.scan-workspaces`

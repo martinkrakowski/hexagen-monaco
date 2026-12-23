@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@hexagen/ui";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
@@ -23,6 +23,7 @@ import { LayoutRatify } from "../LayoutRatify/LayoutRatify";
 import { ManifestRatify } from "../ManifestRatify/ManifestRatify";
 import {
   createManifestDraft,
+  manifestMatchesLayout,
   toRatificationPayload,
 } from "../ManifestRatify/manifest-draft";
 import { Report } from "../Report/Report";
@@ -168,27 +169,48 @@ export function RatificationScreens({
   );
 
   /**
+   * The layout the manifest draft was seeded from.
+   *
+   * Remembered here because the flow state cannot say: every edit on S3 is
+   * written to `view.layoutDraft` straight away, so by the time Continue is
+   * pressed that field already equals the layout being confirmed. Past S3 the
+   * field does hold the confirmed layout, which is what a run resumed there
+   * starts from. Not persisted: `manifestMatchesLayout` covers a run resumed on
+   * S3 itself, where this is `null`.
+   */
+  const [confirmedLayout, setConfirmedLayout] =
+    useState<BrownfieldLayoutDraft | null>(() =>
+      view.state === "layout_ratify" ? null : (view.layoutDraft ?? null),
+    );
+
+  // True while S4 shows a context list that replaced earlier answers.
+  const [manifestReset, setManifestReset] = useState(false);
+
+  /**
    * Ratifying the layout also DROPS a manifest draft seeded from an older one.
    *
    * S4's contexts are seeded from S3's output, so walking back, changing which
    * packages are included and returning would otherwise show a context list
    * that no longer matches the layout the user just confirmed. The draft is
-   * only discarded when the ratified layout actually differs.
+   * only discarded when the contexts actually differ.
    */
   const handleRatifyLayout = useCallback(
     (layoutDraft: BrownfieldLayoutDraft) => {
-      const layoutChanged =
-        JSON.stringify(view.layoutDraft ?? null) !==
-        JSON.stringify(layoutDraft);
+      const manifest = view.manifestDraft ?? null;
+      const keep =
+        manifest !== null &&
+        manifestMatchesLayout(manifest, confirmedLayout, layoutDraft);
+      setConfirmedLayout(layoutDraft);
+      setManifestReset(manifest !== null && !keep);
       dispatch(
         { type: "RATIFY_LAYOUT" },
         {
           layoutDraft,
-          manifestDraft: layoutChanged ? null : (view.manifestDraft ?? null),
+          manifestDraft: keep ? manifest : null,
         },
       );
     },
-    [dispatch, view.layoutDraft, view.manifestDraft],
+    [dispatch, view.manifestDraft, confirmedLayout],
   );
 
   const handleManifestDraftChange = useCallback(
@@ -203,11 +225,11 @@ export function RatificationScreens({
    *
    * The machine skips `findings_review` only on an explicit `0`, and its comment
    * explains why a `> 0` test would be wrong. `freshFindingCountOf` returns a
-   * negative sentinel when the scan reported no findings list at all — which is
-   * the case for every Tier-A handoff today, and for the GitHub route, which
-   * does not forward the list — so the user is routed TO the review screen,
-   * where the copy says an unread list is not an empty one. Defaulting to `0`
-   * here would skip the screen and present an unmeasured tree as clean.
+   * negative sentinel when there is no findings list — the case for every
+   * Tier-A handoff today, and for a GitHub scan whose list could not be read or
+   * is too long — so the user is routed TO the review screen, where the copy
+   * says an unread list is not an empty one. Defaulting to `0` here would skip
+   * the screen and present an unmeasured tree as clean.
    */
   const handleRatifyManifest = useCallback(
     (_payload: unknown, draft: BrownfieldManifestDraft) => {
@@ -288,6 +310,12 @@ export function RatificationScreens({
           </Button>
         }
       >
+        {manifestReset && (
+          <BrownfieldNotice>
+            The layout changed, so this step starts again from the new list of
+            contexts. Your earlier answers here were not kept.
+          </BrownfieldNotice>
+        )}
         <ManifestRatify
           draft={manifestDraft}
           onDraftChange={handleManifestDraftChange}

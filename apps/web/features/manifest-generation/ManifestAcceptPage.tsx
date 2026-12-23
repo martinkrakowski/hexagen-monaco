@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { withCarriedName } from "./carriedName";
+import { clearImportSpec } from "./import-spec-session";
 import { ManifestPreview } from "./ManifestPreview";
 import type { ViewTab } from "./ManifestPreview";
 import { useContextChatPanel } from "./store/useContextChatPanel";
@@ -159,8 +160,7 @@ export function ManifestAcceptPage() {
       }
       pendingManifest.clear();
       // Clear the import spec so the next new project starts from a blank canvas.
-      sessionStorage.removeItem("import_spec_content");
-      sessionStorage.removeItem("import_spec_original_content");
+      clearImportSpec();
       router.push(`/wizard/1?project=${projectId}`);
     } catch {
       setSaveError("Unexpected error saving project. Please try again.");

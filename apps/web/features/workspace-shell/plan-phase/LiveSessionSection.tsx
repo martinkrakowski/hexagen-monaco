@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Button, Textarea } from "@hexagen/ui";
 import { Sparkles, Pause, Play, Square, CheckCheck } from "lucide-react";
 import type { ProjectLayer } from "@hexagen/shared";
@@ -14,6 +14,11 @@ import { STATUS_LABELS, statusChipClass } from "./session-status-presentation";
 // (exempt from no-feature-slice-imports), and the finalize hand-off must use
 // the SAME pending-manifest store the import/accept flow reads.
 import { usePendingManifest } from "../../manifest-generation/store/usePendingManifest";
+import {
+  clearImportSpec,
+  storeImportSpec,
+  storeOriginalImportSpec,
+} from "../../manifest-generation/import-spec-session";
 
 export interface LiveSessionSectionProps {
   projectId: string;
@@ -79,6 +84,7 @@ export function LiveSessionSection(props: LiveSessionSectionProps) {
   } = session;
 
   const pendingManifest = usePendingManifest();
+  const [handOffFailed, setHandOffFailed] = useState(false);
 
   // A persisted session layer with a non-terminal status and NO loop running
   // in this mount = an interrupted session (the tab died mid-loop, Q0).
@@ -109,6 +115,18 @@ export function LiveSessionSection(props: LiveSessionSectionProps) {
     if (finalize.phase !== "review" || !activeLayerId) return;
     const specText = finalize.text.trim();
     if (!specText) return;
+    // The import page rehydrates its editor from session storage (its own
+    // pre-existing mechanism). That is the only way the text travels, so when
+    // the browser refuses either copy the user stays here, with the text. The
+    // import page prefers the second copy as the user's own words, so going on
+    // without it could show an older upload's.
+    const stored =
+      storeImportSpec(specText) && storeOriginalImportSpec(specText);
+    setHandOffFailed(!stored);
+    if (!stored) {
+      clearImportSpec();
+      return;
+    }
     // Session provenance rides in the pending-manifest store (NOT
     // sessionStorage): the accept-save attaches the full transcript to the
     // NEW project, guarded by an exact match on this spec text.
@@ -118,11 +136,6 @@ export function LiveSessionSection(props: LiveSessionSectionProps) {
       sourceProjectId: projectId,
       sourceLayerId: activeLayerId,
     });
-    // The import page itself rehydrates its editor from this key (its own
-    // pre-existing mechanism); the session transcript deliberately does NOT
-    // travel through sessionStorage.
-    sessionStorage.setItem("import_spec_content", specText);
-    sessionStorage.setItem("import_spec_original_content", specText);
     // Deliberately NO terminal stamp here: the source layer stays
     // "finalizing" until the import flow's accept-save marks it done + linked
     // (via originSession) — the hand-off isn't successful until a manifest
@@ -353,6 +366,13 @@ export function LiveSessionSection(props: LiveSessionSectionProps) {
               rows={12}
               className="font-mono text-xs"
             />
+            {handOffFailed && (
+              <p role="alert" className="text-sm text-destructive">
+                Your browser would not store the spec for the import page. Allow
+                site data for this site or free up space, then confirm again.
+                The text above is unchanged.
+              </p>
+            )}
             <div className="flex gap-2">
               <Button
                 onClick={() => void handleFinalizeConfirm()}

@@ -9,6 +9,7 @@ import { buildHandoffZip } from "./handoff.js";
 import { createSpawnLintCollector } from "./lint-collect.js";
 import { renderReportHtml } from "./render-html.js";
 import { renderReportMarkdown } from "./render-markdown.js";
+import type { LintCollector } from "./types.js";
 
 export interface ReportCommandOptions {
   format?: "html" | "md" | "both";
@@ -16,6 +17,8 @@ export interface ReportCommandOptions {
   handoff?: boolean;
   handoffOut?: string;
   cwd?: string;
+  /** Findings already collected. Defaults to running the project's linter. */
+  lint?: LintCollector;
 }
 
 export async function reportCommand(
@@ -31,7 +34,7 @@ export async function reportCommand(
     workspaceRoot,
     manifest: loaded.value,
     git: createGitReader(workspaceRoot),
-    lint: createSpawnLintCollector(workspaceRoot),
+    lint: options.lint ?? createSpawnLintCollector(workspaceRoot),
   });
 
   const outDir = path.resolve(workspaceRoot, options.out ?? ".");
