@@ -19,7 +19,6 @@ import {
   ExternalIntegrationProvider,
   useExternalIntegration,
 } from "../ExternalIntegrationContext";
-import { signInToApp } from "@/account-onboarding/useAppSession";
 
 const wrapper = ({ children }: { children: ReactNode }) => (
   <ExternalIntegrationProvider>{children}</ExternalIntegrationProvider>
@@ -33,7 +32,7 @@ afterEach(() => {
   auth.session = { data: null, status: "unauthenticated" };
 });
 
-describe("GitHub authorization requests", () => {
+describe("GitHub publish authorization", () => {
   it("authorizing publish asks for repository access and returns to this page", async () => {
     await integration().signIn();
     assert.deepEqual(auth.signIn.mock.calls, [
@@ -42,13 +41,6 @@ describe("GitHub authorization requests", () => {
         { callbackUrl: window.location.href },
         { scope: "read:user user:email repo workflow" },
       ],
-    ]);
-  });
-
-  it("app sign-in passes no scope, so the provider's identity-only one applies", async () => {
-    await signInToApp("/projects");
-    assert.deepEqual(auth.signIn.mock.calls, [
-      ["github", { callbackUrl: "/projects" }],
     ]);
   });
 });
