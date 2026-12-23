@@ -118,6 +118,11 @@ All value imports in the following packages were updated:
 - `domain/services/model-verification-service.ts`
 - `infrastructure/adapters/model-preferences.adapter.ts`
 
+_2026-12-23: the model-preferences and model-verification ports, the download
+orchestrator, the verification service and the preferences adapter listed above
+were removed from `@hexagen/manifest-generation`; nothing outside the package
+imported them._
+
 ---
 
 ## Consequences
