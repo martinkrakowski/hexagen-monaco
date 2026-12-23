@@ -9,6 +9,10 @@ import type {
 } from "@hexagen/local-llm";
 
 import { getChatPersistence } from "@/lib/wire";
+import {
+  UNCONFIRMED_RETRY_MS,
+  isUnconfirmedOwner,
+} from "../../../../app/lib/unconfirmed-owner";
 import { useGovernanceThreadStore } from "../../stores/useGovernanceThreadStore";
 
 import type { ConversationEntry } from "./types";
@@ -60,6 +64,12 @@ export interface UseGovernanceThreadReturn {
    * contextKey may not).
    */
   loadCompleteToken: number;
+
+  /**
+   * "unconfirmed": the stored thread is not open yet and nothing is asked.
+   * "not-saved": the last save was refused.
+   */
+  ownerNotice: "unconfirmed" | "not-saved" | null;
 }
 
 /**
@@ -103,6 +113,23 @@ export function useGovernanceThread({
   const pendingQuestionLabelRef = useRef<string | null>(null);
   const wasStreamingRef = useRef(false);
   const threadLoadingRef = useRef(false);
+  const [unconfirmedKey, setUnconfirmedKey] = useState<string | null>(null);
+  const [notSavedKey, setNotSavedKey] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+  const unconfirmed = contextKey !== null && unconfirmedKey === contextKey;
+
+  useEffect(() => {
+    if (!unconfirmed) return;
+    const again = () => setRetry((n) => n + 1);
+    const timer = setInterval(again, UNCONFIRMED_RETRY_MS);
+    window.addEventListener("online", again);
+    window.addEventListener("focus", again);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", again);
+      window.removeEventListener("focus", again);
+    };
+  }, [unconfirmed]);
 
   // Effect: load thread on contextKey change.
   useEffect(() => {
@@ -127,6 +154,14 @@ export function useGovernanceThread({
       .loadGovernanceThread(contextKey)
       .then(async (result) => {
         if (stale) return;
+
+        // Not an empty thread: stay unloaded, so that nothing is asked.
+        if (!result.success && isUnconfirmedOwner(result.error)) {
+          setUnconfirmedKey(contextKey);
+          setThreadLoaded(false);
+          return;
+        }
+        setUnconfirmedKey(null);
 
         let entries: GovernanceEntry[] = [];
         let doAdopt = false;
@@ -179,7 +214,7 @@ export function useGovernanceThread({
     return () => {
       stale = true;
     };
-  }, [contextKey, adoptionSources, setThread]);
+  }, [contextKey, adoptionSources, setThread, retry]);
 
   // Effect: finalize the thread entry when streaming completes.
   useEffect(() => {
@@ -255,9 +290,14 @@ export function useGovernanceThread({
       return;
     }
     const port = getChatPersistence();
-    port.saveGovernanceThread(contextKey, conversationThread).catch(() => {
-      // Silently swallow persistence failures — non-critical path
-    });
+    port
+      .saveGovernanceThread(contextKey, conversationThread)
+      .then((result) => {
+        setNotSavedKey(result.success ? null : contextKey);
+      })
+      .catch(() => {
+        setNotSavedKey(contextKey);
+      });
   }, [contextKey, isStreaming, conversationThread]);
 
   // Provide a setConversationThread wrapper for backward compatibility
@@ -288,6 +328,11 @@ export function useGovernanceThread({
     threadLoaded,
     threadLoadingRef,
     loadCompleteToken,
+    ownerNotice: unconfirmed
+      ? "unconfirmed"
+      : contextKey !== null && notSavedKey === contextKey
+        ? "not-saved"
+        : null,
   };
 }
 

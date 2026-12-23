@@ -14,6 +14,10 @@ export interface UseEditorSessionReturn {
   editedFiles: Record<string, string>;
   /** True when edits have been saved locally but not yet pushed to GitHub. */
   unpushed: boolean;
+  /** The stored copy is not open yet: nothing may be edited. */
+  unconfirmed: boolean;
+  /** The last save was refused. */
+  notSaving: boolean;
 
   // Editor actions
   setSessionId: (id: string) => void;
@@ -42,6 +46,8 @@ export interface UseEditorSessionReturn {
 export function useEditorSession(): UseEditorSessionReturn {
   const {
     state,
+    unconfirmed,
+    notSaving,
     setSessionId,
     clearSession,
     reloadAfterConflict,
@@ -80,6 +86,8 @@ export function useEditorSession(): UseEditorSessionReturn {
       selectedFileId: state.selectedFileId,
       editedFiles,
       unpushed: state.unpushed,
+      unconfirmed,
+      notSaving,
       setSessionId,
       clearSession,
       reloadAfterConflict,
@@ -95,6 +103,8 @@ export function useEditorSession(): UseEditorSessionReturn {
       state.selectedFileId,
       editedFiles,
       state.unpushed,
+      unconfirmed,
+      notSaving,
       setSessionId,
       clearSession,
       reloadAfterConflict,

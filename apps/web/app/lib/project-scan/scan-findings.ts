@@ -64,23 +64,28 @@ function relativeTo(checkoutDirs: readonly string[], text: string): string {
 }
 
 function isAbsolutePath(text: string): boolean {
-  return /^(?:[A-Za-z]:)?[\\/]+[^\\/]/.test(text);
+  return /^(?:[A-Za-z]:)?[\\/]+[^\\/)\]}]/.test(text);
 }
 
-/** `relative` read from the folder `from`, both inside the repository. */
-function goesAboveRoot(from: string, relative: string): boolean {
-  let depth = 0;
-  for (const part of `${from}/${relative}`.split(/[\\/]+/)) {
+/** `..`, also with a bracket of the sentence around it. */
+const PARENT_FOLDER = /^[([{]*\.\.[)\]}]*$/;
+
+/**
+ * How many folders below the root `relative` ends, read from `depth` folders
+ * below it; -1 once it goes above the root.
+ */
+function depthAfter(depth: number, relative: string): number {
+  for (const part of relative.split(/[\\/]+/)) {
     if (part === "" || part === ".") continue;
-    depth += part === ".." ? -1 : 1;
-    if (depth < 0) return true;
+    depth += PARENT_FOLDER.test(part) ? -1 : 1;
+    if (depth < 0) return -1;
   }
-  return false;
+  return depth;
 }
 
 /** The linter reports files relative to the repository. */
 function isOutside(file: string): boolean {
-  return /^(?:[A-Za-z]:)?[\\/]/.test(file) || goesAboveRoot("", file);
+  return /^(?:[A-Za-z]:)?[\\/]/.test(file) || depthAfter(0, file) < 0;
 }
 
 /**
@@ -93,15 +98,19 @@ function namesOutside(
   text: string,
   { file, specifier }: Pick<ScanFinding, "file" | "specifier">,
 ): boolean {
-  const folder = file.split(/[\\/]/).slice(0, -1).join("/");
+  // Once for the whole text: a file name can be long, and so can the text.
+  const depth = depthAfter(0, file.split(/[\\/]/).slice(0, -1).join("/"));
   // Neither an address on the web nor "'/server' subpaths" is a place on a disk.
   const words = text
     .replace(/\bhttps?:\/\/\S+|'\/[\w-]+'(?= subpaths\b)/g, "")
-    .matchAll(/(['"`]?)([^\s'"`()<>[\]{},;:=]+)/g);
+    // Brackets belong to folder names such as `[id]` and `(shop)`, except
+    // the one that opens a full path.
+    .replace(/[([{](?=(?:[A-Za-z]:)?[\\/])/g, " ")
+    .matchAll(/(['"`]?)([^\s'"`<>,;:=]+)/g);
   for (const [, quote, word] of words) {
     if (word === specifier) continue;
     if (isAbsolutePath(word)) return true;
-    if (goesAboveRoot(quote === "" ? "" : folder, word)) return true;
+    if (depthAfter(quote === "" ? 0 : depth, word) < 0) return true;
   }
   return false;
 }
@@ -134,6 +143,7 @@ function clipText(text: string): string {
 function readFinding(
   value: unknown,
   checkoutDirs: readonly string[],
+  hide: (text: string) => string,
 ): ScanFinding | typeof UNREADABLE | typeof OUTSIDE {
   if (!isRecord(value)) return UNREADABLE;
   const { rule, file, specifier, message, reason, expires } = value;
@@ -144,7 +154,8 @@ function readFinding(
   const isWhole = (text: unknown): text is string =>
     typeof text === "string" &&
     text.length <= MAX_SCAN_FINDING_KEY_CHARS &&
-    !checkoutDirs.some((dir) => text.includes(dir));
+    !checkoutDirs.some((dir) => text.includes(dir)) &&
+    hide(text) === text;
 
   if (!isWhole(rule) || !isWhole(file) || !isWhole(specifier)) {
     return UNREADABLE;
@@ -155,7 +166,7 @@ function readFinding(
   if (isOutside(file)) return OUTSIDE;
 
   const shown = (text: string, replacement: string) => {
-    const relative = relativeTo(checkoutDirs, text);
+    const relative = hide(relativeTo(checkoutDirs, text));
     return namesOutside(relative, { file, specifier })
       ? replacement
       : clipText(relative);
@@ -173,12 +184,14 @@ function readFinding(
 /**
  * @param raw           the envelope's `findings` field, unvalidated
  * @param checkoutDirs  absolute paths the checkout is known by
+ * @param hide          writes the other folders of this server as "."
  * @returns `null` when the envelope carried no such field: "not reported",
  *          which is neither an empty list nor a failed one.
  */
 export function forwardScanFindings(
   raw: unknown,
   checkoutDirs: readonly string[],
+  hide: (text: string) => string = (text) => text,
 ): ScanFindings | null {
   if (raw === undefined || raw === null) return null;
   if (!isRecord(raw)) return notCollected(UNREADABLE);
@@ -213,7 +226,7 @@ export function forwardScanFindings(
     [expired, buckets.expired],
   ]) {
     for (const entry of entries) {
-      const finding = readFinding(entry, checkoutDirs);
+      const finding = readFinding(entry, checkoutDirs, hide);
       if (typeof finding === "string") return notCollected(finding);
       read.push(finding);
     }

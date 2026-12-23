@@ -8,7 +8,10 @@ export type {
   StructuredConfig,
 } from "./types.js";
 export { parseStructuredConfig } from "./parse.js";
-export { StructuredConfigShapeError } from "./shape.js";
+export {
+  StructuredConfigContextLimitError,
+  StructuredConfigShapeError,
+} from "./shape.js";
 export { MAX_STRUCTURED_CONFIG_CHARS } from "./limits.js";
 export { normalizeDialect } from "./dialect.js";
 export { buildNormalizedPromptFromConfig } from "./normalized-prompt.js";

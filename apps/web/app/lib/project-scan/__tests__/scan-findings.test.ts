@@ -102,6 +102,10 @@ describe("forwardScanFindings", () => {
     "read by 'C:\\other\\a.ts'",
     "file:///srv/other/a.ts",
     "cannot read /other",
+    "see [/srv/other/a.ts] and more",
+    "read(C:\\other\\a.ts)",
+    "File: (../other/a.ts)",
+    "File: packages/../..)/other",
     "cannot read '/other'",
     "cannot read C:\\other",
     "import '../../../../../other/a' is not allowed",
@@ -118,6 +122,9 @@ describe("forwardScanFindings", () => {
     "'/server' subpaths only in: web. Other contexts use '@acme/orders'.",
     "see https://example.com/docs/layers and/or ./README.md",
     "Allowed: *.ts, ... / Fix: none",
+    "File: app/[id]/page.tsx",
+    "File: app/[...slug]/(.)photo/{a}/page.tsx",
+    "import '../../(shop)/db' is not allowed (see [docs])",
   ])("keeps a text that stays inside: %s", (message) => {
     const read = forward(envelope({ fresh: [finding({ message })] }));
     expect(read?.fresh[0].message).toBe(message);
@@ -146,6 +153,40 @@ describe("forwardScanFindings", () => {
     const reason = "kept until ./src/a.ts is split";
     const read = forward(envelope({ baselined: [finding({ reason })] }));
     expect(read?.baselined[0].reason).toBe(reason);
+  });
+
+  it("sends no list when a name in it would have to be rewritten", () => {
+    const hide = (text: string) => text.replaceAll("/srv/app", ".");
+    for (const field of ["rule", "file", "specifier", "expires"]) {
+      const entry = finding({ [field]: "/srv/app/a.ts" });
+      const read = forwardScanFindings(
+        envelope({ stale: [entry] }),
+        DIRS,
+        hide,
+      );
+      expect(read?.collected).toBe(false);
+      expect(JSON.stringify(read)).not.toContain("a.ts");
+    }
+    const message = "read by /srv/app/lint.js";
+    const read = forwardScanFindings(
+      envelope({ stale: [finding({ message })] }),
+      DIRS,
+      hide,
+    );
+    expect(read?.stale[0].message).toBe("read by ./lint.js");
+  });
+
+  it("stays quick for the longest list of long names and texts", () => {
+    const entry = finding({
+      file: `${"a/".repeat(1000)}order.ts`,
+      message: "'b' '../c' ".repeat(200),
+    });
+    const started = Date.now();
+    const read = forward(
+      envelope({ fresh: Array(MAX_SCAN_FINDINGS).fill(entry) }),
+    );
+    expect(read?.collected).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it("does not repeat the CLI's reason", () => {
