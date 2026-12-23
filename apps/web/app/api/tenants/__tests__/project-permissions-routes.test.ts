@@ -115,10 +115,7 @@ const post = (as: string, owner: string, id: string, grantee: string) => {
 };
 const listShares = (as: string, owner: string, id: string) => {
   signedInAs(as);
-  return SHARES_GET(
-    mk(`${itemUrl(owner, id)}/shares`),
-    params(owner, id),
-  );
+  return SHARES_GET(mk(`${itemUrl(owner, id)}/shares`), params(owner, id));
 };
 const revoke = (as: string, owner: string, id: string, userId: string) => {
   signedInAs(as);
@@ -148,7 +145,7 @@ describe.each(BACKEND_KINDS)(
 
     async function q(
       sql: string,
-      args: unknown[] = [],
+      args: (string | number | null)[] = [],
     ): Promise<Record<string, unknown>[]> {
       if (pg) return pg.all<Record<string, unknown>>(sql, args);
       const db = openPlatformDb(dbPath);
@@ -158,7 +155,10 @@ describe.each(BACKEND_KINDS)(
         db.close();
       }
     }
-    async function exec(sql: string, args: unknown[] = []): Promise<void> {
+    async function exec(
+      sql: string,
+      args: (string | number | null)[] = [],
+    ): Promise<void> {
       if (pg) {
         await pg.run(sql, args);
         return;
