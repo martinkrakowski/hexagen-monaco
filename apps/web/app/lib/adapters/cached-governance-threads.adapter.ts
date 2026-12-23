@@ -697,8 +697,9 @@ export class CachedGovernanceThreadsAdapter
     for (const contextKey of [...this.deviceOnly]) {
       if (matches(contextKey)) this.setDeviceOnly(contextKey, false);
     }
-    const owner =
-      (await this.sessionUser().catch(() => null)) ?? this.currentUserId;
+    // Asked again, not remembered: another tab may have signed in someone else.
+    resetCachedUserId();
+    const owner = await this.sessionUser().catch(() => null);
     await this.stamps.change((stamps) => {
       for (const [contextKey, stamp] of [...stamps]) {
         if (!matches(contextKey) || stamp.ownerId !== owner) continue;
