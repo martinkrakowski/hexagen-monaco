@@ -20,6 +20,7 @@ interface WizardStepRouterProps {
   currentStepIndex: number;
   totalSteps: number;
   onViewModeChange: (mode: ViewMode) => void;
+  viewMode?: ViewMode;
   activeContextId: string;
   activeMappingId: string;
   onContextSelect: (id: string) => void;
@@ -34,6 +35,7 @@ export function WizardStepRouter({
   currentStepIndex,
   totalSteps,
   onViewModeChange,
+  viewMode,
   activeContextId,
   activeMappingId,
   onContextSelect,
@@ -152,6 +154,9 @@ export function WizardStepRouter({
           canProceed={lifecycle.canProceed(currentStepIndex)}
           isGenerating={lifecycle.isGenerating}
           onViewModeChange={onViewModeChange}
+          viewMode={viewMode}
+          errorMessage={lifecycle.generationError}
+          openProjectName={lifecycle.loadedProject?.name}
           currentStep={stepNumber}
           totalSteps={totalSteps}
           title={title}

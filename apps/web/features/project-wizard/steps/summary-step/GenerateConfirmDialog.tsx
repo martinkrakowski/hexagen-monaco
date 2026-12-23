@@ -15,6 +15,8 @@ interface GenerateConfirmDialogProps {
   peerMappingCount: number;
   totalPorts: number;
   workspaceName?: string;
+  /** Set when generating updates a saved project. */
+  openProjectName?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -47,6 +49,7 @@ export function GenerateConfirmDialog({
   peerMappingCount,
   totalPorts,
   workspaceName,
+  openProjectName,
   onConfirm,
   onCancel,
 }: GenerateConfirmDialogProps) {
@@ -56,7 +59,9 @@ export function GenerateConfirmDialog({
         <DialogHeader>
           <DialogTitle>Generate Project</DialogTitle>
           <DialogDescription>
-            This will scaffold your project and switch to the code editor view.
+            {openProjectName
+              ? `This replaces the generated manifest of ${openProjectName}. Your other project data stays.`
+              : "This will scaffold your project and switch to the code editor view."}
           </DialogDescription>
         </DialogHeader>
 

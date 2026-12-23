@@ -237,6 +237,7 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
                       currentStepIndex={currentStepIndex}
                       totalSteps={wizardSteps.length}
                       onViewModeChange={onViewModeChange}
+                      viewMode={viewMode}
                       activeContextId={ui.activeContextId ?? ""}
                       activeMappingId={ui.activeMappingId ?? ""}
                       onContextSelect={(id) => ui.setContextId(id)}
