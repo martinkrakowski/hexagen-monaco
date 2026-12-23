@@ -2,7 +2,7 @@
 /// <reference types='node' />
 import * as fsPromises from "fs/promises";
 import * as fs from "fs";
-import { Project, type SourceFile } from "ts-morph";
+import { Project } from "ts-morph";
 import path from "node:path";
 import { createConsoleLogger } from "./logger.js";
 import {
@@ -10,14 +10,14 @@ import {
   type ModuleReference,
   type ReferenceForm,
 } from "./module-references.js";
-import { isFileUnderModule } from "./module-file-scope.js";
+import { loadLinterConfig } from "./linter-config.js";
+import { isFileUnderModule, isProjectSource } from "./module-file-scope.js";
 // Manifest validation uses the schema from @hexagen/project-configuration
 // (packages/project-configuration/src/domain/model/manifest-schema/manifest-schema.ts)
 // via mergeSplitManifest(). Do not add a local schema to this package —
 // the authoritative schema lives with the domain that owns the manifest.
 import { mergeSplitManifest } from "@hexagen/project-configuration/server";
 import type { Manifest } from "@hexagen/sync";
-import type { LinterConfig } from "./subpath-violation.js";
 import {
   describeSubpathViolation,
   isSubpathViolation,
@@ -435,10 +435,7 @@ const layoutLayers = resolveLayoutLayers(layoutConfig);
 const DOMAIN_LAYER = layoutLayers.domain;
 const APPLICATION_LAYER = layoutLayers.application;
 
-const linterConfigLoad = await loadOptionalYamlConfig<LinterConfig>(
-  LINTER_CONFIG_PATH,
-  readUtf8,
-);
+const linterConfigLoad = await loadLinterConfig(LINTER_CONFIG_PATH);
 if (linterConfigLoad.kind === "missing") {
   ruleFilesMissing.push({
     file: LINTER_CONFIG_FILE,
@@ -639,19 +636,6 @@ function countsAsContextExportSource(filePath: string): boolean {
 function isColocatedTestFile(filePath: string): boolean {
   const posix = filePath.split(path.sep).join("/");
   return /\.(test|spec)\.tsx?$/.test(posix);
-}
-
-/**
- * A source file of this project, so a specifier that resolves to it (a
- * `tsconfig` path alias such as `@/lib/x`) names no npm package. A declaration
- * file may only describe a package, so it does not count.
- */
-function isProjectSource(file: SourceFile | undefined): boolean {
-  return (
-    file !== undefined &&
-    !file.isDeclarationFile() &&
-    !file.getFilePath().includes("/node_modules/")
-  );
 }
 
 function isTestDoubleOrTest(filePath: string): boolean {
