@@ -343,6 +343,7 @@ async function* streamProvider(
 
   const MAX_RATE_LIMIT_RETRIES = 5;
   let rateLimitRetries = 0;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
   try {
     const abortController = new AbortController();
@@ -405,7 +406,7 @@ async function* streamProvider(
       return;
     }
 
-    const reader = httpResponse!.body.getReader();
+    reader = httpResponse!.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     // Report model identity once per serving provider, on the first parsed
@@ -476,5 +477,9 @@ async function* streamProvider(
       success: false,
       error: error instanceof Error ? error : new Error(String(error)),
     };
+  } finally {
+    // A consumer may stop early, at a length limit for example: end the
+    // response too. After a complete read this does nothing.
+    reader?.cancel().catch(() => {});
   }
 }

@@ -90,8 +90,8 @@ export interface UseFindingsReviewOptions {
   /**
    * The scan's `findings` field, straight off the wire and UNNORMALISED.
    *
-   * Taken raw rather than pre-split so the three-way distinction the contract
-   * encodes (collected / could-not-collect / never-reported) is resolved in
+   * Taken raw rather than pre-split so the distinction the contract encodes
+   * (collected / could-not-collect / too-many / never-reported) is resolved in
    * exactly one place, `readScanFindings`. A caller that flattened it first
    * would have to decide what an absent field means, and that decision is the
    * one this seam exists to keep out of callers' hands.
