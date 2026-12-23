@@ -5,8 +5,10 @@ import {
   MAX_SCAN_FINDINGS,
   SCAN_TIMEOUT_MS,
 } from "@/lib/project-scan/limits";
+import { countScanFindings } from "@/lib/project-scan/scan-findings";
 import type {
   ProjectScanResponse,
+  ScanFindings,
   ScanVerdict,
 } from "@/lib/project-scan/types";
 
@@ -198,13 +200,16 @@ function isScanFindingsField(value: unknown): boolean {
     );
   }
   if (record.collected !== true) return false;
-  let count = 0;
-  return FINDING_BUCKETS.every((bucket) => {
-    const entries = record[bucket];
-    if (!Array.isArray(entries)) return false;
-    count += entries.length;
-    return count <= MAX_SCAN_FINDINGS && entries.every(isFinding);
-  });
+  return (
+    FINDING_BUCKETS.every((bucket) => {
+      const entries = record[bucket];
+      return (
+        Array.isArray(entries) &&
+        entries.length <= MAX_SCAN_FINDINGS &&
+        entries.every(isFinding)
+      );
+    }) && countScanFindings(value as ScanFindings) <= MAX_SCAN_FINDINGS
+  );
 }
 
 /**

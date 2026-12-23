@@ -67,7 +67,7 @@ describe("forwardScanFindings", () => {
       }),
     ],
     [
-      "a file outside the repository's own names",
+      "a file by the name of the working copy",
       envelope({ fresh: [finding({ file: `${DIRS[1]}/a.ts` })] }),
     ],
   ])("states that the list is unusable: %s", (_, raw) => {
@@ -76,6 +76,57 @@ describe("forwardScanFindings", () => {
       collected: false,
       failureReason: expect.stringMatching(/cannot use/),
     });
+  });
+
+  it.each([
+    "/srv/other/a.ts",
+    "C:\\other\\a.ts",
+    "../other/a.ts",
+    "packages/../../a.ts",
+  ])("sends no list when a file is outside the repository: %s", (file) => {
+    for (const bucket of ["fresh", "baselined", "stale", "expired"]) {
+      expect(
+        forward(envelope({ [bucket]: [finding(), finding({ file })] })),
+      ).toEqual({
+        ...envelope(),
+        collected: false,
+        failureReason: "a finding names a file outside the repository",
+      });
+    }
+  });
+
+  it.each([
+    "must use a typed contract (/srv/other/a.ts)",
+    "File: ../other/a.ts",
+    "File: packages/../../other/a.ts",
+    "read by 'C:\\other\\a.ts'",
+    "file:///srv/other/a.ts",
+    "import '../../../../../other/a' is not allowed",
+  ])("replaces a text that names a place outside: %s", (message) => {
+    const [read] = forward(envelope({ fresh: [finding({ message })] }))!.fresh;
+    expect(read.message).toMatch(/names a place outside the repository/);
+    expect(read.message).not.toContain("other");
+    expect(read.file).toBe(finding().file);
+  });
+
+  it.each([
+    "Relative import '../../infrastructure/db' crosses out of the 'domain' layer",
+    "File: packages/orders/src/domain/order.ts",
+    "'/server' subpaths only in: web. Other contexts use '@acme/orders'.",
+    "see https://example.com/docs/layers and/or ./README.md",
+    "Allowed: *.ts, ... / Fix: none",
+  ])("keeps a text that stays inside: %s", (message) => {
+    const read = forward(envelope({ fresh: [finding({ message })] }));
+    expect(read?.fresh[0].message).toBe(message);
+  });
+
+  it("keeps the text about an import that is written as a full path", () => {
+    const specifier = "/srv/shared/db";
+    const message = `Illegal import from another module: '${specifier}'`;
+    const read = forward(
+      envelope({ fresh: [finding({ specifier, message })] }),
+    );
+    expect(read?.fresh[0].message).toBe(message);
   });
 
   it("does not repeat the CLI's reason", () => {
@@ -96,6 +147,20 @@ describe("forwardScanFindings", () => {
       failureCode: "too-many",
       failureReason: `there are more than ${MAX_SCAN_FINDINGS} findings`,
     });
+  });
+
+  it("counts a lapsed finding once, though it is in two buckets", () => {
+    const fresh = Array.from({ length: MAX_SCAN_FINDINGS }, (_, index) =>
+      finding({ specifier: `x${index}` }),
+    );
+    const lapsed = fresh.map((entry) => ({ ...entry, expires: "2026-01-01" }));
+    const read = forward(envelope({ fresh, expired: lapsed }));
+    expect(read?.collected).toBe(true);
+    expect(read?.expired).toHaveLength(MAX_SCAN_FINDINGS);
+
+    const gone = finding({ specifier: "gone", expires: "2026-01-01" });
+    const over = forward(envelope({ fresh, expired: [gone] }));
+    expect(over?.failureCode).toBe("too-many");
   });
 
   it("cuts long display text and names files relative to the repository", () => {
