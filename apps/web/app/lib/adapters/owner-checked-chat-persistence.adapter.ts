@@ -1,4 +1,4 @@
-import { del, get, set } from "idb-keyval";
+import { del, get, keys, set } from "idb-keyval";
 import type {
   ChatMessage,
   ChatPersistencePort,
@@ -22,7 +22,7 @@ const failure = (
 /**
  * Checks the owner of a governance thread before the browser copy is read or
  * replaced. A thread from before owners were recorded counts as the first owner
- * of the saved-projects cache. Chat history and project purges pass through.
+ * of the saved-projects cache. Chat history passes through; a project purge leaves other users' threads.
  * A thread whose load was withheld takes no save until a load shows it.
  */
 export class OwnerCheckedChatPersistence implements ChatPersistencePort {
@@ -52,8 +52,18 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
     return this.inner.clearChatHistory();
   }
 
-  purgeProjectData(projectId: string): Promise<Result<void>> {
-    return this.inner.purgeProjectData(projectId);
+  async purgeProjectData(projectId: string): Promise<Result<void>> {
+    try {
+      const kept = await this.threadsOfOthers(projectId);
+      const purged = await this.inner.purgeProjectData(projectId);
+      for (const [contextKey, entries] of kept) {
+        const back = await this.inner.saveGovernanceThread(contextKey, entries);
+        if (!back.success) return back;
+      }
+      return purged;
+    } catch (cause) {
+      return { success: false, error: cause };
+    }
   }
 
   async loadGovernanceThread(
@@ -81,18 +91,28 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
     return this.inner.loadGovernanceThread(contextKey);
   }
 
+  /**
+   * The stored thread as a save of this tab may change it: refused when a save
+   * would be, so a session that ended does not stop the writer.
+   */
+  async loadForSave(contextKey: string): Promise<Result<GovernanceEntry[]>> {
+    try {
+      if (await this.refusesSave(contextKey, await this.writer())) {
+        return failure();
+      }
+    } catch (cause) {
+      return { success: false, error: cause };
+    }
+    return this.inner.loadGovernanceThread(contextKey);
+  }
+
   async saveGovernanceThread(
     contextKey: string,
     entries: GovernanceEntry[],
   ): Promise<Result<void>> {
     try {
-      const writer = (await this.currentUser()) ?? this.lastUserId;
-      if (
-        this.withheld.has(contextKey) ||
-        (await this.holdsOthersThread(contextKey, writer))
-      ) {
-        return failure();
-      }
+      const writer = await this.writer();
+      if (await this.refusesSave(contextKey, writer)) return failure();
       // Recorded before the entries, so that they are never there without it.
       await set(THREAD_OWNER_PREFIX + contextKey, writer ?? NO_OWNER);
     } catch (cause) {
@@ -103,7 +123,7 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
 
   async clearGovernanceThread(contextKey: string): Promise<Result<void>> {
     try {
-      const writer = (await this.currentUser()) ?? this.lastUserId;
+      const writer = await this.writer();
       if (await this.holdsOthersThread(contextKey, writer)) return failure();
       const cleared = await this.inner.clearGovernanceThread(contextKey);
       if (cleared.success) await del(THREAD_OWNER_PREFIX + contextKey);
@@ -111,6 +131,39 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
     } catch (cause) {
       return { success: false, error: cause };
     }
+  }
+
+  private async writer(): Promise<string | null> {
+    return (await this.currentUser()) ?? this.lastUserId;
+  }
+
+  private async refusesSave(
+    contextKey: string,
+    writer: string | null,
+  ): Promise<boolean> {
+    return (
+      this.withheld.has(contextKey) ||
+      (await this.holdsOthersThread(contextKey, writer))
+    );
+  }
+
+  /** The project's stored threads that are recorded for someone else. */
+  private async threadsOfOthers(
+    projectId: string,
+  ): Promise<[string, GovernanceEntry[]][]> {
+    const prefix = `${THREAD_OWNER_PREFIX}${projectId}-`;
+    const found: [string, GovernanceEntry[]][] = [];
+    for (const key of await keys()) {
+      if (typeof key !== "string" || !key.startsWith(prefix)) continue;
+      const owner = await get<string>(key);
+      if (owner === NO_OWNER || owner === (await this.writer())) continue;
+      const contextKey = key.slice(THREAD_OWNER_PREFIX.length);
+      const stored = await this.inner.loadGovernanceThread(contextKey);
+      // Not purging is better than purging what cannot be put back.
+      if (!stored.success) throw stored.error;
+      if (stored.value.length > 0) found.push([contextKey, stored.value]);
+    }
+    return found;
   }
 
   private async currentUser(): Promise<string | null> {
