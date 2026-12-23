@@ -21,6 +21,7 @@ import {
   npmPackageNameOf,
   resolveFileHexagonalLayer,
   resolveRelativeImportPath,
+  type ApplicationPackageInput,
 } from "../src/layer-purity-violation.js";
 
 const SCOPE = "@acme";
@@ -354,6 +355,26 @@ describe("checkNpmPackageInApplication", () => {
       checkNpmPackageInApplication({ ...base, moduleSpecifier, allowlist }),
     );
     assert.deepEqual(flagged, ["jsonrepair"]);
+  });
+
+  it("grants nothing for an allow-list of the wrong shape", () => {
+    for (const allowlist of [
+      [{ package: "billing", allowed_packages: "not-zod" }],
+      [{ package: "billing", allowed_packages: "zod" }],
+      [{ package: "billing", allowed_packages: { zod: true } }],
+      [{ package: "billing" }, null, "zod"],
+      { package: "billing", allowed_packages: ["zod"] },
+      "zod",
+    ]) {
+      const input = { ...base, moduleSpecifier: "zod", allowlist };
+      assert.equal(
+        checkNpmPackageInApplication(
+          input as unknown as ApplicationPackageInput,
+        )?.rule,
+        "npm-package-in-application",
+        JSON.stringify(allowlist),
+      );
+    }
   });
 });
 

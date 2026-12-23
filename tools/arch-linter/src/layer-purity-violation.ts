@@ -35,6 +35,7 @@ import path from "node:path";
 import { builtinModules } from "node:module";
 import { layerFix, listNames, renderDiagnostic } from "./diagnostic-text.js";
 import { importPathSatisfiesLayers } from "./layer-import-violation.js";
+import { grantsFor } from "./untyped-config.js";
 
 /** Stable rule identifiers. These are part of the baseline key — renaming one
  * invalidates every baseline entry that carries it, so treat them as a
@@ -390,7 +391,12 @@ export type ApplicationPackageInput = DomainPackageInput;
 export function checkNpmPackageInApplication(
   input: ApplicationPackageInput,
 ): LayerPurityViolation | null {
-  const packageName = ungrantedNpmPackage(input);
+  const { allowlist, contextName } = input;
+  const allowed = grantsFor(allowlist, contextName, "allowed_packages");
+  const packageName = ungrantedNpmPackage({
+    ...input,
+    allowlist: [{ package: contextName, allowed_packages: allowed }],
+  });
   if (!packageName) return null;
 
   return {

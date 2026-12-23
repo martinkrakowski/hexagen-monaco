@@ -322,6 +322,8 @@ describe("classifyRulesLoosened — allow-lists", () => {
     ]);
     assert.deepEqual(changes(granting(false), granting(false, "zod")), []);
     // Turning the rule on with its first exceptions is a tightening.
+    assert.deepEqual(changes(granting(false), granting(true, "zod")), []);
+    assert.deepEqual(changes(rules(), granting(true, "zod")), []);
     loosens(granting(true, "zod"), granting(false), [
       "rule-off | npm-package-in-application | application_packages.enforce is no longer true",
     ]);

@@ -335,7 +335,8 @@ application_package_allowlist:
       - zod
 ```
 
-Only a literal `true` turns it on; until then the allow-list has no effect. A
+Only a literal `true` turns it on; until then the allow-list has no effect. An
+entry whose `allowed_packages` is not a list grants nothing. A
 type-only import counts, as it does in the domain. An alias from `tsconfig`
 `paths` that resolves to a source file of the project is not a package. A finding
 on a re-export, a dynamic import or another [import form](#import-forms) is a

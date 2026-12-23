@@ -84,6 +84,20 @@ describe("hexagen-lint — npm-package-in-application", () => {
     assert.deepEqual((await lintReport(other)).fresh, [HIT]);
   });
 
+  it("reports the import when the allow-list is not a list of names", async () => {
+    for (const list of [
+      "\n  - { package: billing, allowed_packages: not-zod }\n",
+      " zod\n",
+    ]) {
+      const root = await lintFixture({
+        [LINTER_CONFIG]: `${ON}application_package_allowlist:${list}`,
+        [SERVICE]: importing("zod"),
+      });
+      const report = await lintReport(root);
+      assert.deepEqual([report.code, report.fresh], [1, [HIT]]);
+    }
+  });
+
   it("does not take the domain's allow-list, nor lend its own to the domain", async () => {
     const domain = "packages/billing/src/domain/model.ts";
     const root = await lintFixture({
