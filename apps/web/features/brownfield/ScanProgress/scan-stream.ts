@@ -544,7 +544,8 @@ export type ScanStreamEnding =
   | { readonly kind: "eof" }
   | { readonly kind: "cancelled" }
   | { readonly kind: "transport"; readonly detail: string | null }
-  | { readonly kind: "silent"; readonly afterMs: number };
+  | { readonly kind: "silent"; readonly afterMs: number }
+  | { readonly kind: "too-long" };
 
 /**
  * Settle a run whose reader stopped without a `done` or `error` frame.
@@ -571,7 +572,9 @@ export function finishScanRun(run: ScanRun, ending: ScanStreamEnding): ScanRun {
         "The connection to the server failed before the scan finished.")
       : ending.kind === "silent"
         ? `The server sent nothing for ${Math.round(ending.afterMs / 1000)} seconds. Its own budget for a scan is shorter than that, so the connection is no longer alive.`
-        : "The connection ended before the scan reported a result.";
+        : ending.kind === "too-long"
+          ? "The server's reply was far longer than a scan result can be, so this page stopped reading it."
+          : "The connection ended before the scan reported a result.";
 
   return {
     ...run,

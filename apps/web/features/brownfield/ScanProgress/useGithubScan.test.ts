@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 
-import { useGithubScan } from "./useGithubScan";
+import { MAX_SCAN_REPLY_CHARS, useGithubScan } from "./useGithubScan";
 
 /**
  * The transport half of S2 (BF-5.3).
@@ -162,6 +162,71 @@ describe("useGithubScan — streaming", () => {
     expect(settled.runId).toBe("run-1");
     expect(settled.repoLabel).toBe("acme/checkout @ main");
     expect(result.current.run.phase).toBe("complete");
+  });
+
+  describe("a reply that is far too long", () => {
+    const DONE = frame({ type: "done", result: DONE_RESULT });
+
+    /** Sends `length` characters in two pieces, `last` at the end; never closes. */
+    function replyOf(length: number, last: string) {
+      const cancel = vi.fn();
+      const filler = `${" ".repeat(length - last.length - 1)}\n`;
+      const half = filler.length / 2;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encode(filler.slice(0, half)));
+          controller.enqueue(encode(filler.slice(half) + last));
+        },
+        cancel,
+      });
+      return { body, cancel };
+    }
+
+    it("is read up to the limit", async () => {
+      const { body } = replyOf(MAX_SCAN_REPLY_CHARS, DONE);
+      respond(fakeResponse({ body }));
+      const { result } = renderHook(() => useGithubScan());
+      const settled = await act(async () => result.current.start(REQUEST));
+      expect(settled.phase).toBe("complete");
+    });
+
+    it("is not read past the limit, and gives no result", async () => {
+      const { body, cancel } = replyOf(MAX_SCAN_REPLY_CHARS + 1, DONE);
+      respond(fakeResponse({ body }));
+      const { result } = renderHook(() => useGithubScan());
+      const settled = await act(async () => result.current.start(REQUEST));
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(settled.phase).toBe("blocked");
+      expect(settled.outcome).toBeNull();
+      expect(settled.failure?.detail).toMatch(/far longer than a scan result/);
+      expect(postCalls()).toHaveLength(1);
+    });
+
+    it("is not read past the limit when the server refuses the scan", async () => {
+      const refusal = frame({
+        type: "error",
+        code: "quota_exhausted",
+        message: "Daily limit reached.",
+      });
+      const run = async (length: number) => {
+        const { body, cancel } = replyOf(length, refusal);
+        // The route ends a refusal; only one that is too long is left open.
+        const ended =
+          length > MAX_SCAN_REPLY_CHARS ? body : streamOf([refusal]);
+        respond(fakeResponse({ status: 429, body: ended }));
+        const { result } = renderHook(() => useGithubScan());
+        const settled = await act(async () => result.current.start(REQUEST));
+        return { settled, cancel };
+      };
+
+      const read = await run(1_000);
+      expect(read.settled.failure?.detail).toBe("Daily limit reached.");
+
+      const { settled, cancel } = await run(MAX_SCAN_REPLY_CHARS + 1);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(settled.phase).toBe("blocked");
+      expect(settled.failure?.detail).not.toBe("Daily limit reached.");
+    });
   });
 
   it("sends the ref only when one was typed", async () => {

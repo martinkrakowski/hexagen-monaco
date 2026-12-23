@@ -63,6 +63,14 @@ import { fetchWithCsrf } from "@/lib/csrf-fetch";
  */
 export const STREAM_INACTIVITY_MS = 180_000;
 
+/**
+ * Characters read from one reply, all frames together. The longest reply the
+ * route's own limits allow is about 12 million: 500 findings, all of them lapsed
+ * and so listed twice, with every field at its limit. This is more than twice
+ * that, which leaves room for escaping.
+ */
+export const MAX_SCAN_REPLY_CHARS = 32_000_000;
+
 /** How often the watchdog looks at the clock. */
 const WATCHDOG_TICK_MS = 5_000;
 
@@ -98,6 +106,29 @@ function retryAfterOf(response: Response): string | null {
     return response.headers.get("Retry-After");
   } catch {
     return null;
+  }
+}
+
+/** The body of a refusal, under the same limit; empty when it is too long. */
+async function readRefusal(response: Response): Promise<string> {
+  if (response.body === null) return response.text().catch(() => "");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return text + decoder.decode();
+      text += decoder.decode(chunk.value, { stream: true });
+      if (text.length > MAX_SCAN_REPLY_CHARS) {
+        void reader.cancel().catch(() => undefined);
+        return "";
+      }
+    }
+  } catch {
+    return "";
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -195,7 +226,7 @@ export function useGithubScan(): UseGithubScanReturn {
         }
 
         if (!response.ok || response.body === null) {
-          const body = await response.text().catch(() => "");
+          const body = await readRefusal(response);
           push({
             ...current,
             phase: "blocked",
@@ -212,6 +243,8 @@ export function useGithubScan(): UseGithubScanReturn {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
+        let received = 0;
+        let tooLong = false;
 
         watchdog = setInterval(() => {
           if (Date.now() - lastDataAt > STREAM_INACTIVITY_MS) {
@@ -228,7 +261,15 @@ export function useGithubScan(): UseGithubScanReturn {
             const chunk = await reader.read();
             if (chunk.done) break;
             lastDataAt = Date.now();
-            buffer += decoder.decode(chunk.value, { stream: true });
+            const text = decoder.decode(chunk.value, { stream: true });
+            received += text.length;
+            if (received > MAX_SCAN_REPLY_CHARS) {
+              tooLong = true;
+              buffer = "";
+              void reader.cancel().catch(() => undefined);
+              break;
+            }
+            buffer += text;
             const lines = buffer.split("\n");
             buffer = lines.pop() ?? "";
 
@@ -267,9 +308,11 @@ export function useGithubScan(): UseGithubScanReturn {
           push(
             finishScanRun(
               current,
-              starved
-                ? { kind: "silent", afterMs: STREAM_INACTIVITY_MS }
-                : { kind: "eof" },
+              tooLong
+                ? { kind: "too-long" }
+                : starved
+                  ? { kind: "silent", afterMs: STREAM_INACTIVITY_MS }
+                  : { kind: "eof" },
             ),
           );
         }
