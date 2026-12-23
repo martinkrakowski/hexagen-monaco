@@ -180,6 +180,12 @@ jobs:
         if: steps.docs-only.outputs.docs_only != 'true'
         run: node scripts/check-lint-coverage.mjs
 
+      # Same silent skip for `turbo run typecheck:test`, plus a config that
+      # leaves the tests out.
+      - name: "Verify Test Type-check Coverage"
+        if: steps.docs-only.outputs.docs_only != 'true'
+        run: node scripts/check-typecheck-test-coverage.mjs
+
       # Layer 0. Formatting was enforced ONLY by lint-staged (pre-commit), so
       # anything committed with --no-verify, produced in a worktree without
       # node_modules, or merged from a branch that never ran the hook drifted

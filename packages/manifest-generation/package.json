@@ -17,7 +17,8 @@
     "./infrastructure/adapters/local-llm-generation.adapter": "./src/infrastructure/adapters/local-llm-generation.adapter.ts"
   },
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck:test": "yarn run -T tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
     "@hexagen/agentic-interaction": "workspace:*",
