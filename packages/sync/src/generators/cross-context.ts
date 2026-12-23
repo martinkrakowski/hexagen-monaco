@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import type { SyncConfig } from "../config.js";
 import {
@@ -7,6 +6,8 @@ import {
   type GeneratorResult,
 } from "../results.js";
 import { safeWriteFileAtomic, isInScope } from "../fs-utils.js";
+import { mkdirInside } from "../path-containment.js";
+import { isPathSegment } from "../domain/services/manifest-paths.js";
 import { resolveScope } from "../types/manifest.js";
 import {
   analyzePortFile,
@@ -82,23 +83,6 @@ function toCamelCase(pascal: string): string {
   return pascal.length > 0
     ? pascal.charAt(0).toLowerCase() + pascal.slice(1)
     : pascal;
-}
-
-/**
- * A name safe to use as a package directory segment. The emitter builds
- * `packages/<context>/...` paths from edge provider/consumer names, bypassing the
- * SyncEngine per-module guard — so it must reject traversal itself (mirrors that
- * guard and the generateApps hardening in #237) for unvalidated `/api/generate`
- * manifests.
- */
-function isSafePathSegment(name: string): boolean {
-  return (
-    name.length > 0 &&
-    !name.includes("..") &&
-    !name.includes("/") &&
-    !name.includes("\\") &&
-    !name.startsWith(".")
-  );
 }
 
 /**
@@ -237,7 +221,7 @@ async function emitPortAndAdapter(
   }
   // PR-A2: dry-run gate — this mkdir mutated the tree despite the flag.
   if (!config.dryRun) {
-    await fs.mkdir(portDir, { recursive: true });
+    await mkdirInside(config.workspaceRoot, portDir);
   }
   recordWriteStatus(
     result,
@@ -273,7 +257,7 @@ async function emitPortAndAdapter(
   }
   // PR-A2: dry-run gate — this mkdir mutated the tree despite the flag.
   if (!config.dryRun) {
-    await fs.mkdir(adapterDir, { recursive: true });
+    await mkdirInside(config.workspaceRoot, adapterDir);
   }
   // The adapter CLASS name must be a valid TS identifier — `generateAdapterFromPort`
   // emits it verbatim as `export class <name>`. The file base stays kebab
@@ -332,7 +316,7 @@ async function writeSharedContract(
   );
   // PR-A2: dry-run gate — this mkdir mutated the tree despite the flag.
   if (!config.dryRun) {
-    await fs.mkdir(path.dirname(contractPath), { recursive: true });
+    await mkdirInside(config.workspaceRoot, path.dirname(contractPath));
   }
   recordWriteStatus(
     result,
@@ -373,8 +357,8 @@ export async function generateCrossContext(
     // Reject traversal from an unvalidated manifest (the emitter bypasses the
     // SyncEngine per-module guard; same posture as generateApps #237).
     if (
-      (edge.provider && !isSafePathSegment(edge.provider)) ||
-      (edge.consumer && !isSafePathSegment(edge.consumer))
+      (edge.provider && !isPathSegment(edge.provider)) ||
+      (edge.consumer && !isPathSegment(edge.consumer))
     ) {
       config.logger.warn(
         `[cross-context] skipping edge with unsafe context name: ${edge.consumer} -> ${edge.provider}`,

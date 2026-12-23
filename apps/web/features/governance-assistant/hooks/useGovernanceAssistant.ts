@@ -20,6 +20,7 @@ import { serializeWizardContext } from "@hexagen/prompt-compiler";
 
 import { useGovernanceKeys } from "./governance-assistant/derive-governance-keys";
 import { useGovernanceThread } from "./governance-assistant/useGovernanceThread";
+import { useThreadKeptOnDevice } from "./governance-assistant/useThreadKeptOnDevice";
 import { useGovernanceQuestionActions } from "./governance-assistant/useGovernanceQuestionActions";
 import { useAutoAskOnExpand } from "./governance-assistant/useAutoAskOnExpand";
 import type {
@@ -75,6 +76,8 @@ export function useGovernanceAssistant(
     messages,
     isStreaming,
   });
+
+  const threadKeptOnDevice = useThreadKeptOnDevice(contextKey);
 
   const { askQuestion, askStepQuestion, regenerateAnswer } =
     useGovernanceQuestionActions({
@@ -154,5 +157,6 @@ export function useGovernanceAssistant(
     regeneratingEntryId: thread.regeneratingEntryId,
     regenerateAnswer,
     threadLoaded: thread.threadLoaded,
+    threadKeptOnDevice,
   };
 }

@@ -335,9 +335,9 @@ function compareCrossContext(base: RuleView, head: RuleView, report: Report) {
   }
 }
 
-function domainPackages(v: RuleView): Map<string, Set<string>> {
+function packageGrants(v: RuleView, list: string): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
-  for (const raw of asList(v.config.domain_package_allowlist)) {
+  for (const raw of asList(v.config[list])) {
     const entry = asMapping(raw);
     if (typeof entry.package !== "string") continue;
     const packages = out.get(entry.package) ?? new Set<string>();
@@ -347,9 +347,18 @@ function domainPackages(v: RuleView): Map<string, Set<string>> {
   return out;
 }
 
-function compareLinterConfig(base: RuleView, head: RuleView, report: Report) {
-  const accepted = domainPackages(base);
-  for (const [context, packages] of domainPackages(head)) {
+const enforced = (v: RuleView, key: string) =>
+  asMapping(v.config[key]).enforce === true;
+
+function comparePackageGrants(
+  base: RuleView,
+  head: RuleView,
+  layer: "domain" | "application",
+  report: Report,
+) {
+  const list = `${layer}_package_allowlist`;
+  const accepted = packageGrants(base, list);
+  for (const [context, packages] of packageGrants(head, list)) {
     for (const name of packages) {
       if (accepted.get(context)?.has(name) || accepted.get("*")?.has(name)) {
         continue;
@@ -358,17 +367,30 @@ function compareLinterConfig(base: RuleView, head: RuleView, report: Report) {
         "allow-list",
         LINTER_CONFIG,
         context === "*" ? "every context" : context,
-        `domain_package_allowlist permits ${name} in the domain layer`,
+        `${list} permits ${name} in the ${layer} layer`,
       );
     }
+  }
+}
+
+function compareLinterConfig(base: RuleView, head: RuleView, report: Report) {
+  comparePackageGrants(base, head, "domain", report);
+  // While the opt-in rule is off everything is permitted, so an entry loosens
+  // only where the rule runs on both sides.
+  if (
+    enforced(base, "application_packages") &&
+    enforced(head, "application_packages")
+  ) {
+    comparePackageGrants(base, head, "application", report);
   }
 
   for (const [key, rule] of [
     ["context_declarations", "context-declaration-drift"],
     ["import_forms", "import rules on forms other than import declarations"],
+    ["application_packages", "npm-package-in-application"],
+    ["domain_globals", "dom-global-in-domain"],
   ] as const) {
-    const enforced = (v: RuleView) => asMapping(v.config[key]).enforce === true;
-    if (enforced(base) && !enforced(head)) {
+    if (enforced(base, key) && !enforced(head, key)) {
       report(
         "rule-off",
         LINTER_CONFIG,

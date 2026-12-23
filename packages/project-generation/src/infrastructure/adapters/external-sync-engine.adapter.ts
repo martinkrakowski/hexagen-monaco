@@ -1,4 +1,8 @@
-import { SyncEngine, type Manifest } from "@hexagen/sync";
+import {
+  SyncEngine,
+  findInvalidManifestNames,
+  type Manifest,
+} from "@hexagen/sync";
 import type {
   ExternalProjectGeneratorPort,
   GeneratorError,
@@ -30,14 +34,26 @@ export class ExternalSyncEngineAdapter implements ExternalProjectGeneratorPort {
     manifest: GenerationManifest,
   ): Promise<Result<Project, GeneratorError>> {
     try {
-      await fs.mkdir(targetRoot, { recursive: true });
-
       // The one place the engine's manifest dialect is named (HEX-004). This is
       // an assignment, not a cast, and that is the point: it is the compile-time
       // proof that the context-owned `GenerationManifest` is still something the
       // engine accepts. Turning it into `as Manifest` would silence exactly the
       // drift this boundary exists to catch.
       const engineManifest: Manifest = manifest;
+
+      // This manifest comes from a request, not from a project on disk.
+      const invalidNames = findInvalidManifestNames(engineManifest);
+      if (invalidNames.length > 0) {
+        return {
+          success: false,
+          error: {
+            code: "MANIFEST_INVALID",
+            message: `These manifest names cannot be used as file names: ${invalidNames.slice(0, 5).join(", ")}`,
+          },
+        };
+      }
+
+      await fs.mkdir(targetRoot, { recursive: true });
 
       const engine = new SyncEngine(
         {
