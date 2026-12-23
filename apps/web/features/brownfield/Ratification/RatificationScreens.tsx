@@ -21,7 +21,10 @@ import {
 import { FindingsReview } from "../FindingsReview/FindingsReview";
 import { LayoutRatify } from "../LayoutRatify/LayoutRatify";
 import { ManifestRatify } from "../ManifestRatify/ManifestRatify";
-import { createManifestDraft } from "../ManifestRatify/manifest-draft";
+import {
+  createManifestDraft,
+  toRatificationPayload,
+} from "../ManifestRatify/manifest-draft";
 import { Report } from "../Report/Report";
 import {
   BrownfieldNotice,
@@ -140,6 +143,17 @@ export function RatificationScreens({
       view.manifestDraft ??
       createManifestDraft(view.layoutDraft ?? { contexts: [] }, projectName),
     [view.manifestDraft, view.layoutDraft, projectName],
+  );
+
+  /**
+   * What the report screen can turn into `manifest.yaml`. Projected from the
+   * RATIFIED draft, never from the seed above: a file nobody confirmed is not
+   * something to offer.
+   */
+  const ratifiedManifest = useMemo(
+    () =>
+      view.manifestDraft ? toRatificationPayload(view.manifestDraft) : null,
+    [view.manifestDraft],
   );
 
   const goBack = useCallback(() => {
@@ -324,6 +338,7 @@ export function RatificationScreens({
     return (
       <Report
         scan={scan}
+        manifest={ratifiedManifest}
         scanId={scanId}
         onInstallGate={handleInstallGate}
         onGateDelivered={handleGateDelivered}
