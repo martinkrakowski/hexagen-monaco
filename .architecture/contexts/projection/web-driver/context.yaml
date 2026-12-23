@@ -17,12 +17,11 @@ layers:
       - ArchitectureGraphProviderAdapter
 depends_on:
   - agentic-interaction
-  - monaco-orchestration
   - visualization
   - wizard-orchestration
   - byok
 wiring:
   - Intent Bus dispatches to projections/use-case factories only
-  - MonacoPersistencePort is owned by shared (re-exported by monaco-orchestration for compatibility) and implemented here by LocalStorageMonacoAdapter
+  - MonacoPersistencePort is owned by shared and implemented here by LocalStorageMonacoAdapter
   - IArchitectureGraphProviderPort is owned by visualization and implemented here by ArchitectureGraphProviderAdapter (stub — returns empty graph)
 plane: projection
