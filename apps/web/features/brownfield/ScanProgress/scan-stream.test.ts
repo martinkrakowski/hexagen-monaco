@@ -243,12 +243,19 @@ describe("isScanErrorCode / isProjectScanResponse", () => {
       "none",
       {},
       { collected: false },
+      { collected: false, failureReason: "x", failureCode: "other" },
       { ...collected, stale: undefined },
       { ...collected, fresh: [null] },
       { ...collected, fresh: [{ ...finding, message: { text: "x" } }] },
     ]) {
       expect(isProjectScanResponse(doneResult({ findings }))).toBe(false);
     }
+    expect(isProjectScanResponse(doneResult({ layoutTooLarge: true }))).toBe(
+      true,
+    );
+    expect(isProjectScanResponse(doneResult({ layoutTooLarge: "yes" }))).toBe(
+      false,
+    );
   });
 });
 

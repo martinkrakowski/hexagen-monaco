@@ -181,7 +181,10 @@ function isScanFindingsField(value: unknown): boolean {
   if (typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   if (record.collected === false) {
-    return typeof record.failureReason === "string";
+    return (
+      typeof record.failureReason === "string" &&
+      (record.failureCode === undefined || record.failureCode === "too-many")
+    );
   }
   return (
     record.collected === true &&
@@ -211,6 +214,8 @@ export function isProjectScanResponse(
     typeof record.projectName === "string" &&
     (record.layoutExcerpt === null ||
       typeof record.layoutExcerpt === "string") &&
+    (record.layoutTooLarge === undefined ||
+      typeof record.layoutTooLarge === "boolean") &&
     (record.filesScanned === null || typeof record.filesScanned === "number") &&
     (record.reportMarkdown === null ||
       typeof record.reportMarkdown === "string") &&

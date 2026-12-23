@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import { NextRequest, NextResponse } from "next/server";
 import { safeParseScanEnvelope } from "@hexagen/shared";
 import { guardMutation } from "@/lib/request-guards";
@@ -21,6 +22,7 @@ import {
   MAX_SCAN_REPORT_CHARS,
   SCAN_TIMEOUT_MS,
 } from "@/lib/project-scan/limits";
+import { forwardScanFindings } from "@/lib/project-scan/scan-findings";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
 import {
   cloneRepository,
@@ -592,22 +594,26 @@ async function runHexagenScan(
     };
   }
 
+  const layout = envelope?.layout ?? null;
+  // The linter may resolve links, so the checkout can go by two names.
+  const resolvedDir = await realpath(repoDir).catch(() => repoDir);
+
   return {
     ok: true,
     result: {
       verdict,
       exitCode: typeof exitCode === "number" ? exitCode : null,
       projectName,
-      layoutExcerpt: clip(
-        envelope?.layout ?? null,
-        MAX_SCAN_LAYOUT_EXCERPT_CHARS,
-      ),
+      layoutExcerpt: clip(layout, MAX_SCAN_LAYOUT_EXCERPT_CHARS),
+      layoutTooLarge:
+        layout !== null && layout.length > MAX_SCAN_LAYOUT_EXCERPT_CHARS,
       filesScanned: envelope?.filesScanned ?? null,
       reportMarkdown: clip(
         envelope?.reportMarkdown ?? null,
         MAX_SCAN_REPORT_CHARS,
       ),
       errorMessage: clip(envelope?.error ?? null, MAX_SCAN_ERROR_CHARS),
+      findings: forwardScanFindings(envelope?.findings, [resolvedDir, repoDir]),
     },
   };
 }
@@ -617,6 +623,8 @@ interface EnvelopeFields {
   filesScanned: number | null;
   reportMarkdown: string | null;
   error: string | null;
+  /** Not covered by the envelope schema. `forwardScanFindings` reads it. */
+  findings: unknown;
 }
 
 /**
@@ -646,6 +654,7 @@ function readEnvelope(stdout: string): EnvelopeFields | null {
     filesScanned: parsed.data.filesScanned ?? null,
     reportMarkdown: parsed.data.reportMarkdown ?? null,
     error: parsed.data.error ?? null,
+    findings: parsed.data.findings,
   };
 }
 

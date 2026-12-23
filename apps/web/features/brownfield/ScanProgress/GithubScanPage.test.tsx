@@ -608,8 +608,46 @@ describe("GithubScanPage — from the finished scan into ratification", () => {
     ).toBeTruthy();
   });
 
+  it("offers no Continue when the layout was too large, and says why", async () => {
+    const user = userEvent.setup();
+    stubScan({
+      layoutExcerpt: "contexts:\n  orders:\n    root: pack\n…",
+      layoutTooLarge: true,
+    });
+    await finishScan(user);
+
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(screen.getByText(/too large for this page/)).toBeTruthy();
+  });
+
+  it("says that there are too many findings, before and on the findings screen", async () => {
+    const user = userEvent.setup();
+    stubScan({
+      findings: {
+        collected: false,
+        failureReason: "there are more than 500 findings",
+        failureCode: "too-many",
+        ...NO_ENTRIES,
+      },
+    });
+    await finishScan(user);
+    expect(
+      screen.getByText(/more findings than this page can show/),
+    ).toBeTruthy();
+
+    await user.click(continueButton());
+    await user.click(continueButton());
+    await user.click(continueButton());
+
+    expect(
+      screen.getByRole("heading", { name: "Too many findings to review here" }),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/run the scan again/);
+    expect((continueButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("stops at the findings screen when the scan sent no list, and says so beforehand", async () => {
-    // What the route sends today: DONE_RESULT has no `findings` key.
+    // An older CLI: DONE_RESULT has no `findings` key.
     const user = userEvent.setup();
     stubScan();
     await finishScan(user);
