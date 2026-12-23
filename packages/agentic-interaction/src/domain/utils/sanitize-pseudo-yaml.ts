@@ -44,7 +44,9 @@ export function sanitizePseudoYaml(raw: string): string {
       // leaves a legitimate mapping item whose key merely ends in `()`
       // (`- validate(input): true`) untouched instead of collapsing it to a
       // scalar (#260 review).
-      const seq = line.match(/^(\s*-\s+)(.+)$/);
+      // The item starts at the first character that is no space, so each space
+      // is read once, however many there are.
+      const seq = line.match(/^(\s*-\s+)(\S.*)$/);
       if (seq) {
         const value = seq[2].trimEnd();
         const args = value.match(/\(([^)]*)\)/);

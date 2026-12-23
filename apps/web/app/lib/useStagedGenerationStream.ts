@@ -133,6 +133,22 @@ function stageToPhase(stage: number): StagedPhase {
   return "idle";
 }
 
+/**
+ * What to show for a refused request: the `message` of the JSON body the
+ * generation routes answer with, or the body itself when it is something else.
+ */
+function refusalText(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { message?: unknown } | null;
+    if (typeof parsed?.message === "string" && parsed.message.trim()) {
+      return parsed.message;
+    }
+  } catch {
+    // Not JSON: show the text.
+  }
+  return body;
+}
+
 /** An AbortError is the caller's signal (or an unmount), never a transport
  *  failure worth retrying. `DOMException` is the shape fetch rejects with; the
  *  name check covers the plain-Error carriers some runtimes use. */
@@ -378,7 +394,7 @@ export function useStagedGenerationStream(
 
         if (!response.ok || !response.body) {
           const text = await response.text();
-          throw new Error(text || `HTTP ${response.status}`);
+          throw new Error(refusalText(text) || `HTTP ${response.status}`);
         }
 
         let reader = response.body.getReader();
