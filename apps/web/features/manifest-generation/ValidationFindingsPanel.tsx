@@ -51,7 +51,7 @@ interface ValidationFindingsPanelProps {
 /**
  * Advisory Stage-6 findings panel — findings (optional improvements) and
  * auto-applied adjustments, success-first framing. Extracted verbatim from
- * `import-project-spec/ManifestGeneratingStep` so the /spec import flow and
+ * `ManifestGeneratingStep` so the /spec import flow and
  * the /stage prompt flow render the SAME report with the SAME presentation
  * (parity, not redesign). Renders nothing when the report carries no
  * findings and no notices.
