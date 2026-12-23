@@ -39,7 +39,7 @@ import type { ProjectConfigurationReadPort } from "./application/ports/out/proje
 import type { LinterPort } from "./application/ports/out/linter.port.js";
 import type { ScaffoldingPort } from "./application/ports/out/scaffolding.port.js";
 import type { ReportGovernancePort } from "./application/ports/out/report-governance.port.js";
-import type { ManifestGenerationPort } from "./application/ports/out/manifest-generation.port.js";
+import type { ManifestGenerationOrchestrationPort } from "./application/ports/out/manifest-generation-orchestration.port.js";
 import type { GrantSignaturePort } from "./application/ports/out/grant-signature.port.js";
 import type { TraceWritePort } from "./application/ports/out/trace-write.port.js";
 import { GovernanceReadAdapter } from "./infrastructure/adapters/governance-read.adapter.js";
@@ -74,7 +74,7 @@ export interface MCPCompositionRoot {
   eventBusPort: EventBusPort;
   reportGovernancePort: ReportGovernancePort;
   transactionManagerPort: TransactionManagerPort;
-  manifestGenerationPort: ManifestGenerationPort;
+  manifestGenerationPort: ManifestGenerationOrchestrationPort;
   traceWritePort: TraceWritePort;
   grantSignaturePort: GrantSignaturePort;
   proposalWorkspacePort: ProposalWorkspacePort;
