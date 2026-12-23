@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { createGitReader } from "../../../src/commands/report/exec-git.js";
 
-const env = {
+const env: NodeJS.ProcessEnv = {
   ...process.env,
-  GIT_CONFIG_GLOBAL: devNull,
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "t",
   GIT_AUTHOR_EMAIL: "t@example.invalid",
@@ -34,6 +33,9 @@ describe("createGitReader fixed settings", () => {
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), "hexagen-exec-git-"));
     repo = path.join(root, "repo");
+    // An empty file, not the null device: Git for Windows cannot open that.
+    env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig");
+    await writeFile(env.GIT_CONFIG_GLOBAL, "");
     run(root, ["init", "-q", "-b", "main", repo]);
     await writeFile(path.join(repo, "marker.txt"), "marker\n");
     run(repo, ["add", "marker.txt"]);
@@ -49,6 +51,8 @@ describe("createGitReader fixed settings", () => {
     const bare = path.join(root, "bare.git");
     run(root, ["clone", "-q", "--bare", repo, bare]);
     const reader = createGitReader(bare);
+    // The same read works from the ordinary checkout.
+    assert.equal(createGitReader(repo).show(commit, "marker.txt"), "marker\n");
 
     assert.deepEqual(reader.logFollow("marker.txt"), []);
     assert.equal(reader.show(commit, "marker.txt"), null);
