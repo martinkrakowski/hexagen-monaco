@@ -287,7 +287,8 @@ describe("project creator migration", () => {
       await pool.query(
         `INSERT INTO saved_projects (id, owner_id, name, payload, created_at, updated_at, ord, updated_by)
          VALUES ('a','user-1','a','{}',now(),now(),0,'someone'),
-                ('b','org-1','b','{}',now(),now(),0,'someone')`,
+                ('b','org-1','b','{}',now(),now(),0,'someone'),
+                ('c','','c','{}',now(),now(),0,'someone')`,
       );
       await runPgMigrations(pool);
       const read = () =>
@@ -303,6 +304,7 @@ describe("project creator migration", () => {
           updated_by: "someone",
         },
         { id: "b", owner_id: "org-1", created_by: null, updated_by: "someone" },
+        { id: "c", owner_id: "", created_by: null, updated_by: "someone" },
       ]);
       // The SQL itself, run a second time, changes nothing.
       await pool.query(creator.sql);
