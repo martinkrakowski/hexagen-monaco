@@ -8,6 +8,7 @@ import {
 } from "../../../src/application/use-cases/staged-generation/execute-structured-config-generation.use-case";
 import {
   boundedLoadOptions,
+  MAX_GENERATION_CONTEXTS,
   MAX_STRUCTURED_CONFIG_DEPTH,
   MAX_STRUCTURED_CONFIG_NODES,
   MAX_STRUCTURED_CONFIG_TEXT,
@@ -237,5 +238,34 @@ describe("sanitizePseudoYaml — long lines", () => {
     assert.equal(sanitizePseudoYaml("- a((b: C)"), '- "a((b: C)"');
     assert.equal(sanitizePseudoYaml("- a) (b"), "- a) (b");
     assert.equal(sanitizePseudoYaml("- a(b) (c: D)"), "- a(b) (c: D)");
+  });
+});
+
+describe("parseStructuredConfig — context count", () => {
+  const withContexts = (count: number) =>
+    "bounded_contexts:\n" +
+    Array.from({ length: count }, (_, i) => `  - name: Context${i}\n`).join("");
+
+  it("accepts the limit and refuses one context more", () => {
+    assert.equal(
+      names(withContexts(MAX_GENERATION_CONTEXTS)).length,
+      MAX_GENERATION_CONTEXTS,
+    );
+    assert.match(
+      refusal(withContexts(MAX_GENERATION_CONTEXTS + 1)),
+      /too many bounded contexts: 65 \(limit: 64\)/,
+    );
+  });
+
+  it("counts the contexts of the manifest dialect", () => {
+    const raw =
+      "contexts:\n" +
+      Array.from({ length: 65 }, (_, i) => `  - name: Context${i}\n`).join("");
+    assert.match(refusal(raw), /too many bounded contexts/);
+  });
+
+  it("does not count entries without a name", () => {
+    const raw = withContexts(MAX_GENERATION_CONTEXTS) + "  - {}\n";
+    assert.equal(names(raw).length, MAX_GENERATION_CONTEXTS);
   });
 });
