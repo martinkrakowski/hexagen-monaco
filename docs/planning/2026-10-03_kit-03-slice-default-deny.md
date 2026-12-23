@@ -1,7 +1,7 @@
 # Kit plan 3: slice-scoped rules, default deny
 
 **Date:** 2026-10-03
-**Status:** plan, partly shipped. Checked against `origin/main` at `951acf1d`, then against the review of the six kit plans; the owner decision of 2026-10-02 is recorded in §4.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #755 (lane 3A, the `closed` rule kind) and #758 (lane 3B, `contract propose --closed`). Nothing is left. Earlier status: plan, partly shipped. Checked against `origin/main` at `951acf1d`, then against the review of the six kit plans; the owner decision of 2026-10-02 is recorded in §4.
 **Kernel object written:** Manifest side of the contract (`.hexagen/contract.json`). Reads Grant and the slice.
 **Type of output:** command spec and acceptance tests.
 

@@ -1,7 +1,7 @@
 # Kit plan 6: trace timeline rule and the two small items
 
 **Date:** 2026-10-03
-**Status:** plan, revised after the six-plans review. Checked against `origin/main` at `951acf1d`. Part A is a real gap and is now decided; part B is already addressed, needs a doc fix only, and waits on PR #751.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #753 (lane 6A, Rule 4 in `packages/shared/src/types/trace-rules.ts`) and #764 (lane 6B, the README and `GRANT.md` sentences). #751 was closed without merging. Nothing is left. Earlier status: plan, revised after the six-plans review. Checked against `origin/main` at `951acf1d`. Part A is a real gap and is now decided; part B is already addressed, needs a doc fix only, and waits on PR #751.
 **Kernel object written:** Trace (a reader rule; no new field).
 **Type of output:** rule spec and acceptance tests.
 

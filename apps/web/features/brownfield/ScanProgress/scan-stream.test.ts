@@ -153,6 +153,34 @@ describe("parseScanFrame", () => {
     expect(parseScanFrame(line({ type: "stage-start" }))).toBeNull();
   });
 
+  it("drops keys it does not know, at every level of a frame", () => {
+    const finding = { rule: "r", file: "f", specifier: "s", message: "m" };
+    const buckets = { fresh: [finding], baselined: [], stale: [], expired: [] };
+    const result = doneResult({ findings: { collected: true, ...buckets } });
+    const extended = doneResult({
+      later: 1,
+      findings: {
+        collected: true,
+        ...buckets,
+        fresh: [{ ...finding, later: 1 }],
+        later: 1,
+      },
+    });
+    expect(
+      parseScanFrame(line({ type: "done", result: extended, later: 1 })),
+    ).toStrictEqual({ kind: "done", outcome: result, runId: RUN_ID });
+  });
+
+  it("refuses a frame with a reserved key", () => {
+    const good = line({ type: "done", result: doneResult() });
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      expect(parseScanFrame(`{"${key}":1,${good.slice(1)}`)).toBeNull();
+      expect(
+        parseScanFrame(good.replace('"verdict"', `"${key}":{},"verdict"`)),
+      ).toBeNull();
+    }
+  });
+
   it("keeps an unrecognised error code as `unknown` WITHOUT losing it", () => {
     const frame = parseScanFrame(
       line({ type: "error", code: "teapot", message: "?" }),

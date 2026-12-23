@@ -5,6 +5,7 @@ import type {
   Patch,
   ReconciliationResult,
 } from "../../src/domain/llm-response.js";
+import type { ReconcileRequest } from "../../src/application/ports/in/reconcile.port.js";
 import { createVerdict } from "../../src/domain/verdict.js";
 
 function createMockReconciliationPort(result: ReconciliationResult) {
@@ -25,14 +26,18 @@ function createMockCompareVerdictsPort() {
 
 function createMockResolveConflictPort() {
   return {
-    resolve: vi.fn(),
+    resolveConflict: vi.fn((patchA: Patch) => patchA),
   };
 }
 
 function createMockManifestPatchPort() {
   return {
-    validatePatches: vi.fn(() => Promise.resolve({ success: true, value: [] })),
-    applyPatches: vi.fn(() => Promise.resolve({ success: true })),
+    validatePatches: vi.fn(() =>
+      Promise.resolve({ success: true as const, value: [] }),
+    ),
+    applyPatches: vi.fn(() =>
+      Promise.resolve({ success: true as const, value: undefined }),
+    ),
   };
 }
 
@@ -46,27 +51,44 @@ function createPatch(id: string, targetId: string): Patch {
   return {
     id,
     targetId,
-    type: "modify",
+    type: "update_node",
     payload: { file: targetId, content: "new content" },
-    description: `Patch ${id}`,
   };
 }
 
 function createLintReport() {
   return {
+    timestamp: new Date(0).toISOString(),
+    isCompliant: true,
     violations: [],
-    warnings: [],
+    scannedFilesCount: 0,
+  };
+}
+
+function createResult(
+  success: boolean,
+  patches: Patch[] = [],
+  errors: string[] = [],
+): ReconciliationResult {
+  return { success, patches, errors, summary: "" };
+}
+
+function createRequest(): ReconcileRequest {
+  return {
+    structuredOutput: {
+      manifest: {},
+      architectureGraph: { nodes: [], edges: [] },
+      reasoning: "test",
+    },
+    currentManifest: {},
+    intentId: "test-intent",
   };
 }
 
 describe("ReconcileUseCase", () => {
   describe("execute()", () => {
     it("should return diffResult when reconciliationPort.reconcile() fails", async () => {
-      const failedResult = {
-        success: false,
-        patches: [],
-        errors: ["reconciliation failed"],
-      };
+      const failedResult = createResult(false, [], ["reconciliation failed"]);
       const reconciliationPort = createMockReconciliationPort(failedResult);
       const useCase = new ReconcileUseCase(
         reconciliationPort,
@@ -74,10 +96,7 @@ describe("ReconcileUseCase", () => {
         createMockResolveConflictPort(),
       );
 
-      const result = await useCase.execute({
-        currentManifest: "",
-        patches: [],
-      });
+      const result = await useCase.execute(createRequest());
 
       assert.strictEqual(result.success, false);
       assert.ok(result.errors.includes("reconciliation failed"));
@@ -86,7 +105,7 @@ describe("ReconcileUseCase", () => {
     it("should generate verdicts and filter accepted patches", async () => {
       const patch1 = createPatch("p1", "file1");
       const patch2 = createPatch("p2", "file2");
-      const diffResult = { success: true, patches: [patch1, patch2] };
+      const diffResult = createResult(true, [patch1, patch2]);
 
       const reconciliationPort = createMockReconciliationPort(diffResult);
       const compareVerdictsPort = createMockCompareVerdictsPort();
@@ -97,7 +116,7 @@ describe("ReconcileUseCase", () => {
       );
 
       const result = await useCase.execute(
-        { currentManifest: "", patches: [patch1, patch2] },
+        createRequest(),
         "manifest.yaml",
         createLintReport(),
       );
@@ -109,7 +128,7 @@ describe("ReconcileUseCase", () => {
 
     it("should apply patches when manifestPatchPort is provided", async () => {
       const patch1 = createPatch("p1", "file1");
-      const diffResult = { success: true, patches: [patch1] };
+      const diffResult = createResult(true, [patch1]);
 
       const reconciliationPort = createMockReconciliationPort(diffResult);
       const manifestPatchPort = createMockManifestPatchPort();
@@ -121,10 +140,7 @@ describe("ReconcileUseCase", () => {
         manifestPatchPort,
       );
 
-      await useCase.execute(
-        { currentManifest: "manifest content", patches: [patch1] },
-        "manifest.yaml",
-      );
+      await useCase.execute(createRequest(), "manifest.yaml");
 
       assert.ok(manifestPatchPort.validatePatches.mock.calls.length > 0);
       assert.ok(manifestPatchPort.applyPatches.mock.calls.length > 0);
@@ -132,7 +148,7 @@ describe("ReconcileUseCase", () => {
 
     it("should use lintFilterPort when provided", async () => {
       const patch1 = createPatch("p1", "file1");
-      const diffResult = { success: true, patches: [patch1] };
+      const diffResult = createResult(true, [patch1]);
 
       const reconciliationPort = createMockReconciliationPort(diffResult);
       const lintFilterPort = createMockLintFilterPort(false);
@@ -147,7 +163,7 @@ describe("ReconcileUseCase", () => {
       );
 
       const result = await useCase.execute(
-        { currentManifest: "", patches: [patch1] },
+        createRequest(),
         undefined,
         createLintReport(),
       );
@@ -162,7 +178,7 @@ describe("ReconcileUseCase", () => {
     it("should create accepted verdict for patch without lint violations", () => {
       const patch = createPatch("p1", "file1");
       const useCase = new ReconcileUseCase(
-        createMockReconciliationPort({ success: true, patches: [] }),
+        createMockReconciliationPort(createResult(true)),
         createMockCompareVerdictsPort(),
         createMockResolveConflictPort(),
       );
@@ -179,7 +195,7 @@ describe("ReconcileUseCase", () => {
       const lintFilterPort = createMockLintFilterPort(false);
 
       const useCase = new ReconcileUseCase(
-        createMockReconciliationPort({ success: true, patches: [] }),
+        createMockReconciliationPort(createResult(true)),
         createMockCompareVerdictsPort(),
         createMockResolveConflictPort(),
         undefined, // promoteStatePort
@@ -187,10 +203,7 @@ describe("ReconcileUseCase", () => {
         lintFilterPort,
       );
 
-      const verdicts = useCase["generateVerdicts"]([patch], {
-        violations: [],
-        warnings: [],
-      });
+      const verdicts = useCase["generateVerdicts"]([patch], createLintReport());
 
       assert.strictEqual(verdicts[0].accepted, false);
     });
@@ -199,7 +212,7 @@ describe("ReconcileUseCase", () => {
   describe("resolvePatchConflicts()", () => {
     it("should filter to only accepted verdicts", () => {
       const useCase = new ReconcileUseCase(
-        createMockReconciliationPort({ success: true, patches: [] }),
+        createMockReconciliationPort(createResult(true)),
         createMockCompareVerdictsPort(),
         createMockResolveConflictPort(),
       );
@@ -221,7 +234,7 @@ describe("ReconcileUseCase", () => {
   describe("extractAcceptedPatches()", () => {
     it("should return only patches with accepted verdicts", () => {
       const useCase = new ReconcileUseCase(
-        createMockReconciliationPort({ success: true, patches: [] }),
+        createMockReconciliationPort(createResult(true)),
         createMockCompareVerdictsPort(),
         createMockResolveConflictPort(),
       );

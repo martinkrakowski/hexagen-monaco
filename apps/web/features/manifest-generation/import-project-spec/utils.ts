@@ -116,7 +116,13 @@ export function extractSpecSummary(
     }
   }
   for (const [key, u] of canonicalEntries) {
-    effectiveUseCases[key] = Array.isArray(u) ? u : [u];
+    // In a list the pipeline keeps the entries with a text name only; a single
+    // object such as `{}` still counts as one.
+    effectiveUseCases[key] = Array.isArray(u)
+      ? u.filter(
+          (x) => typeof (x as { name?: unknown } | null)?.name === "string",
+        )
+      : [u];
   }
   const useCaseCount = Object.values(effectiveUseCases).reduce(
     (sum, arr) => sum + arr.length,
