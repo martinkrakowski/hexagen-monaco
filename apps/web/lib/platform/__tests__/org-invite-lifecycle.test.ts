@@ -22,10 +22,11 @@ async function seed(backend: Backend) {
 }
 
 /** A user who holds `login` now; the id is minted by the adapter contract. */
+let minted = 0;
 async function userWithLogin(backend: Backend, login: string) {
   const user = await backend.store.auth.createUser({
     name: login,
-    email: `${login}@example.test`,
+    email: `${login}-${minted++}@example.test`,
     emailVerified: null,
   } as never);
   await backend.store.auth.setGithubLogin(user.id, login);

@@ -126,6 +126,21 @@ export class OrgOwnsProjectsError extends Error {
   }
 }
 
+/**
+ * Thrown by `invite` when the login already belongs to a present member of
+ * the org. Nothing is written; the route maps it to 409.
+ */
+export class AlreadyMemberError extends Error {
+  readonly code = "already_member";
+  constructor(
+    readonly orgId: string,
+    readonly githubLogin: string,
+  ) {
+    super(`${githubLogin} is already a member of org ${orgId}`);
+    this.name = "AlreadyMemberError";
+  }
+}
+
 export interface OrgAuditActor {
   actorId: string;
 }
@@ -190,13 +205,28 @@ export interface OrgsRepository {
   memberRole(orgId: string, userId: string): Promise<OrgRole | null>;
   listOrgIdsForUser(userId: string): Promise<string[]>;
   listMembers(orgId: string): Promise<OrgMember[]>;
-  /** Records a pending invitation for a login with no account yet (H1.2). */
+  /**
+   * Records a pending invitation for a login (H1.2). A login whose earlier
+   * invitation was accepted but who is no longer a member is invited afresh;
+   * joining still happens only at that login's next sign-in.
+   * @throws AlreadyMemberError when the login belongs to a present member.
+   */
   invite(
     orgId: string,
     githubLogin: string,
     role: OrgRole,
     audit: OrgAuditContext,
   ): Promise<OrgInvite>;
+  /**
+   * Removes a PENDING invitation and audits it as `org.invite.cancel`. An
+   * unknown, already cancelled or already accepted invitation is a silent
+   * no-op: nothing is written and nothing is audited.
+   */
+  cancelInvite(
+    orgId: string,
+    githubLogin: string,
+    audit: OrgAuditContext,
+  ): Promise<void>;
   listPendingInvites(orgId: string): Promise<OrgInvite[]>;
   /**
    * Turns every pending invite for `login` into a membership and marks it
@@ -407,9 +437,19 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
 
   const selectInvite =
     "SELECT * FROM org_invites WHERE org_id = ? AND github_login = ?";
-  // Only a PENDING invite is re-writable. Once accepted the row is history:
-  // overwriting it would let a re-invite silently reset `accepted_at` and
-  // re-grant on the next sign-in.
+  // A row is re-written when it is pending, or when it is accepted history of
+  // a login that is no longer a present member (a person who left or was
+  // removed and is invited again). The membership test is part of the
+  // statement, so a sign-in that wins a race between `inviteTx`'s read and
+  // this write still cannot have its acceptance reset.
+  const loginIsPresentMember = `
+    EXISTS (
+      SELECT 1 FROM users u
+        INNER JOIN org_members m ON m.user_id = u.id
+       WHERE m.org_id = excluded.org_id
+         AND lower(u.github_login) = lower(excluded.github_login)
+    )
+  `;
   const upsertInvite = `
     INSERT INTO org_invites (org_id, github_login, role, invited_by, created_at, expires_at, accepted_at)
     VALUES (@org_id, @github_login, @role, @invited_by, @created_at, @expires_at, NULL)
@@ -417,8 +457,22 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
       SET role = excluded.role,
           invited_by = excluded.invited_by,
           created_at = excluded.created_at,
-          expires_at = excluded.expires_at
+          expires_at = excluded.expires_at,
+          accepted_at = NULL
     WHERE org_invites.accepted_at IS NULL
+       OR NOT ${loginIsPresentMember}
+  `;
+  const selectPresentMemberByLogin = `
+    SELECT 1 AS ok FROM users u
+      INNER JOIN org_members m ON m.user_id = u.id
+     WHERE m.org_id = @org_id
+       AND lower(u.github_login) = lower(@github_login)
+  `;
+  // Only a pending row is removed: an accepted row is history.
+  const deletePendingInvite = `
+    DELETE FROM org_invites
+     WHERE org_id = @org_id AND github_login = @github_login
+       AND accepted_at IS NULL
   `;
   // THE expiry gate for the acceptance path -- deliberately the only one, so
   // that removing it has a single visible consequence rather than being
@@ -590,31 +644,41 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
         row.github_login,
       ]);
 
-      // Already accepted — the person is a member; nothing to re-issue, and no
-      // event happened.
-      if (existing?.accepted_at) return existing;
+      // A present member is never re-invited: nothing is written and nothing
+      // is audited. The match is on the login each member's account holds now.
+      const member = await tx.get<{ ok: number }>(selectPresentMemberByLogin, {
+        org_id: row.org_id,
+        github_login: row.github_login,
+      });
+      if (member) throw new AlreadyMemberError(row.org_id, row.github_login);
       // Same pending invite, still live, re-sent: the row is unchanged, so an
       // audit entry would claim an invitation that was already outstanding is
       // new. An EXPIRED invite is a different matter — re-inviting is the only
       // way to revive it, so it falls through, is rewritten with a fresh
-      // deadline, and is audited as the real re-invitation it is.
+      // deadline, and is audited as the real re-invitation it is. An ACCEPTED
+      // row of someone who is no longer a member falls through too.
       if (
         existing &&
+        !existing.accepted_at &&
         existing.role === row.role &&
         existing.expires_at > row.created_at
       ) {
         return existing;
       }
 
-      await tx.run(upsertInvite, {
+      const written = await tx.run(upsertInvite, {
         org_id: row.org_id,
         github_login: row.github_login,
         role: row.role,
         invited_by: row.invited_by,
         created_at: row.created_at,
         expires_at: row.expires_at,
-        accepted_at: row.accepted_at,
       });
+      // The statement's own membership test refused: someone joined between
+      // the read above and this write.
+      if (written.changes === 0) {
+        throw new AlreadyMemberError(row.org_id, row.github_login);
+      }
       await audited(tx, audit, {
         action: "org.invite",
         subjectOwnerId: row.org_id,
@@ -840,6 +904,27 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
           audit,
         ),
       );
+    },
+    async cancelInvite(orgId, githubLogin, audit) {
+      const login = canonicalizeGithubLogin(githubLogin);
+      if (!login) return;
+      await db.transaction(async (tx) => {
+        // Same guard as the sign-in's stamp (`accepted_at IS NULL`): of a
+        // cancel and a sign-in that meet on one row, exactly one changes it,
+        // and only a cancel that removed a row is audited.
+        const removed = await tx.run(deletePendingInvite, {
+          org_id: orgId,
+          github_login: login,
+        });
+        if (removed.changes === 0) return;
+        await audited(tx, audit, {
+          action: "org.invite.cancel",
+          subjectOwnerId: orgId,
+          subjectId: orgId,
+          granteeType: "github_login",
+          granteeId: login,
+        });
+      });
     },
     async listPendingInvites(orgId) {
       const rows = await db.all<InviteRow>(selectPendingForOrg, {

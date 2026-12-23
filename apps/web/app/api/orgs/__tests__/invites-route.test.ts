@@ -95,7 +95,10 @@ describe("DELETE /api/orgs/[orgId]/invites/[login]", () => {
     const store = await seed();
     signedInAs("founder");
     await cancelInvite(del("ada"), params("ada"));
-    assert.deepEqual(await store.orgs.acceptInvitesForLogin("ada-id", "ada"), []);
+    assert.deepEqual(
+      await store.orgs.acceptInvitesForLogin("ada-id", "ada"),
+      [],
+    );
     assert.equal(await store.orgs.memberRole(ORG, "ada-id"), null);
   });
 });
