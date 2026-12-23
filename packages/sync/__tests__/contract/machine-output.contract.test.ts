@@ -16,7 +16,6 @@ import {
   describeResult,
   cleanupFixture,
   assertBuiltArtifactsPresent,
-  writeBinStub,
   type ContractFixture,
 } from "../helpers/published-layout.js";
 
@@ -187,6 +186,10 @@ describe("machine-readable output contract (H2)", () => {
       const binDir = path.join(fix.root, "node_modules", ".bin");
       await fs.rm(path.join(binDir, "hexagen-lint"), { force: true });
       await fs.rm(path.join(binDir, "hexagen-lint.cmd"), { force: true });
+      await fs.rm(
+        path.join(fix.root, "node_modules", "@hexagen-monaco", "arch-linter"),
+        { recursive: true, force: true },
+      );
       const r = await runHexagen(fix, ["arch", "validate", "--json"]);
       assert.equal(r.code, 2, describeResult(r));
       const line = oneJsonLine(r.stdout);
@@ -205,13 +208,23 @@ describe("machine-readable output contract (H2)", () => {
       // A fake linter that dies the way a crashed process does: exit 1, a
       // stack trace on stderr, no JSON line. This used to be classified as
       // violations/exit 1 (H2a review fix 1).
-      await writeBinStub(
-        path.join(fix.root, "node_modules", ".bin"),
-        "hexagen-lint",
-        {
-          sh: `#!/bin/sh\nexec "${process.execPath}" -e "throw new Error('boom')"\n`,
-          cmd: `@echo off\r\n"${process.execPath}" -e "throw new Error('boom')"\r\n`,
-        },
+      // The linter is the installed package, run through the current Node.
+      const pkgDir = path.join(
+        fix.root,
+        "node_modules",
+        "@hexagen-monaco",
+        "arch-linter",
+      );
+      await fs.writeFile(
+        path.join(pkgDir, "crash.js"),
+        "throw new Error('boom');\n",
+      );
+      await fs.writeFile(
+        path.join(pkgDir, "package.json"),
+        JSON.stringify({
+          name: "@hexagen-monaco/arch-linter",
+          bin: { "hexagen-lint": "crash.js" },
+        }),
       );
       const r = await runHexagen(fix, ["arch", "validate", "--json"]);
       assert.equal(r.code, 2, describeResult(r));

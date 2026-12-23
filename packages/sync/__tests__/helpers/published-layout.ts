@@ -240,6 +240,27 @@ export async function createPublishedLayoutFixture(
     cmd: `@echo off\r\n"${process.execPath}" "${LINTER_DIST}" %*\r\n`,
   });
 
+  // The production resolver starts the linter without a shell, and a Windows
+  // `.cmd` shim cannot start that way: it finds the installed package and runs
+  // its `.js` bin through the current Node. Mirror a real install by declaring
+  // the package, whose `bin` points at the built linter.
+  const linterPkgDir = path.join(
+    root,
+    "node_modules",
+    "@hexagen-monaco",
+    "arch-linter",
+  );
+  await fs.mkdir(linterPkgDir, { recursive: true });
+  await fs.writeFile(
+    path.join(linterPkgDir, "package.json"),
+    JSON.stringify({
+      name: "@hexagen-monaco/arch-linter",
+      version: "0.0.0-contract",
+      bin: { "hexagen-lint": path.relative(linterPkgDir, LINTER_DIST) },
+    }) + "\n",
+    "utf8",
+  );
+
   return { root, cli: path.join(pkgDir, "dist", "cli.js"), lintBin };
 }
 
