@@ -10,8 +10,11 @@ import { resolveLinterTimeoutMs } from "../../linter.js";
 import { runAdopt } from "../adopt/index.js";
 import { runBootstrap } from "../bootstrap/index.js";
 import { reportCommand } from "../report/index.js";
-import { parseLintJson } from "../report/lint-collect.js";
-import type { DriftSummary } from "../report/types.js";
+import {
+  LINT_OUTPUT_MAX_BYTES,
+  parseLintJson,
+} from "../report/lint-collect.js";
+import type { DriftSummary, LintCollector } from "../report/types.js";
 import { detectWorkspaces } from "../shared/detect-workspaces.js";
 import { lstatExists } from "../shared/lstat-exists.js";
 
@@ -64,6 +67,8 @@ export interface ScanReportRunner {
     format?: "html" | "md" | "both";
     handoff?: boolean;
     handoffOut?: string;
+    /** The findings of this scan's own linter run, so the report starts none. */
+    lint?: LintCollector;
   }): Promise<{
     markdownPath: string;
     htmlPath: string;
@@ -352,15 +357,6 @@ export function collectLintFindings(stdout: string): ScanFindings {
 }
 
 /**
- * Ceiling on captured linter stdout. `spawnSync` kills the child and reports
- * ENOBUFS past this, which this seam treats as "could not run" — deliberately
- * conservative, because a truncated findings payload must never be dressed up
- * as a verdict. 32 MiB is orders of magnitude above any real `--json` line
- * (this monorepo's is under 1 KiB) while still bounding memory.
- */
-const LINT_STDOUT_MAX_BYTES = 32 * 1024 * 1024;
-
-/**
  * Spawn the installed `hexagen-lint` bin against `root` and return both its
  * exit code and its findings. Missing bin, spawn failure, signal-kill, timeout
  * and an over-long output are all "could not run" (exit 2) — never a silent
@@ -399,8 +395,8 @@ export function invokeHexagenLint(root: string): ScanLintOutcome {
 
   const useNode = /\.[cm]?js$/i.test(bin);
   // `--ratchet` is the documented public name for baseline mode (the linter
-  // ratchets whenever a baseline exists), and mirrors createSpawnLintCollector's
-  // argv so the repo's two callers of this contract stay identical.
+  // ratchets whenever a baseline exists), and mirrors the argv of
+  // createSpawnLintCollector, which starts the linter for `hexagen report`.
   const lintArgs = ["--root", root, "--json", "--ratchet"];
   const result = spawnSync(
     useNode ? process.execPath : bin,
@@ -409,7 +405,7 @@ export function invokeHexagenLint(root: string): ScanLintOutcome {
       cwd: root,
       stdio: ["ignore", "pipe", "inherit"],
       encoding: "utf8",
-      maxBuffer: LINT_STDOUT_MAX_BYTES,
+      maxBuffer: LINT_OUTPUT_MAX_BYTES,
       timeout: resolveLinterTimeoutMs(),
     },
   );
@@ -424,7 +420,7 @@ export function invokeHexagenLint(root: string): ScanLintOutcome {
     const errno = (result.error as NodeJS.ErrnoException).code;
     const message =
       errno === "ENOBUFS"
-        ? `hexagen-lint produced more than ${LINT_STDOUT_MAX_BYTES} bytes of output and was stopped — architecture was not checked (exit 2).`
+        ? `hexagen-lint produced more than ${LINT_OUTPUT_MAX_BYTES} bytes of output and was stopped — architecture was not checked (exit 2).`
         : errno === "ETIMEDOUT"
           ? `hexagen-lint timed out and was stopped — architecture was not checked (exit 2).`
           : `hexagen-lint failed to start: ${result.error.message}`;
@@ -648,6 +644,7 @@ export async function runScan(
             format: "both",
             handoff: options.handoff === true,
             handoffOut: options.handoffOut,
+            lint: { collect: () => lintOutcome.findings },
           });
           reportPaths.push(written.markdownPath, written.htmlPath);
           nextSteps.push(`Wrote ${written.markdownPath}`);

@@ -9,6 +9,10 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
+## Unreleased
+
+**The engagement report has the linter's result on Linux and macOS.** `hexagen report` could not start `hexagen-lint` there, and the report said that live linter output was not collected. The "Drift vs baseline" section now has the counts and the list of fresh violations, also in the handoff zip and in the report `hexagen scan` writes. `hexagen scan` runs the linter once and uses that result for its report. On Windows `hexagen scan` does not start the installed `.cmd` linter, and its report now says so as well; `hexagen report` still runs it there. Exit codes are unchanged. `hexagen report` takes longer by one linter run.
+
 ## 0.20.0
 
 Exit codes are unchanged, and JSON output only gained the key `protectedRoot`. A project that passes with 0.19.0 passes with this version. An existing project gets no changed file unless it sets the new manifest key.

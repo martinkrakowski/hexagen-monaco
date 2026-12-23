@@ -9,6 +9,7 @@ import { buildHandoffZip } from "./handoff.js";
 import { createSpawnLintCollector } from "./lint-collect.js";
 import { renderReportHtml } from "./render-html.js";
 import { renderReportMarkdown } from "./render-markdown.js";
+import type { LintCollector } from "./types.js";
 
 export interface ReportCommandOptions {
   format?: "html" | "md" | "both";
@@ -16,6 +17,11 @@ export interface ReportCommandOptions {
   handoff?: boolean;
   handoffOut?: string;
   cwd?: string;
+  /**
+   * Where the drift section comes from. `hexagen scan` passes the findings of
+   * the run it already made; without it the report runs the linter itself.
+   */
+  lint?: LintCollector;
 }
 
 export async function reportCommand(
@@ -31,7 +37,7 @@ export async function reportCommand(
     workspaceRoot,
     manifest: loaded.value,
     git: createGitReader(workspaceRoot),
-    lint: createSpawnLintCollector(workspaceRoot),
+    lint: options.lint ?? createSpawnLintCollector(workspaceRoot),
   });
 
   const outDir = path.resolve(workspaceRoot, options.out ?? ".");

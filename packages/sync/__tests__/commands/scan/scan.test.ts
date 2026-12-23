@@ -1288,6 +1288,82 @@ describe("scan findings (BF-0.3) — hexagen-lint --json capture", () => {
     assert.equal(observedExitCode, 2);
   });
 });
+
+describe("scan and its report share one linter run", () => {
+  it("starts the linter once; report, envelope and handoff zip carry its finding", async () => {
+    const root = await makeHandoffRepo();
+    const starts = path.join(root, "starts.log");
+    try {
+      // A package-level `.js` bin, which scan starts through node on every
+      // platform (a `.cmd` shim is not started by scan on Windows).
+      const pkgDir = path.join(root, "node_modules", "@hexagen", "arch-linter");
+      await fs.mkdir(pkgDir, { recursive: true });
+      await fs.writeFile(
+        path.join(pkgDir, "package.json"),
+        JSON.stringify({ bin: { "hexagen-lint": "cli.cjs" } }),
+        "utf8",
+      );
+      // Each start reports a finding of its own number, so a second start
+      // would also show up as a report that differs from the envelope.
+      await fs.writeFile(
+        path.join(pkgDir, "cli.cjs"),
+        `const fs = require("node:fs");
+const log = ${JSON.stringify(starts)};
+fs.appendFileSync(log, "x");
+const file = "start-" + fs.readFileSync(log, "utf8").length + ".ts";
+process.stdout.write(JSON.stringify({
+  fresh: [{ rule: "r", file, specifier: "", message: "m" }],
+  baselined: [], stale: [], expired: [], filesScanned: 1,
+}) + "\\n");
+process.exitCode = 1;
+`,
+        "utf8",
+      );
+
+      const result = await runScan({ root, yes: true, handoff: true });
+
+      assert.equal(
+        result.success,
+        true,
+        result.success ? "" : result.error.message,
+      );
+      if (!result.success) return;
+      assert.equal(await fs.readFile(starts, "utf8"), "x");
+      assert.equal(result.value.lintExitCode, 1);
+      const { findings, reportMarkdown } = result.value.envelope;
+      assert.deepEqual(
+        findings.fresh.map((f) => f.file),
+        ["start-1.ts"],
+      );
+      assert.match(String(reportMarkdown), /^- `r` `start-1\.ts`$/m);
+      // The zip stores its entries uncompressed.
+      const zip = await fs.readFile(path.join(root, "hexagen-handoff.zip"));
+      assert.ok(zip.includes(Buffer.from("- `r` `start-1.ts`")));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the report repeats the scan's reason when the findings were not read", async () => {
+    const root = await makeHandoffRepo();
+    try {
+      const result = await runScan({ root, yes: true, lint: silentLint });
+      assert.equal(result.success, true);
+      if (!result.success) return;
+      const { findings, reportMarkdown } = result.value.envelope;
+      assert.equal(findings.collected, false);
+      assert.ok(
+        String(reportMarkdown).includes(
+          `was not collected (${findings.failureReason})`,
+        ),
+        String(reportMarkdown),
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("scan envelope — filesScanned (BF-0.3)", () => {
   it("carries the count the linter reported in its --json payload", async () => {
     // The linter builds its logger as createConsoleLogger(--json), i.e. QUIET,
