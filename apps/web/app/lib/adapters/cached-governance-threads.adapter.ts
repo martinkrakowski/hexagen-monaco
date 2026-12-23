@@ -485,19 +485,10 @@ export class CachedGovernanceThreadsAdapter
     const stamp = (await this.stamps.readAll()).get(contextKey);
     if (!stamp?.discarded || stamp.ownerId !== address.userId) return;
     if (stamp.rev === null) return;
-    const deleted = await this.documents.delete(
-      address.userId,
-      address.documentId,
-      stamp.rev,
-    );
-    if (!deleted.ok) {
-      this.logger.warn(
-        `governance thread ${address.documentId} not deleted on the server: ${deleted.message}`,
-      );
-      // The next load decides: it deletes the same revision, and shows one that
-      // another device has written since.
-      return;
-    }
+    // Refused: the next load decides. It deletes the same revision, and shows
+    // one that another device has written since.
+    const { userId, documentId } = address;
+    if (!(await this.deleteCopy(userId, documentId, stamp.rev)).ok) return;
     await this.dropMarkers(projectId, (key) => key === contextKey);
   }
 
@@ -510,13 +501,17 @@ export class CachedGovernanceThreadsAdapter
     if (address === null) return;
     const server = await this.readServer(address);
     if (server.state !== "found") return;
-    const { userId, documentId } = address;
-    const deleted = await this.documents.delete(userId, documentId, server.rev);
+    await this.deleteCopy(address.userId, address.documentId, server.rev);
+  }
+
+  private async deleteCopy(userId: string, documentId: string, rev: number) {
+    const deleted = await this.documents.delete(userId, documentId, rev);
     if (!deleted.ok) {
       this.logger.warn(
         `governance thread ${documentId} not deleted on the server: ${deleted.message}`,
       );
     }
+    return deleted;
   }
 
   /** Deletes the project's threads on the server. Runs in `remote`. */
@@ -537,16 +532,9 @@ export class CachedGovernanceThreadsAdapter
     }
     let complete = true;
     for (const document of listed.documents) {
-      const deleted = await this.documents.delete(
-        userId,
-        document.id,
-        document.rev,
-      );
+      const deleted = await this.deleteCopy(userId, document.id, document.rev);
       if (deleted.ok) continue;
       complete = false;
-      this.logger.warn(
-        `governance thread ${document.id} not deleted on the server: ${deleted.message}`,
-      );
       if (deleted.reason !== "conflict") break;
     }
     if (complete) await this.dropMarkers(projectId, () => true);

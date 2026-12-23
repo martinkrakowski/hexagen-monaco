@@ -60,7 +60,7 @@ const openPage = (timeoutMs = 1_000) =>
     stamps,
     new HttpOwnerDocumentAdapter(
       "governance",
-      server.fetch as typeof fetch,
+      (input, init) => server.fetch(input, init),
       timeoutMs,
       true,
     ),
@@ -76,19 +76,22 @@ async function valueOf<T>(result: Promise<Result<T>>): Promise<T> {
   return settled.value;
 }
 
-/** Holds the next request of this kind until `release` is called. */
-function holdNext(method: string) {
+/** Holds the next request of this kind, or its answer, until `release`. */
+function holdNext(method: string, part: "request" | "answer" = "request") {
   let release = () => {};
   let arrived = () => {};
   const waiting = new Promise<void>((resolve) => (arrived = resolve));
-  let held = false;
-  server.before = (called) => {
-    if (held || called !== method) return;
-    held = true;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const direct = server.fetch;
+  server.fetch = async (input, init) => {
+    if ((init?.method ?? "GET") !== method) return direct(input, init);
+    server.fetch = direct;
+    const early = part === "answer" ? await direct(input, init) : null;
     arrived();
-    return new Promise<void>((resolve) => (release = resolve));
+    await released;
+    return early ?? direct(input, init);
   };
-  return { waiting, release: () => release() };
+  return { waiting, release };
 }
 
 /** A load runs after everything queued for the project before it. */
@@ -698,28 +701,31 @@ describe("CachedGovernanceThreadsAdapter: discard", () => {
   });
 
   it.each([
-    ["load", "GET"],
-    ["first save", "PUT"],
-  ])("holds against a %s under way in another tab", async (_name, method) => {
-    const tab = openPage();
-    await tab.loadGovernanceThread(KEY);
-    if (method === "GET") {
-      await tab.saveGovernanceThread(KEY, [entry("a")]);
+    ["load", "GET", "answer"],
+    ["first save", "PUT", "request"],
+  ] as const)(
+    "holds against a %s under way in another tab",
+    async (_name, method, part) => {
+      const tab = openPage();
+      await tab.loadGovernanceThread(KEY);
+      if (method === "GET") {
+        await tab.saveGovernanceThread(KEY, [entry("a")]);
+        await settle(tab);
+      }
+      const request = holdNext(method, part);
+      if (method === "GET") void tab.loadGovernanceThread(KEY);
+      else await tab.saveGovernanceThread(KEY, [entry("a")]);
+      await request.waiting;
+      expect(await openPage().purgeProjectData(P1)).toEqual(done);
+      request.release();
       await settle(tab);
-    }
-    const request = holdNext(method);
-    if (method === "GET") void tab.loadGovernanceThread(KEY);
-    else await tab.saveGovernanceThread(KEY, [entry("a")]);
-    await request.waiting;
-    expect(await openPage().purgeProjectData(P1)).toEqual(done);
-    request.release();
-    await settle(tab);
-    await settle(tab);
+      await settle(tab);
 
-    expect(server.docs.size).toBe(0);
-    expect(cache.threads.size).toBe(0);
-    expect(stamps.stamps.size).toBe(0);
-  });
+      expect(server.docs.size).toBe(0);
+      expect(cache.threads.size).toBe(0);
+      expect(stamps.stamps.size).toBe(0);
+    },
+  );
 
   it("does not bring a removed thread back through a conflict still being settled", async () => {
     server.put("alice", KEY, payloadOf(KEY, [entry("a")]));
