@@ -78,6 +78,27 @@ describe("forwardScanFindings", () => {
     });
   });
 
+  it("sends no list when a name in it would have to be rewritten", () => {
+    const hide = (text: string) => text.replaceAll("/srv/app", ".");
+    for (const field of ["rule", "file", "specifier", "expires"]) {
+      const entry = finding({ [field]: "/srv/app/a.ts" });
+      const read = forwardScanFindings(
+        envelope({ stale: [entry] }),
+        DIRS,
+        hide,
+      );
+      expect(read?.collected).toBe(false);
+      expect(JSON.stringify(read)).not.toContain("a.ts");
+    }
+    const message = "read by /srv/app/lint.js";
+    const read = forwardScanFindings(
+      envelope({ stale: [finding({ message })] }),
+      DIRS,
+      hide,
+    );
+    expect(read?.stale[0].message).toBe("read by ./lint.js");
+  });
+
   it("does not repeat the CLI's reason", () => {
     const read = forward(
       envelope({ collected: false, failureReason: "spawn /opt/lint ENOENT" }),

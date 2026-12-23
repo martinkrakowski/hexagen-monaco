@@ -35,9 +35,11 @@ describe("ModelSettingsView — real mount from apps/web", () => {
           .fn<() => Promise<boolean>>()
           .mockResolvedValue(false)}
         isLoading={false}
+        onSwitchToCloud={vi.fn()}
       />,
     );
 
     expect(screen.getByText("AI Model Settings")).toBeTruthy();
+    expect(screen.queryByText("Use Cloud LLM")).toBeNull();
   });
 });

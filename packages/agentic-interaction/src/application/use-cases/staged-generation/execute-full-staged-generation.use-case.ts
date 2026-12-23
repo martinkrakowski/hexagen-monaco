@@ -43,6 +43,7 @@ import {
   type Stage6ReviewerConfig,
 } from "./execute-validation-review.use-case";
 import { STAGE3_ESCALATION_CONFIG } from "./retry-with-escalation";
+import { MAX_GENERATION_CONTEXTS } from "./structured-config/limits";
 
 /** Same shape as StructuredConfigGenerationCallbacks — kept as its own
  * interface so the two orchestrators can evolve independently. */
@@ -201,6 +202,14 @@ export class ExecuteFullStagedGenerationUseCase {
         success: false,
         error: new Error("No accepted bounded contexts — nothing to assemble"),
       };
+    }
+    // Refused rather than cut down, so nothing is dropped without a word.
+    if (s2.value.accepted.length > MAX_GENERATION_CONTEXTS) {
+      const message =
+        `Too many bounded contexts: ${s2.value.accepted.length} ` +
+        `(limit: ${MAX_GENERATION_CONTEXTS}). Narrow the description.`;
+      callbacks?.onError?.(2, message, s2Duration);
+      return { success: false, error: new Error(message) };
     }
     callbacks?.onProgress?.(2, s2Duration);
 

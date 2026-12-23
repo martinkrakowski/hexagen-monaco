@@ -10,6 +10,8 @@ import {
   countManifestEntities,
   formatModelChip,
   MAX_STRUCTURED_CONFIG_CHARS,
+  parseStructuredConfig,
+  StructuredConfigContextLimitError,
   type StructuredConfigGenerationCallbacks,
 } from "@hexagen/agentic-interaction";
 import {
@@ -189,6 +191,15 @@ export async function POST(request: NextRequest) {
   }
   // Extracted so the narrowing survives into the stream closure.
   const config = body.config;
+  // The context limit is checked here so that it costs no quota unit. Every
+  // other parse problem is left for the pipeline to report.
+  try {
+    parseStructuredConfig(config);
+  } catch (error) {
+    if (error instanceof StructuredConfigContextLimitError) {
+      return refuse(400, error.message);
+    }
+  }
 
   // Free-tier daily quota (per anonymous session) — consumed only after the
   // request is known valid, so malformed requests neither burn a unit nor mint
