@@ -591,6 +591,18 @@ describe("cloud-llm-streaming — length of one line", () => {
     assert.ok(text.length > 2 * MAX_STREAM_LINE_CHARS - CHUNK);
   });
 
+  it("passes on text only: a frame with another shape is skipped", async () => {
+    const frames = [
+      ...["7", "true", '["a"]', '{"text":"a"}', "null"].map(
+        (content) => `{"choices":[{"delta":{"content":${content}}}]}`,
+      ),
+      ...["null", "7", "[]", '{"choices":7}', '{"choices":[null]}'],
+    ];
+    const lines = frames.map((data) => `data: ${data}\n`).join("");
+    const { text, errors } = await run(chunksOf(`${lines}${frame("text")}\n`));
+    assert.deepStrictEqual({ text, errors }, { text: "text", errors: [] });
+  });
+
   it("still reads a character split over two chunks, as before the limit", async () => {
     const bytes = encoder.encode(`${frame("界")}\n`);
     const middle = bytes.indexOf(0xe7) + 1;

@@ -14,9 +14,9 @@ import { recordLlmUsage, type LlmUsage } from "../telemetry/llm-span";
 export { type CloudLLMPipelineAdapterConfig } from "./cloud-llm-types";
 
 /**
- * Longest line of a streamed response, in characters, without its newline. A
- * provider sends one small frame per line; a full answer sent as a single
- * frame still fits many times over. The transport hands over whole chunks, so
+ * Longest line of a streamed response, in characters, without its `\n` (a `\r`
+ * before it counts). A provider sends one small frame per line; a full answer
+ * sent as a single frame still fits many times over. The transport hands over whole chunks, so
  * what is held is at most this much and one chunk.
  */
 export const MAX_STREAM_LINE_CHARS = 1_000_000;
@@ -488,7 +488,7 @@ async function* streamProvider(
             }
           }
           const content = parsed.choices?.[0]?.delta?.content;
-          if (content) {
+          if (typeof content === "string" && content) {
             yield { success: true, value: content };
           }
         } catch {
