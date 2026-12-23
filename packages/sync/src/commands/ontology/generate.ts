@@ -13,6 +13,7 @@ import {
   resolveOntologyWorkspace,
   type OntologyWorkspace,
 } from "./config.js";
+import { refuseLargeManifest } from "./manifest-size.js";
 
 export interface OntologyGenerateOptions {
   /** Where to look for the project; defaults to cwd, searched upward. */
@@ -137,6 +138,36 @@ async function writePlanned(
 }
 
 /**
+ * Why the file just written is not in place, or `null`. The check before the
+ * write and the write itself are separate steps, so a folder moved between
+ * them is only seen here.
+ */
+async function checkWritten(
+  workspace: OntologyWorkspace,
+  file: PlannedFile,
+): Promise<string | null> {
+  const symlink = await refuseSymlinkedPath(workspace.root, file.target);
+  if (symlink !== null) return symlink;
+  try {
+    const [outDir, written] = await Promise.all([
+      fs.realpath(workspace.outDirPath),
+      fs.realpath(file.target),
+    ]);
+    const below = path.relative(outDir, written);
+    if (below.split(path.sep)[0] === ".." || path.isAbsolute(below)) {
+      return `it is not inside ${workspace.outDir}`;
+    }
+  } catch (e) {
+    return messageOf(e);
+  }
+  const now = await safeReadBytes(file.target, MAX_EXISTING_BYTES);
+  if (!now.ok) return "it is not a readable regular file";
+  return now.bytes.equals(Buffer.from(file.content, "utf8"))
+    ? null
+    : "it does not hold the generated content";
+}
+
+/**
  * Write the files generated from the manifest's ontology into its output
  * folder. The whole set is checked first, so one refused file means nothing is
  * written. Never deletes a file and never throws.
@@ -151,6 +182,8 @@ export async function runOntologyGenerate(
     if (root === null) {
       return couldNotRun(`no .architecture/manifest.yaml found from ${from}`);
     }
+    const tooLarge = await refuseLargeManifest(root);
+    if (tooLarge !== null) return couldNotRun(tooLarge);
     const manifest = await loadManifest(root);
     if (!manifest.success) {
       return couldNotRun(`manifest: ${manifest.error.message}`);
@@ -204,6 +237,13 @@ export async function runOntologyGenerate(
         } catch (e) {
           return couldNotRun(
             `${file.path} was not written: ${messageOf(e)}`,
+            done,
+          );
+        }
+        const misplaced = await checkWritten(workspace, file);
+        if (misplaced !== null) {
+          return couldNotRun(
+            `${file.path} failed the check after it was written: ${misplaced}`,
             done,
           );
         }
