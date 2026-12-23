@@ -1,6 +1,6 @@
 # Sync Toolchain RCA & Remediation — Consumer Version Skew + CLI Safety
 
-**Status:** Proposed. Not started.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #316 (#1 below), #314 (#2), #315 (#3), #317 (#4), #318 (#5), #320 (#6), #319 (#7), #321 (#8) and #322 (#9). The as-built record is [sync-toolchain-development-plan.md](./sync-toolchain-development-plan.md). The follow-up in the consumer repository was not checked. Earlier status: Proposed. Not started.
 **Date:** 2026-06-09
 **Parent:** Sibling of [generator-scaffold-and-wizard-remediation.md](./generator-scaffold-and-wizard-remediation.md) — same source project (**the reference project**), different layer. That plan fixes what the generator **emits** (templates, tsconfigs, CI files); this one fixes the **toolchain contract** between the wizard, the published CLIs (`@hexagen-monaco/sync`, `@hexagen-monaco/arch-linter`), and the consumer repo at runtime. Item #5 below supersedes/expands that plan's #8 ("sync rewrites ~50 unrelated files").
 

@@ -78,7 +78,7 @@ function projectsSetup() {
 
 describe("saved projects: the cache owner is checked", () => {
   for (const status of [401, 503]) {
-    it(`does not read another user's cache after a ${status}`, async () => {
+    it(`checks the cache owner before reading after a ${status}`, async () => {
       const { server, open } = projectsSetup();
       await open().loadProjects();
       server.status = status;
@@ -88,7 +88,7 @@ describe("saved projects: the cache owner is checked", () => {
     });
   }
 
-  it("does not change another user's cache", async () => {
+  it("checks the cache owner before writing", async () => {
     const { server, cache, open } = projectsSetup();
     await open().loadProjects();
     server.status = 401;
@@ -165,22 +165,41 @@ describe("editor workspace: the cache owner is checked", () => {
   afterEach(() => vi.useRealTimers());
 
   for (const [who, name] of [
-    [BOB, "another user"],
+    [BOB, "a second sign-in"],
     [null, "a signed-out visitor"],
   ] as const) {
-    it(`does not read or replace it for ${name}`, async () => {
+    it(`checks the owner before reading, replacing or discarding, for ${name}`, async () => {
       const { cache, open } = await workspaceSetup(404);
       user = who;
       const port = open();
       const loaded = await port.loadWorkspace(ID);
-      assert.deepEqual(loaded, { success: true, value: null });
+      assert.equal(loaded.success, who === BOB);
+      if (loaded.success) assert.equal(loaded.value, null);
       const saved = await port.saveWorkspace(ID, workspace("bob", 2000));
       assert.equal(saved.success, false);
+      await port.clearWorkspace(ID);
+      assert.equal((await cache.getLiftStamp(ID))?.ownerId, ALICE);
       const kept = await cache.loadWorkspace(ID);
       assert.ok(kept.success);
       assert.deepEqual(kept.value, workspace("alice"));
     });
   }
+
+  it("takes no save after an unconfirmed load until a confirmed one", async () => {
+    const { cache, open } = await workspaceSetup(404);
+    const port = open();
+    user = null;
+    assert.equal((await port.loadWorkspace(ID)).success, false);
+    user = ALICE; // the session answers again, the editor is still empty
+    const early = await port.saveWorkspace(ID, workspace("empty", 2000));
+    assert.equal(early.success, false);
+    const kept = await cache.loadWorkspace(ID);
+    assert.ok(kept.success);
+    assert.deepEqual(kept.value, workspace("alice"));
+    assert.ok((await port.loadWorkspace(ID)).success);
+    const later = await port.saveWorkspace(ID, workspace("alice-2", 3000));
+    assert.equal(later.success, true);
+  });
 
   it("keeps the owner's own copy usable without the server", async () => {
     const { server, open } = await workspaceSetup(503);
@@ -227,13 +246,15 @@ async function read(port: ChatPersistencePort, key: string) {
 }
 
 describe("governance threads: the cache owner is checked", () => {
-  it("does not read, replace or clear another user's thread", async () => {
+  it("checks the thread owner before reading, replacing or clearing", async () => {
     const { threads, open } = threadsSetup();
     await open().saveGovernanceThread("key", [entry("alice")]);
     for (const who of [BOB, null]) {
       user = who;
       const port = open();
-      assert.deepEqual(await read(port, "key"), []);
+      const loaded = await port.loadGovernanceThread("key");
+      assert.equal(loaded.success, who === BOB);
+      if (loaded.success) assert.deepEqual(loaded.value, []);
       const saved = await port.saveGovernanceThread("key", [entry("bob")]);
       assert.equal(saved.success, false);
       assert.equal((await port.clearGovernanceThread("key")).success, false);
@@ -241,6 +262,44 @@ describe("governance threads: the cache owner is checked", () => {
     assert.deepEqual(threads.get("key"), [entry("alice")]);
     user = ALICE;
     assert.deepEqual(await read(open(), "key"), ["alice"]);
+  });
+
+  it("takes no save after an unconfirmed load until a confirmed one", async () => {
+    const { threads, open } = threadsSetup();
+    const port = open();
+    await port.saveGovernanceThread("key", [entry("alice")]);
+    user = null;
+    assert.equal((await port.loadGovernanceThread("key")).success, false);
+    user = ALICE;
+    const early = await port.saveGovernanceThread("key", [entry("new")]);
+    assert.equal(early.success, false);
+    assert.deepEqual(threads.get("key"), [entry("alice")]);
+    assert.deepEqual(await read(port, "key"), ["alice"]);
+    const later = await port.saveGovernanceThread("key", [entry("new")]);
+    assert.equal(later.success, true);
+  });
+
+  it("keeps an older thread with the first cache owner", async () => {
+    const cache = new IDBSavedProjectsAdapter();
+    await cache.setCacheOwner(ALICE);
+    await cache.setCacheOwner(BOB); // the second sign-in loads projects
+    const threads = threadsSetup().threads;
+    threads.set("unsaved-old", [entry("alice")]);
+    const inner = {
+      loadGovernanceThread: async (key: string) => ({
+        success: true as const,
+        value: threads.get(key) ?? [],
+      }),
+    } as unknown as ChatPersistencePort;
+    const port = new OwnerCheckedChatPersistence(
+      inner,
+      () => cache.getFirstCacheOwner(),
+      userId,
+    );
+    user = BOB;
+    assert.deepEqual(await read(port, "unsaved-old"), []);
+    user = ALICE;
+    assert.deepEqual(await read(port, "unsaved-old"), ["alice"]);
   });
 
   it("checks an older thread against the saved-projects cache owner", async () => {

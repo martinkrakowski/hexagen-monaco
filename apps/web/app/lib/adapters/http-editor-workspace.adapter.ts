@@ -210,6 +210,8 @@ export class CachedEditorWorkspaceAdapter
 
   /** The last user id the session gave this tab; used for writes only. */
   private lastUserId: string | null = null;
+  /** ids whose browser copy a load withheld: no save until a load shows it. */
+  private readonly withheld = new Set<string>();
 
   constructor(
     private readonly cache: EditorWorkspaceCachePort,
@@ -290,9 +292,9 @@ export class CachedEditorWorkspaceAdapter
     sessionId: string,
     epochAtStart: number,
   ): Promise<Result<PersistedEditorWorkspace | null, PersistenceError>> {
-    if (await this.cacheStampedForOther(sessionId)) {
-      return this.loadServerCopyOnly(sessionId);
-    }
+    const access = await this.cacheAccess(sessionId);
+    if (access !== "open") return this.loadWithheld(sessionId, access);
+    this.withheld.delete(sessionId);
     if (this.tenantIdSource() !== null) {
       return this.cache.loadWorkspace(sessionId);
     }
@@ -311,24 +313,29 @@ export class CachedEditorWorkspaceAdapter
     }
     const result = await this.loadFromRemote(sessionId, userId, epochAtStart);
     // Asked again: the server may have refused the session during the load.
-    if (
-      result.success &&
-      result.value !== null &&
-      (await this.cacheStampedForOther(sessionId))
-    ) {
-      return this.loadServerCopyOnly(sessionId);
+    if (result.success && result.value !== null) {
+      const after = await this.cacheAccess(sessionId);
+      if (after !== "open") return this.loadWithheld(sessionId, after);
     }
     return result;
   }
 
-  /** True when the browser copy carries an owner other than the current user. */
-  private async cacheStampedForOther(sessionId: string): Promise<boolean> {
+  /**
+   * Whether the current user may read the browser copy: it has no owner or is
+   * theirs ("open"), it is someone else's, or nobody can be confirmed.
+   */
+  private async cacheAccess(
+    sessionId: string,
+  ): Promise<"open" | "other" | "unverified"> {
     const stamp = await this.cache.getLiftStamp(sessionId);
-    return stamp !== null && stamp.ownerId !== (await this.userIdSource());
+    if (stamp === null) return "open";
+    const userId = await this.userIdSource();
+    if (userId === null) return "unverified";
+    return stamp.ownerId === userId ? "open" : "other";
   }
 
   /**
-   * The same for a write. The content to write is what this tab already holds,
+   * Whether a write or a discard must leave the browser copy alone. The content to write is what this tab already holds,
    * so a session that has since ended still counts as its last user.
    */
   private async cacheClosedToWrites(sessionId: string): Promise<boolean> {
@@ -342,19 +349,30 @@ export class CachedEditorWorkspaceAdapter
   private async loadCacheChecked(
     sessionId: string,
   ): Promise<Result<PersistedEditorWorkspace | null, PersistenceError>> {
-    if (await this.cacheStampedForOther(sessionId)) {
-      return { success: true, value: null };
-    }
+    const access = await this.cacheAccess(sessionId);
+    if (access !== "open") return this.loadWithheld(sessionId, access);
     return this.cache.loadWorkspace(sessionId);
   }
 
   /**
-   * For a browser copy that is not the current user's: their server copy, or
-   * nothing. The browser copy and its stamp are neither read nor written.
+   * The load of a browser copy that stays unread. With nobody confirmed it
+   * fails, as the caller may be its owner; for another user it answers their
+   * server copy or nothing. The browser copy and its stamp are not written.
    */
-  private async loadServerCopyOnly(
+  private async loadWithheld(
     sessionId: string,
+    access: "other" | "unverified",
   ): Promise<Result<PersistedEditorWorkspace | null, PersistenceError>> {
+    this.withheld.add(sessionId);
+    if (access === "unverified") {
+      return {
+        success: false,
+        error: {
+          kind: "Unknown",
+          message: `workspace ${sessionId}: the sign-in could not be confirmed; load it again before saving`,
+        },
+      };
+    }
     const none = { success: true as const, value: null };
     const userId = await this.userIdSource();
     if (
@@ -1623,12 +1641,15 @@ export class CachedEditorWorkspaceAdapter
     const refused = this.saveRefusedByResolve(sessionId);
     if (refused !== null) return refused;
     const replacementsAtStart = this.replacements.get(sessionId) ?? 0;
-    if (await this.cacheClosedToWrites(sessionId)) {
+    if (
+      this.withheld.has(sessionId) ||
+      (await this.cacheClosedToWrites(sessionId))
+    ) {
       return {
         success: false,
         error: {
           kind: "Unknown",
-          message: `workspace ${sessionId}: the copy in this browser belongs to another sign-in; nothing was saved`,
+          message: `workspace ${sessionId}: the copy in this browser was not opened for this sign-in; nothing was saved`,
         },
       };
     }
@@ -2026,6 +2047,12 @@ export class CachedEditorWorkspaceAdapter
       }
       // A discarded workspace has nothing left to reload.
       this.reloadRequired.delete(sessionId);
+
+      // A copy that is not this user's stays, with its stamp.
+      if (await this.cacheClosedToWrites(sessionId)) {
+        return { success: true, value: undefined };
+      }
+      this.withheld.delete(sessionId);
 
       // AM1: org tenant → cache only.
       if (this.tenantIdSource() !== null) {

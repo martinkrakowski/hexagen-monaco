@@ -250,7 +250,7 @@ export const wireDependencies = (): {
   // Chat Persistence → IndexedDB adapter
   const chatPersistence = new OwnerCheckedChatPersistence(
     new IDBChatPersistenceAdapter(),
-    () => localSavedProjects.getCacheOwner(),
+    () => localSavedProjects.getFirstCacheOwner(),
   );
   registry.set(
     PORT_NAMES.CHAT_PERSISTENCE,

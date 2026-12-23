@@ -1,5 +1,7 @@
 # Jev decision advice in HexaGen Monaco
 
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #879 (J0, J1a), #881 (J1b), #882 (J1c), #883 (J2), #880 (J4), #884 and #885 (J5a), #886 (J5b) and #887 (J6). Context-type advice is off unless `JEV_CONTEXT_TYPE_MODE` is set (`apps/web/app/lib/wire.server.ts`). The runbook from J6 is archived.
+
 _Date: 2026-10-16 · Status: revision 2.4, after the Grok and Fable reviews · Owner request: "Write up a plan to
 implement Jev within hexagen-monaco." This builds on the fleet-v2 decision port (fleet-v2
 `docs/planning/2026-10-16_decision-port.md`). Its live trial showed Jev is cheap and safe to call, but worth

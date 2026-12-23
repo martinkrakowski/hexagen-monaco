@@ -4,23 +4,25 @@ import {
   GenerateWithAiFlowUseCase,
   type GenerateWithAiFlowCallbacks,
 } from "../../../src/application/use-cases/generate-with-ai-flow.use-case";
-import type { ClientManifestGenerationUseCase } from "../../../src/application/use-cases/client-manifest-generation.use-case";
-import type { ManifestTopologyDraft } from "@hexagen/agentic-interaction";
+import type {
+  ClientManifestGenerationAdaptersPhaseResult,
+  ClientManifestGenerationPort,
+  ClientManifestGenerationResult,
+} from "../../../src/application/ports/in/client-manifest-generation.port";
+import type { ClarificationTrigger } from "@hexagen/agentic-interaction";
+
+type FlowUseCase = ClientManifestGenerationPort;
 
 function createMockUseCase(
   overrides: Partial<{
-    generateTopologyResult:
-      | { ok: true; topology: ManifestTopologyDraft }
-      | { ok: false; error: string };
-    extractAdaptersResult:
-      | { ok: true; draft: unknown; diagnostics: unknown[] }
-      | { ok: false; error: string };
-    renderManifestResult: { yaml: string; diagnostics: unknown[] };
-    checkClarificationTriggersResult: unknown[];
+    generateTopologyResult: ClientManifestGenerationResult;
+    extractAdaptersResult: ClientManifestGenerationAdaptersPhaseResult;
+    renderManifestResult: Awaited<ReturnType<FlowUseCase["renderManifest"]>>;
+    checkClarificationTriggersResult: ClarificationTrigger[];
   }>,
-): ClientManifestGenerationUseCase {
+): ClientManifestGenerationPort {
   return {
-    generateTopology: vi.fn(
+    generateTopology: vi.fn<FlowUseCase["generateTopology"]>(
       async () =>
         overrides.generateTopologyResult ?? {
           ok: true,
@@ -28,27 +30,31 @@ function createMockUseCase(
             workspace: { name: "test", description: "test" },
             boundedContexts: [],
           },
+          warnings: [],
         },
     ),
-    extractAdapters: vi.fn(
+    extractAdapters: vi.fn<FlowUseCase["extractAdapters"]>(
       async () =>
         overrides.extractAdaptersResult ?? {
           ok: true,
-          draft: {},
+          draft: {
+            workspace: { name: "test", description: "test" },
+            boundedContexts: [],
+          },
           diagnostics: [],
         },
     ),
-    renderManifest: vi.fn(
+    renderManifest: vi.fn<FlowUseCase["renderManifest"]>(
       async () =>
         overrides.renderManifestResult ?? {
           yaml: "test: yaml",
           diagnostics: [],
         },
     ),
-    checkClarificationTriggers: vi.fn(
-      () => overrides.checkClarificationTriggersResult ?? [],
-    ),
-  } satisfies ClientManifestGenerationUseCase;
+    checkClarificationTriggers: vi.fn<
+      FlowUseCase["checkClarificationTriggers"]
+    >(() => overrides.checkClarificationTriggersResult ?? []),
+  };
 }
 
 describe("GenerateWithAiFlowUseCase", () => {
@@ -80,7 +86,7 @@ describe("GenerateWithAiFlowUseCase", () => {
     const mockUseCase = createMockUseCase({
       checkClarificationTriggersResult: [
         {
-          type: "missing_port",
+          type: "no-inbound-ports",
           contextName: "TestCtx",
           message: "Port missing",
         },

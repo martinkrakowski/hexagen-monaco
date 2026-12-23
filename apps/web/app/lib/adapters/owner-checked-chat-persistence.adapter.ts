@@ -11,19 +11,23 @@ const THREAD_OWNER_PREFIX = "hexagen:governance-owner:";
 /** Recorded for a thread written with nobody signed in. */
 const NO_OWNER = "";
 
-const failure = (): { success: false; error: Error } => ({
+const failure = (
+  message = "this thread belongs to another sign-in",
+): { success: false; error: Error } => ({
   success: false,
-  error: new Error("this thread belongs to another sign-in"),
+  error: new Error(message),
 });
 
 /**
  * Checks the owner of a governance thread before the browser copy is read or
- * replaced. A thread from before owners were recorded counts as the owner of
- * the saved-projects cache. Chat history and project purges pass through.
+ * replaced. A thread from before owners were recorded counts as the first owner
+ * of the saved-projects cache. Chat history and project purges pass through.
+ * A thread whose load was withheld takes no save until a load shows it.
  */
 export class OwnerCheckedChatPersistence implements ChatPersistencePort {
   /** The last user id the session gave this tab; used for writes only. */
   private lastUserId: string | null = null;
+  private readonly withheld = new Set<string>();
 
   constructor(
     private readonly inner: ChatPersistencePort,
@@ -54,8 +58,16 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
   ): Promise<Result<GovernanceEntry[]>> {
     try {
       const userId = await this.currentUser();
-      if (!(await this.isOpenTo(contextKey, userId))) {
-        return { success: true, value: [] };
+      if (await this.isOpenTo(contextKey, userId)) {
+        this.withheld.delete(contextKey);
+      } else {
+        const stored = await this.inner.loadGovernanceThread(contextKey);
+        if (stored.success && stored.value.length === 0) return stored;
+        this.withheld.add(contextKey);
+        // Unconfirmed is not empty: the caller may be the owner.
+        return userId === null
+          ? failure("the sign-in could not be confirmed")
+          : { success: true, value: [] };
       }
     } catch (cause) {
       return { success: false, error: cause };
@@ -69,7 +81,12 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
   ): Promise<Result<void>> {
     try {
       const writer = (await this.currentUser()) ?? this.lastUserId;
-      if (await this.holdsOthersThread(contextKey, writer)) return failure();
+      if (
+        this.withheld.has(contextKey) ||
+        (await this.holdsOthersThread(contextKey, writer))
+      ) {
+        return failure();
+      }
       // Recorded before the entries, so that they are never there without it.
       await set(THREAD_OWNER_PREFIX + contextKey, writer ?? NO_OWNER);
     } catch (cause) {
