@@ -153,6 +153,34 @@ describe("parseScanFrame", () => {
     expect(parseScanFrame(line({ type: "stage-start" }))).toBeNull();
   });
 
+  it("drops keys it does not know, at every level of a frame", () => {
+    const finding = { rule: "r", file: "f", specifier: "s", message: "m" };
+    const buckets = { fresh: [finding], baselined: [], stale: [], expired: [] };
+    const result = doneResult({ findings: { collected: true, ...buckets } });
+    const extended = doneResult({
+      later: 1,
+      findings: {
+        collected: true,
+        ...buckets,
+        fresh: [{ ...finding, later: 1 }],
+        later: 1,
+      },
+    });
+    expect(
+      parseScanFrame(line({ type: "done", result: extended, later: 1 })),
+    ).toStrictEqual({ kind: "done", outcome: result, runId: RUN_ID });
+  });
+
+  it("refuses a frame with a reserved key", () => {
+    const good = line({ type: "done", result: doneResult() });
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      expect(parseScanFrame(`{"${key}":1,${good.slice(1)}`)).toBeNull();
+      expect(
+        parseScanFrame(good.replace('"verdict"', `"${key}":{},"verdict"`)),
+      ).toBeNull();
+    }
+  });
+
   it("keeps an unrecognised error code as `unknown` WITHOUT losing it", () => {
     const frame = parseScanFrame(
       line({ type: "error", code: "teapot", message: "?" }),
@@ -260,9 +288,11 @@ describe("isScanErrorCode / isProjectScanResponse", () => {
     const text = (length: number) => "x".repeat(length);
     const accepts = (fresh: unknown[]) =>
       isProjectScanResponse(doneResult({ findings: { ...collected, fresh } }));
-    // `expired` already holds one.
-    expect(accepts(Array(MAX_SCAN_FINDINGS - 1).fill(finding))).toBe(true);
-    expect(accepts(Array(MAX_SCAN_FINDINGS).fill(finding))).toBe(false);
+    // `expired` holds one: the same finding is counted once, another one is not.
+    expect(accepts(Array(MAX_SCAN_FINDINGS).fill(finding))).toBe(true);
+    const other = { ...finding, specifier: "node:path" };
+    expect(accepts(Array(MAX_SCAN_FINDINGS - 1).fill(other))).toBe(true);
+    expect(accepts(Array(MAX_SCAN_FINDINGS).fill(other))).toBe(false);
     const key = MAX_SCAN_FINDING_KEY_CHARS;
     expect(accepts([{ ...finding, file: text(key) }])).toBe(true);
     expect(accepts([{ ...finding, file: text(key + 1) }])).toBe(false);

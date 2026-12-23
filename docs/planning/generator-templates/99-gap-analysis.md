@@ -4,6 +4,17 @@
 **Status:** Reconnaissance for the template-content expansion + the test-scaffolding policy decision (the gate before building net-new templates like the MCP family).
 **Source:** inventory of `packages/template-engine/templates/` (44 real templates, excl. `__example__`) against the numbered plan docs + `JOB-INDEX.md`, plus a depth scan (emitted files / tests / env / error-handling per template).
 
+> **Correction (2026-12-23, checked at 0.20.0).** Three statements below no longer hold.
+>
+> - `mcp-server` and `mcp-server-http` exist: #226 and #227 added
+>   `packages/template-engine/templates/mcp-server/` and `packages/template-engine/templates/mcp-server-http/`.
+> - "0 of 44 templates emit test scaffolding" is now 2 of 47: `mcp-server` emits two test files and
+>   `mcp-server-http` three. The other 45 emit none.
+> - The `--with-tests` decision is built: `hexagen add` leaves out `*.test.*` and `*.spec.*` files unless the
+>   flag is given (#226, #376).
+>
+> The text below is kept as written on 2026-06-04.
+
 ## Gap buckets
 
 ### Planned-but-missing (design doc exists, no template implementation)

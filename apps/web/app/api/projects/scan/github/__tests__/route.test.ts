@@ -4,8 +4,13 @@ import { NextRequest } from "next/server";
 import { ANON_SESSION_COOKIE } from "../../../../../../lib/anon-session";
 import { getQuotaStore, QUOTA_LIMITS } from "../../../../../../lib/quota-store";
 import { GITHUB_SCAN_ENV_VAR } from "@/lib/project-scan/clone";
-import { MAX_SCAN_LAYOUT_EXCERPT_CHARS } from "@/lib/project-scan/limits";
+import {
+  MAX_SCAN_LAYOUT_EXCERPT_CHARS,
+  MAX_SCAN_REPORT_CHARS,
+} from "@/lib/project-scan/limits";
+import { scanChildEnv } from "@/lib/project-scan/scan-child";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
+import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
 import { readDetectedPackages } from "../../../../../../features/brownfield/BrownfieldFlow/scan-artifacts";
 import { validateLayoutRows } from "../../../../../../features/brownfield/LayoutRatify/layout-draft";
 import { isProjectScanResponse } from "../../../../../../features/brownfield/ScanProgress/scan-stream";
@@ -18,6 +23,9 @@ const cloneRepository = vi.hoisted(() => vi.fn());
 const preflightRepository = vi.hoisted(() => vi.fn());
 const cleanup = vi.hoisted(() => vi.fn(async () => {}));
 const resolveHexagenBin = vi.hoisted(() => vi.fn(() => null as string | null));
+const removeInstalledPackages = vi.hoisted(() =>
+  vi.fn(async (_scanDir: string) => {}),
+);
 const execFileMock = vi.hoisted(() =>
   vi.fn(
     (
@@ -66,6 +74,12 @@ vi.mock("@/lib/project-scan/hexagen-bin", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/project-scan/hexagen-bin")>();
   return { ...actual, resolveHexagenBin };
+});
+
+vi.mock("@/lib/project-scan/scan-child", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/project-scan/scan-child")>();
+  return { ...actual, removeInstalledPackages };
 });
 
 vi.mock("@/lib/monorepo-root", () => ({
@@ -454,6 +468,39 @@ describe("NDJSON stream", () => {
     );
   });
 
+  it("prepares the clone and starts the CLI in a fixed environment", async () => {
+    resolveHexagenBin.mockReturnValue("/opt/hexagen/bin/hexagen");
+    execFileMock.mockClear();
+    removeInstalledPackages.mockClear();
+
+    await frames(await postJson(VALID_BODY, { sid: freshSid() }));
+
+    const repoDir = "/tmp/hexagen-clone-test/repo";
+    assert.deepEqual(removeInstalledPackages.mock.calls, [[repoDir]]);
+    assert.equal(execFileMock.mock.calls.length, 1);
+    const options = execFileMock.mock.calls[0]![2] as { env: unknown };
+    assert.deepEqual(options.env, scanChildEnv(repoDir));
+    assert.ok(
+      removeInstalledPackages.mock.invocationCallOrder[0]! <
+        execFileMock.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("does not start the CLI when the clone cannot be prepared", async () => {
+    resolveHexagenBin.mockReturnValue("/opt/hexagen/bin/hexagen");
+    execFileMock.mockClear();
+    removeInstalledPackages.mockRejectedValueOnce(new Error("EACCES"));
+
+    const parsed = await frames(
+      await postJson(VALID_BODY, { sid: freshSid() }),
+    );
+
+    const last = parsed[parsed.length - 1];
+    assert.equal(last.type, "error");
+    assert.equal(last.code, "scan_could_not_run");
+    assert.equal(execFileMock.mock.calls.length, 0);
+  });
+
   describe("the findings list", () => {
     const REPO_DIR = "/tmp/hexagen-clone-test/repo";
     const FINDING = {
@@ -557,6 +604,33 @@ describe("NDJSON stream", () => {
       });
       assert.equal(result.verdict, "violations");
       assert.equal(result.findings?.collected, false);
+    });
+
+    it("names the project folder in every text, not the working folder", async () => {
+      const lint = `${resolveInstallationRoot()}/node_modules/.bin/hexagen-lint`;
+      // The limit falls inside the second mention of the folder.
+      const filler = "R".repeat(MAX_SCAN_REPORT_CHARS - 55);
+      const result = await scanWith({
+        layout: `# ${REPO_DIR}/package.json\n`,
+        reportMarkdown: `Workspace: ${REPO_DIR}\n${filler} ${REPO_DIR}`,
+        error: `Command failed: ${lint}`,
+        findings: {
+          collected: true,
+          ...NO_ENTRIES,
+          fresh: [{ ...FINDING, message: `read by ${lint}` }],
+        },
+      });
+
+      assert.equal(result.layoutExcerpt, "# ./package.json\n");
+      assert.equal(result.reportMarkdown, `Workspace: .\n${filler} .`);
+      assert.equal(
+        result.errorMessage,
+        "Command failed: ./node_modules/.bin/hexagen-lint",
+      );
+      const sent = JSON.stringify(result);
+      assert.equal(sent.includes("hexagen-clone"), false);
+      assert.equal(sent.includes("/tmp"), false);
+      assert.equal(sent.includes(resolveInstallationRoot()), false);
     });
 
     it("says whether the layout was cut", async () => {

@@ -12,6 +12,7 @@ import {
   parseOAuthScopesHeader,
   WORKFLOW_SCOPE,
 } from "./github-git-data.client.js";
+import { describeInvalidTarget, isValidFilePath } from "./github-names.js";
 
 interface FileEntry {
   path: string;
@@ -23,6 +24,11 @@ interface FileEntry {
  * GitHub exporter adapter (relocated from project-generation for
  * infrastructure plane + sharing Git Data client with commit path).
  * Implements the ProjectExporterPort consumed by project-generation use cases.
+ *
+ * A repository created by this export receives the scaffold on its default
+ * branch. A repository that was already there receives it on a new branch that
+ * starts from the default branch and keeps its files. With
+ * `existingRepository` set, a repository is never created.
  */
 export class GitHubExporterAdapter implements ProjectExporterPort {
   async export(
@@ -38,8 +44,18 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
         };
       }
 
-      const { token, owner, repoName, isPrivate, commitMessage } =
-        config.github;
+      const {
+        token,
+        owner,
+        repoName,
+        isPrivate,
+        commitMessage,
+        existingRepository,
+      } = config.github;
+      const problem = describeInvalidTarget({ owner, repo: repoName });
+      if (problem) {
+        throw new GitHubApiError(400, problem, "invalid-target");
+      }
       const client = new GitHubGitDataClient();
 
       // Resolve the authenticated user once; the same response carries the
@@ -52,20 +68,28 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
       const { login: authedLogin, scopes } =
         await this.getAuthenticatedUser(token);
 
-      // createRepo returns the repo's default branch. GitHub initializes an
+      // createRepo returns the repo's default branch and whether it made the
+      // repo. GitHub initializes an
       // auto_init repo on the account/org default branch, which is not
       // guaranteed to be "main"; targeting the wrong branch would push the
       // scaffold to an orphan "main" while the default branch shows only the
       // auto-init commit. createRepo throws on a real failure (caught below).
-      const defaultBranch = await this.createRepo(
-        token,
-        owner,
-        repoName,
-        isPrivate,
-        authedLogin,
-      );
-
+      // Read and check the files first, so a refused path leaves GitHub as it was.
       const allFiles = await this.readFiles(sourceDirectory);
+      if (!allFiles.every((f) => isValidFilePath(f.path))) {
+        throw new GitHubApiError(400, "Invalid file path", "invalid-target");
+      }
+
+      const { defaultBranch, created } = existingRepository
+        ? {
+            defaultBranch: await this.getLinkedDefaultBranch(
+              token,
+              owner,
+              repoName,
+            ),
+            created: false,
+          }
+        : await this.createRepo(token, owner, repoName, isPrivate, authedLogin);
 
       // Proactive degrade: when scopes are KNOWN to lack `workflow`, GitHub
       // would reject the whole tree over the injected CI workflow. The user's
@@ -105,19 +129,36 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
         type: "blob",
         sha: f.sha!,
       }));
+      const readHead = () =>
+        client.getBranchHeadSha(token, owner, repoName, defaultBranch);
+
+      // An existing repo's tree is built on top of its current one.
+      let parentSha = created ? null : await readHead();
+      let baseTree: string | undefined;
+      if (parentSha) {
+        baseTree = await client.getCommitTreeSha(
+          token,
+          owner,
+          repoName,
+          parentSha,
+        );
+        if (!baseTree) {
+          throw new GitHubApiError(
+            502,
+            "Could not read the files of the existing repository",
+          );
+        }
+      }
+
       const treeSha = await client.createTree(
         token,
         owner,
         repoName,
         treeEntries,
+        baseTree,
       );
 
-      const parentSha = await client.getBranchHeadSha(
-        token,
-        owner,
-        repoName,
-        defaultBranch,
-      );
+      if (created) parentSha = await readHead();
 
       const commitSha = await client.createCommit(
         token,
@@ -133,19 +174,33 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
         parentSha ? [parentSha] : [],
       );
 
+      const useNewBranch = !created && parentSha !== null;
+      const branch = useNewBranch
+        ? `hexagen-publish-${commitSha.slice(0, 12)}`
+        : defaultBranch;
+
       await client.upsertRef(
         token,
         owner,
         repoName,
-        defaultBranch,
+        branch,
         commitSha,
-        parentSha !== null,
+        !useNewBranch && parentSha !== null,
       );
+
+      const repoUrl = `https://github.com/${owner}/${repoName}`;
+      if (useNewBranch) {
+        warnings.unshift(
+          `${owner}/${repoName} already existed, so the project was published ` +
+            `to the new branch '${branch}'. Merge it into '${defaultBranch}' ` +
+            "when you are ready.",
+        );
+      }
 
       return {
         success: true,
-        destinationUrl: `https://github.com/${owner}/${repoName}`,
-        defaultBranch,
+        destinationUrl: useNewBranch ? `${repoUrl}/tree/${branch}` : repoUrl,
+        defaultBranch: branch,
         ...(warnings.length > 0 ? { warnings } : {}),
       };
     } catch (err) {
@@ -166,7 +221,7 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
 
   /**
    * Create the target repo (idempotent on "already exists") and return its
-   * default branch. Throws GitHubApiError on a real failure.
+   * default branch, with `created: false` when it was already there. Throws GitHubApiError on a real failure.
    */
   private async createRepo(
     token: string,
@@ -174,7 +229,7 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
     repoName: string,
     isPrivate: boolean,
     authedLogin: string,
-  ): Promise<string> {
+  ): Promise<{ defaultBranch: string; created: boolean }> {
     // Inline minimal request to keep test mocks (which spy on global fetch + expect json error shape) happy.
     const base = "https://api.github.com";
     // POST /user/repos always creates under the authenticated user and ignores
@@ -207,18 +262,43 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
     });
     if (r.ok) {
       const repo = (await r.json()) as { default_branch?: string };
-      return repo.default_branch || "main";
+      return { defaultBranch: repo.default_branch || "main", created: true };
     }
     const error = await r.json().catch(() => ({}));
     const msg = JSON.stringify(error);
     // Repo already exists (re-publish) — read its current default branch.
     if (msg.includes("already exists")) {
-      return this.getDefaultBranch(token, owner, repoName);
+      return {
+        defaultBranch: await this.getDefaultBranch(token, owner, repoName),
+        created: false,
+      };
     }
     throw new GitHubApiError(
       r.status,
       `GitHub API error (${r.status}): ${msg}`,
     );
+  }
+
+  /** The default branch of a repository that has to be there already. */
+  private async getLinkedDefaultBranch(
+    token: string,
+    owner: string,
+    repoName: string,
+  ): Promise<string> {
+    try {
+      return await this.getDefaultBranch(token, owner, repoName);
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.status === 404) {
+        throw new GitHubApiError(
+          404,
+          `${owner}/${repoName} was not found, so nothing was published. To ` +
+            "publish somewhere else, open the publish settings and choose a " +
+            "new repository.",
+          "repository-not-found",
+        );
+      }
+      throw err;
+    }
   }
 
   /** Read an existing repo's default branch. */

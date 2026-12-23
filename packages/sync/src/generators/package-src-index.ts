@@ -8,6 +8,7 @@ import {
   type GeneratorResult,
 } from "../results.js";
 import { isInScope, safeWriteFileAtomic } from "../fs-utils.js";
+import { mkdirInside } from "../path-containment.js";
 import { GENERATED_MARKER } from "./barrels/utils.js";
 
 /**
@@ -47,7 +48,7 @@ export async function ensurePackageSrcIndex(
   }
 
   if (!config.dryRun) {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await mkdirInside(config.workspaceRoot, path.dirname(filePath));
   }
 
   const status = await safeWriteFileAtomic(

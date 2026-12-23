@@ -26,8 +26,9 @@ export const MAX_SCAN_REPORT_CHARS = 32_000;
 export const MAX_SCAN_ERROR_CHARS = 8_000;
 
 /**
- * Findings a browser is asked to review, all four buckets together. Every one
- * is a row with its own fields; past this the CLI is the better tool.
+ * Findings a browser is asked to review, all four buckets together, each
+ * finding once. Every one is a row with its own fields; past this the CLI is
+ * the better tool.
  */
 export const MAX_SCAN_FINDINGS = 500;
 /**

@@ -56,10 +56,6 @@ import {
   IDBGenerationResultAdapter,
   MigrationOrchestrator,
   PersistenceDomainRegistry,
-  SavedProjectsMigrationStep,
-  SavedProjectsV3MigrationStep,
-  SavedProjectsV4MigrationStep,
-  EditorWorkspaceMigrationStep,
   RemoveUnusedSecretKeysStep,
 } from "@hexagen/web-driver";
 import { IDBWizardDraftAdapter } from "./adapters/idb-wizard-draft.adapter";
@@ -75,7 +71,7 @@ import {
 } from "./adapters/http-editor-workspace.adapter";
 import { HttpOwnerDocumentAdapter } from "./adapters/http-owner-document.adapter";
 import { IDBGovernanceSyncStore } from "./adapters/idb-governance-sync.store";
-import { CachedGovernanceThreadsAdapter } from "./adapters/cached-governance-threads.adapter";
+import { ownerCheckedGovernanceThreads } from "./adapters/owner-checked-governance-threads";
 import type { StorageQuotaMonitor } from "@hexagen/web-driver";
 import { getStorageQuotaMonitor as createStorageQuotaMonitor } from "@hexagen/web-driver";
 import {
@@ -99,6 +95,8 @@ import {
 } from "@hexagen/agentic-interaction";
 import { InMemoryTransactionManager } from "@hexagen/transaction-system";
 
+import { BrowserProjectsAdapter } from "./adapters/browser-projects.adapter";
+import { CopyBrowserProjectsUseCase } from "./use-cases/copy-browser-projects.use-case";
 import {
   createWebLogger,
   createEventBus,
@@ -251,12 +249,18 @@ export const wireDependencies = (): {
 
   // Chat Persistence → chat history in IndexedDB only; governance threads of a
   // saved project on the server, with IndexedDB as their cache
-  const chatPersistence = new CachedGovernanceThreadsAdapter(
-    new IDBChatPersistenceAdapter(),
-    new IDBGovernanceSyncStore(),
-    new HttpOwnerDocumentAdapter("governance", undefined, undefined, true),
-    createWebLogger(),
-  );
+  const chatPersistence = ownerCheckedGovernanceThreads({
+    browser: new IDBChatPersistenceAdapter(),
+    fallbackOwner: () => localSavedProjects.getFirstCacheOwner(),
+    stamps: new IDBGovernanceSyncStore(),
+    documents: new HttpOwnerDocumentAdapter(
+      "governance",
+      undefined,
+      undefined,
+      true,
+    ),
+    logger: createWebLogger(),
+  });
   registry.set(
     PORT_NAMES.CHAT_PERSISTENCE,
     chatPersistence satisfies ChatPersistencePort,
@@ -275,12 +279,11 @@ export const wireDependencies = (): {
     domainRegistry satisfies PersistenceDomainRegistryPort,
   );
 
-  // Migration orchestrator → runs pending LS→IDB migrations on boot
+  // Migration orchestrator → runs pending browser-storage steps on boot.
+  // Projects and workspaces are not among them: the server holds them, and what
+  // an earlier version left in localStorage is copied only when the user says
+  // so (getCopyBrowserProjects).
   const migrationOrchestrator = new MigrationOrchestrator([
-    new SavedProjectsMigrationStep(savedProjectsAdapter, domainRegistry),
-    new SavedProjectsV3MigrationStep(savedProjectsAdapter),
-    new SavedProjectsV4MigrationStep(savedProjectsAdapter),
-    new EditorWorkspaceMigrationStep(localEditorWorkspace, domainRegistry),
     new RemoveUnusedSecretKeysStep(),
   ]);
   void migrationOrchestrator
@@ -425,6 +428,18 @@ export const getCanvasLayoutPersistence = () =>
 export const getSavedProjectsPersistence = () =>
   dependencies.get<SavedProjectsPersistencePort>(
     PORT_NAMES.SAVED_PROJECTS_PERSISTENCE,
+  );
+
+/**
+ * Always the user's own list, whichever tenant is active: the projects an
+ * earlier version kept in the browser never belonged to an organisation.
+ */
+export const getCopyBrowserProjects = () =>
+  new CopyBrowserProjectsUseCase(
+    new BrowserProjectsAdapter(getLogger()),
+    new HttpSavedProjectsAdapter(undefined, () => null),
+    (ownerId) => new HttpSavedProjectsAdapter(undefined, () => ownerId),
+    new HttpEditorWorkspaceAdapter(),
   );
 
 export const getGenerationResultPersistence = () =>

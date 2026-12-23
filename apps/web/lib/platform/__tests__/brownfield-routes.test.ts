@@ -9,6 +9,8 @@ import { createPlatformStore, type PlatformStore } from "../store";
 // The real sqlite store (in memory) and the real guard run; only the session
 // and the routes' own downstream collaborators are mocked.
 let store: PlatformStore;
+// The routes are switched off in the app; these suites cover what they do when on.
+vi.mock("@/lib/architecture-edit", () => ({ ARCHITECTURE_EDIT_ENABLED: true }));
 vi.mock("next-auth/jwt", () => ({ getToken: vi.fn() }));
 vi.mock("../store", async () => {
   const actual = await vi.importActual<typeof import("../store")>("../store");

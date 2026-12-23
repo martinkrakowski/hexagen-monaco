@@ -33,6 +33,7 @@ export type RepositoryWriterError =
   | { readonly code: "rate-limit"; readonly message: string }
   | { readonly code: "network"; readonly message: string }
   | { readonly code: "workflow-scope-missing"; readonly message: string }
+  | { readonly code: "invalid-target"; readonly message: string }
   | { readonly code: "unknown"; readonly message: string };
 
 /**

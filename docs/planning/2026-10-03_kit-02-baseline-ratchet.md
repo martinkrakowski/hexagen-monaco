@@ -1,7 +1,7 @@
 # Kit plan 2: baseline and ratchet for a client repo
 
 **Date:** 2026-10-03
-**Status:** plan, mostly shipped. Checked against `origin/main` at `951acf1d`, then re-read against the six-plan review and the owner's decisions of 2026-10-02.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #756 (lane 2A, `hexagen contract check --base <ref>` with `--allow-growth`, `packages/sync/src/commands/contract/growth.ts`). It shipped as a flag, not as a separate subcommand (§10). Nothing is left. Earlier status: plan, mostly shipped. Checked against `origin/main` at `951acf1d`, then re-read against the six-plan review and the owner's decisions of 2026-10-02.
 **Kernel object written:** Manifest side of the contract (`.hexagen/contract.json`, `knownViolations`). Writes no Grant or Trace.
 **Type of output:** audit, command spec for the missing guard, acceptance tests.
 

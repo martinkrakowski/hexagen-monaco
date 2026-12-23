@@ -1,7 +1,7 @@
 # Kit plan 4: grant lifecycle commands
 
 **Date:** 2026-10-03
-**Status:** plan, mostly shipped, with the review applied. Checked against `origin/main` at `951acf1d`. One command is missing.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #754 (lane 4A, `packages/sync/src/commands/shared/grant-enumerator.ts`) and #757 (lane 4B, `hexagen grant list`, and `extraPaths` removed from `docs/kernel/GRANT.md`). Nothing is left. Earlier status: plan, mostly shipped, with the review applied. Checked against `origin/main` at `951acf1d`. One command is missing.
 **Kernel object written:** Grant (read-only listing; no change to the object).
 **Type of output:** command spec and acceptance tests.
 

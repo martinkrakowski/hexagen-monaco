@@ -1,6 +1,8 @@
 # Brownfield Ingestion Plan (HXO20)
 
-Status: plan · Date: 2026-11-30 · Tier 0 slice of the ontology package plan
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #966 (HXO21, `packages/ontology/src/core/SqlDdlReader.ts`) and #967 (HXO22, the SCIP import-edge extractor in `packages/sync/src/commands/observe/imports/`), then #978 (HXO27, extractor coverage). Python is the only language besides TypeScript with an extractor.
+
+Earlier status: plan · Date: 2026-11-30 · Tier 0 slice of the ontology package plan
 (`docs/planning/2026-11-28_ontology-package-plan.md`, slice `HXO20`, decisions
 `D9`–`D11`). It builds on the offline discovery inputs plan
 (`docs/planning/2026-11-29_offline-discovery-inputs-plan.md`, decisions

@@ -87,6 +87,11 @@ export class CachedGovernanceThreadsAdapter
       string | null
     > = defaultUserIdSource,
     private readonly userIdTimeoutMs: number = REMOTE_REQUEST_TIMEOUT_MS,
+    /** Removes a synced copy whoever wrote it, when another user signs in. */
+    private readonly removeCopy: (
+      contextKey: string,
+    ) => Promise<Result<void>> = (contextKey) =>
+      cache.clearGovernanceThread(contextKey),
   ) {}
 
   loadChatHistory(): Promise<Result<ChatMessage[]>> {
@@ -611,7 +616,7 @@ export class CachedGovernanceThreadsAdapter
         ) {
           return;
         }
-        const cleared = await this.cache.clearGovernanceThread(contextKey);
+        const cleared = await this.removeCopy(contextKey);
         if (!cleared.success) return;
         this.shown.delete(contextKey);
         await this.setStamp(contextKey, null);

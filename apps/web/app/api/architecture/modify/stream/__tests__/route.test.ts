@@ -2,6 +2,8 @@ import { describe, it, vi, beforeEach, afterEach } from "vitest";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 
+// The routes are switched off in the app; these suites cover what they do when on.
+vi.mock("@/lib/architecture-edit", () => ({ ARCHITECTURE_EDIT_ENABLED: true }));
 vi.mock("@/lib/wire.server", async () => {
   // Re-export the REAL error class so the route's `instanceof` narrowing (400
   // path-traversal vs 500 missing-anchor) matches instances thrown in tests.

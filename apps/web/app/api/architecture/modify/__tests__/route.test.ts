@@ -2,6 +2,8 @@ import { describe, it, vi, beforeEach, afterEach } from "vitest";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 
+// The routes are switched off in the app; these suites cover what they do when on.
+vi.mock("@/lib/architecture-edit", () => ({ ARCHITECTURE_EDIT_ENABLED: true }));
 // Mock the composition root and logger; the route logic (path anchoring +
 // intent → use-case delegation) runs for real.
 vi.mock("@/lib/wire.server", async () => {

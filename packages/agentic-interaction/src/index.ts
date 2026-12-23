@@ -189,6 +189,8 @@ export {
   buildNormalizedPromptFromConfig,
   inferContextTypeWithConfidence,
   parseStructuredConfig,
+  StructuredConfigContextLimitError,
+  MAX_STRUCTURED_CONFIG_CHARS,
 } from "./application/use-cases/staged-generation/execute-structured-config-generation.use-case";
 // Re-exported from a dependency-free module (not the staged-generation use-case)
 // so client bundles can pull the sanitizer in without the pipeline. Clients

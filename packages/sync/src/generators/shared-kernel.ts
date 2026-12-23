@@ -7,6 +7,7 @@ import {
   type GeneratorResult,
 } from "../results.js";
 import { safeWriteFileAtomic, isInScope } from "../fs-utils.js";
+import { mkdirInside } from "../path-containment.js";
 import type { ReportRecorder } from "../domain/types.js";
 
 /**
@@ -93,7 +94,7 @@ export async function generateSharedKernel(
   // PR-A2: gate the mkdir under dry-run (it ran even with --dry-run; fires
   // whenever the kernel file is absent, i.e. every dry-run on a fresh target).
   if (!config.dryRun) {
-    await fs.mkdir(path.dirname(kernelPath), { recursive: true });
+    await mkdirInside(config.workspaceRoot, path.dirname(kernelPath));
   }
   const status = await safeWriteFileAtomic(
     kernelPath,

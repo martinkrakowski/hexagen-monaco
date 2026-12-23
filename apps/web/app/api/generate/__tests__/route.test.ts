@@ -8,6 +8,7 @@ vi.mock("@/lib/wire.server", () => ({ getGenerateProject: vi.fn() }));
 import { POST } from "../route";
 import { getToken } from "next-auth/jwt";
 import { getGenerateProject } from "@/lib/wire.server";
+import { ExportError } from "@hexagen/project-generation";
 
 function post(destination: "archive" | "github"): Promise<Response> {
   return POST(
@@ -51,5 +52,19 @@ describe("POST /api/generate", () => {
     const res = await post("archive");
     assert.equal(res.status, 200);
     assert.equal(execute.mock.calls.length, 1);
+  });
+
+  it("answers 400 to an invalid manifest and 500 to any other failure", async () => {
+    execute.mockResolvedValueOnce({
+      success: false,
+      error: new ExportError("Bad name", "manifest-invalid"),
+    });
+    assert.equal((await post("archive")).status, 400);
+
+    execute.mockResolvedValueOnce({
+      success: false,
+      error: new ExportError("Export failed"),
+    });
+    assert.equal((await post("archive")).status, 500);
   });
 });
