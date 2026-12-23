@@ -466,6 +466,8 @@ describe("AIGenerationPage — Plan Workbench C1", () => {
   });
 
   it("routes a valid description through handleGenerate to the parked telemetry view — Cancel-only footer, and NO auto-navigation", async () => {
+    // One stage frame, then the stream is held open: the run stays in flight.
+    mockStageDone(`${JSON.stringify({ type: "stage-start", stage: 0 })}\n`);
     render(<AIGenerationPage llmContext={makeLlmContext()} />);
 
     fireEvent.change(composerTextarea(), {
@@ -481,6 +483,9 @@ describe("AIGenerationPage — Plan Workbench C1", () => {
     // engine "auto" + cloud available → straight to the generating view: the
     // telemetry step becomes the workbench's MAIN view.
     await waitFor(() => assert.ok(screen.getByText("Generating Manifest")));
+    // This flow keeps ThinkingBlock's own stage labels.
+    assert.ok((await screen.findAllByText("Normalizing Prompt")).length >= 1);
+    assert.equal(screen.queryByText("Parsing Configuration"), null);
     // The composer leaves with the form — the run is not re-submittable.
     assert.equal(screen.queryByLabelText("Project description"), null);
 
@@ -514,6 +519,9 @@ describe("AIGenerationPage — Plan Workbench C1", () => {
     // to prove the absence, so it stays a queryBy behind the two positives.
     assert.equal(screen.queryByRole("button", { name: "Cancel" }), null);
     assert.ok(await screen.findByText("Generating Manifest"));
+    // This flow passes the shared generating step no success summary.
+    assert.equal(screen.queryByText("Manifest Generated"), null);
+    assert.equal(screen.queryByText(/Manifest generated successfully/), null);
 
     // Parked means parked: the success arm must NEVER router.push — the
     // hand-off to /ai/accept happens only through the footer's explicit
