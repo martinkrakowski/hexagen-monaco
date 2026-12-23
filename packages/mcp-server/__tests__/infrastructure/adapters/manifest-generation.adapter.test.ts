@@ -1,7 +1,12 @@
 import { describe, it, afterEach } from "vitest";
 import assert from "node:assert";
 import { OpenAIManifestGenerationAdapter } from "../../../src/infrastructure/adapters/manifest-generation.adapter.js";
-import type { ManifestWritePort } from "../../../src/application/ports/out/manifest-write.port.js";
+import type { EventBusPort } from "@hexagen/messaging";
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : false;
 
 /** Stubs global fetch to return a fixed chat-completion payload. */
 function stubLLMResponse(content: unknown) {
@@ -77,8 +82,12 @@ describe("manifest generation adapter — pipeline governance gate", () => {
   });
 
   it("the adapter's constructor takes no write port", () => {
-    const writePort = {} as ManifestWritePort;
-    // @ts-expect-error a write port is not accepted by the constructor
-    new OpenAIManifestGenerationAdapter({ apiKey: "test-key" }, writePort);
+    type Params = ConstructorParameters<typeof OpenAIManifestGenerationAdapter>;
+    type Expected = [
+      config: { apiKey: string; baseUrl?: string; model?: string },
+      eventBusPort?: EventBusPort,
+    ];
+    const exact: Equal<Params, Expected> = true;
+    assert.ok(exact);
   });
 });

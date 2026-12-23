@@ -1,7 +1,4 @@
-import {
-  BOUNDED_CONTEXT_TYPES,
-  type BoundedContextType,
-} from "@hexagen/shared";
+import type { BoundedContextType } from "@hexagen/shared";
 import type { TransactionManagerPort } from "@hexagen/transaction-system";
 import type {
   GenerateManifestPipelineInput,
@@ -10,7 +7,7 @@ import type {
 } from "../ports/in/generate-manifest-pipeline-tool.port.js";
 import type { ManifestContextReadPort } from "../ports/out/manifest-context-read.port.js";
 import type { ManifestGenerationOrchestrationPort } from "../ports/out/manifest-generation-orchestration.port.js";
-import { validateContextName } from "../proposal-guards.js";
+import { contextInputRefusal } from "../proposal-guards.js";
 import { CreateContextToolUseCase } from "./create-context-tool.use-case.js";
 
 const NOTHING_WRITTEN =
@@ -63,7 +60,7 @@ export class GenerateManifestPipelineToolUseCase implements GenerateManifestPipe
           });
           continue;
         }
-        const refusal = refusalFor(ctx);
+        const refusal = contextInputRefusal(ctx.type, ctx.name);
         if (refusal) {
           notProposed.push({ context: ctx.name, reason: refusal });
           continue;
@@ -89,16 +86,4 @@ export class GenerateManifestPipelineToolUseCase implements GenerateManifestPipe
 
     return { ...draft, transactions, notProposed, message: NOTHING_WRITTEN };
   }
-}
-
-/** The checks of create-context on the context's own name and type. */
-function refusalFor(ctx: { name: string; type?: string }): string | null {
-  if (
-    !ctx.type ||
-    !(BOUNDED_CONTEXT_TYPES as readonly string[]).includes(ctx.type)
-  ) {
-    return `type must be one of: ${BOUNDED_CONTEXT_TYPES.join(", ")}`;
-  }
-  const validation = validateContextName(ctx.name);
-  return validation.valid ? null : validation.errors.join("; ");
 }
