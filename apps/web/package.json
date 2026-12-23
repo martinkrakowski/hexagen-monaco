@@ -31,7 +31,6 @@
     "@hexagen/manifest-generation": "workspace:*",
     "@hexagen/messaging": "workspace:*",
     "@hexagen/model-settings": "workspace:*",
-    "@hexagen/monaco-orchestration": "workspace:*",
     "@hexagen/project-configuration": "workspace:*",
     "@hexagen/project-generation": "workspace:*",
     "@hexagen/prompt-compiler": "workspace:*",
