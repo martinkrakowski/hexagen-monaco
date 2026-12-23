@@ -1,3 +1,20 @@
+import type { AssembledManifest } from "../../../../domain/value-objects/pipeline-state";
+import type { StageTelemetry } from "../../../../domain/value-objects/stage-telemetry";
+
+export interface StructuredConfigGenerationCallbacks {
+  onProgress?: (stage: number, durationMs: number) => void;
+  onError?: (stage: number, error: string, durationMs?: number) => void;
+  onChunk?: (chunk: string) => void;
+  /** Called at completion of each stage with full telemetry. See Phase P17. */
+  onStageTelemetry?: (telemetry: StageTelemetry) => void;
+  /** Fired once, between Stage-5 assembly and the Stage-6 LLM review, with the
+   * freshly assembled manifest — lets a streaming route surface the manifest
+   * to the client while validation is still running (Stage-6 Part B-lite).
+   * The final result (and `done` frame) still carries the post-review /
+   * Stage-7-repaired yaml, which supersedes this one. */
+  onManifestReady?: (manifest: AssembledManifest) => void;
+}
+
 // ── Field-level types ──────────────────────────────────────────
 export interface StructuredConfigField {
   name: string;
