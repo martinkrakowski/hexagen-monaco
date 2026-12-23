@@ -17,6 +17,7 @@ import {
 } from "../lib/wire.client";
 import { subscribeActiveTenant } from "../lib/active-tenant";
 import { isUnauthenticatedPersistenceError } from "../lib/adapters/http-saved-projects.adapter";
+import { normalizeLoadedProjects } from "../lib/adapters/idb-saved-projects.adapter";
 
 /**
  * App-level narrowing of the domain `SavedProject`: `formState` is the concrete
@@ -98,6 +99,25 @@ function sameStoredValue(a: unknown, b: unknown): boolean {
         : inner,
     );
   return canonical(a) === canonical(b);
+}
+
+/**
+ * Whether two copies of a project hold the same form state and manifest. Both go
+ * through the load normalization first: a listed record has been through it, a
+ * record read for writing may not have been.
+ */
+function sameContent(
+  id: string,
+  a: GeneratedProjectContent,
+  b: GeneratedProjectContent,
+): boolean {
+  const loaded = ({ formState, manifestYaml }: GeneratedProjectContent) => {
+    const [record] = normalizeLoadedProjects([{ id, formState, manifestYaml }]);
+    return record
+      ? [record.formState, record.manifestYaml]
+      : [formState, manifestYaml];
+  };
+  return sameStoredValue(loaded(a), loaded(b));
 }
 
 /** One record's in-flight bookkeeping entry. */
@@ -774,22 +794,19 @@ export function useSavedProjects() {
   // Replaces the form state and manifest of one project, awaited. Failures are
   // returned, not put in `persistError` (that one belongs to the layers UI).
   // Everything else on the record stays. With `expected`, nothing is written
-  // when the stored values are no longer those.
+  // unless the stored values are still one of those.
   const updateProjectNow = useCallback(
     async (
       id: string,
       formState: ProjectConfig,
       manifestYaml: string,
-      expected?: GeneratedProjectContent,
+      expected?: readonly GeneratedProjectContent[],
     ): Promise<ProjectWriteResult> => {
       let changed = false;
       const result = await writeRecord(id, (project) => {
         changed =
           expected !== undefined &&
-          !(
-            project.manifestYaml === expected.manifestYaml &&
-            sameStoredValue(project.formState, expected.formState)
-          );
+          !expected.some((known) => sameContent(id, project, known));
         if (changed) return project;
         return { ...project, formState, manifestYaml, updatedAt: Date.now() };
       });

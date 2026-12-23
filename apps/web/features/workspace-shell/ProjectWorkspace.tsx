@@ -238,6 +238,10 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
                       totalSteps={wizardSteps.length}
                       onViewModeChange={onViewModeChange}
                       viewMode={viewMode}
+                      editedFiles={editor.editedFiles}
+                      editedFilesProjectId={
+                        editor.activeWorkspace?.projectId ?? null
+                      }
                       activeContextId={ui.activeContextId ?? ""}
                       activeMappingId={ui.activeMappingId ?? ""}
                       onContextSelect={(id) => ui.setContextId(id)}

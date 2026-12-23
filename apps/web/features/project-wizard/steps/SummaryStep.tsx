@@ -36,6 +36,8 @@ interface SummaryStepProps {
   errorMessage?: string | null;
   /** Name of the saved project that generating will update. */
   openProjectName?: string;
+  /** Files of that project edited in the code view. */
+  editedFilePaths?: readonly string[];
   currentStep?: number;
   totalSteps?: number;
   title?: string;
@@ -57,6 +59,7 @@ export function SummaryStep({
   viewMode,
   errorMessage,
   openProjectName,
+  editedFilePaths,
   currentStep = 6,
   totalSteps = 6,
   title,
@@ -177,6 +180,7 @@ export function SummaryStep({
         totalPorts={totalPorts}
         workspaceName={governance?.workspaceName}
         openProjectName={openProjectName}
+        editedFilePaths={editedFilePaths}
         onConfirm={() => void handleConfirm()}
         onCancel={() => setConfirmOpen(false)}
       />

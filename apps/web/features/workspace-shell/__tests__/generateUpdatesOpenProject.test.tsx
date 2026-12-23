@@ -10,7 +10,7 @@ import {
   fireEvent,
   cleanup,
 } from "@testing-library/react";
-import { FormProvider, useForm } from "react-hook-form";
+import { useFormContext, type UseFormReturn } from "react-hook-form";
 import type { ProjectConfig } from "@hexagen/project-configuration";
 import type { PersistenceError, SavedProject } from "@hexagen/shared";
 
@@ -93,14 +93,22 @@ vi.mock("../../project-wizard/steps/summary-step/AddOnsSummary", () => ({
 import { ActiveWorkspaceProvider } from "../../../app/contexts/ActiveWorkspaceContext";
 import { setActiveTenantId } from "../../../app/lib/active-tenant";
 import { emptyFormValues } from "@/project-config-presets";
+import type { UseProjectLifecycleReturn } from "../hooks/useProjectLifecycle";
+import type { UseEditorSessionReturn } from "../hooks/useEditorSession";
 import {
-  useProjectLifecycle,
-  type UseProjectLifecycleReturn,
-} from "../hooks/useProjectLifecycle";
+  WizardLifecycleProvider,
+  WizardStepFormProvider,
+  useWizardLifecycleContext,
+} from "../contexts/WizardLifecycleContext";
 import { useWorkspaceShellUi } from "../hooks/useWorkspaceShellUi";
 import { useActiveWorkspace } from "@/contexts/ActiveWorkspaceContext";
-import { SummaryStep } from "../../project-wizard/steps/SummaryStep";
+import { WizardStepRouter } from "../../project-wizard/WizardStepRouter";
+import { stepIndexById, wizardSteps } from "../../project-wizard/config";
+import type { ViewMode } from "@/types/view-mode";
+import { POST as generateRoute } from "../../../app/api/generate/route";
+import { NextRequest } from "next/server";
 
+const MANIFEST = ".architecture/manifest.yaml";
 const LINK = { owner: "octo", repo: "shop" };
 const IMPORTED_YAML = [
   "# a comment only the original text has",
@@ -154,51 +162,74 @@ function record(id: string, imported = false): SavedProject {
 
 const probe: {
   lifecycle: UseProjectLifecycleReturn | null;
+  form: UseFormReturn<ProjectConfig> | null;
+  editedFiles: Record<string, string>;
   activeManifest: string | undefined;
   activeId: string | undefined;
-} = { lifecycle: null, activeManifest: undefined, activeId: undefined };
+} = {
+  lifecycle: null,
+  form: null,
+  editedFiles: {},
+  activeManifest: undefined,
+  activeId: undefined,
+};
 const onViewModeChange = vi.fn();
 
-function Harness({ initial }: { initial: ProjectConfig }) {
-  const form = useForm<ProjectConfig>({ defaultValues: initial });
-  const ui = useWorkspaceShellUi({ currentStepIndex: 0, viewMode: "visual" });
+function Probe() {
+  probe.lifecycle = useWizardLifecycleContext();
+  probe.form = useFormContext<ProjectConfig>();
+  return null;
+}
+
+function Harness({ viewMode }: { viewMode: ViewMode }) {
+  const summary = stepIndexById("summary");
+  const ui = useWorkspaceShellUi({ currentStepIndex: summary, viewMode });
   const { activeWorkspace, setActiveWorkspace, clearActiveWorkspace } =
     useActiveWorkspace();
-  const lifecycle = useProjectLifecycle({
-    form,
-    ui,
-    uiState: ui.state,
-    editor: {
-      setSessionId: vi.fn(),
-      clearSession: vi.fn(),
-      setActiveWorkspace,
-      clearActiveWorkspace,
-    },
-    totalSteps: 8,
-    onGoToStep: vi.fn(),
-  });
-  probe.lifecycle = lifecycle;
   probe.activeManifest = activeWorkspace?.manifestYaml;
   probe.activeId = activeWorkspace?.projectId;
   return (
-    <FormProvider {...form}>
-      <SummaryStep
-        onBack={vi.fn()}
-        onGenerate={lifecycle.handleGenerate}
-        canProceed
-        isGenerating={lifecycle.isGenerating}
-        onViewModeChange={onViewModeChange}
-        errorMessage={lifecycle.generationError}
-        openProjectName={lifecycle.loadedProject?.name}
-      />
-    </FormProvider>
+    <WizardLifecycleProvider
+      ui={ui}
+      uiState={ui.state}
+      editor={
+        {
+          setSessionId: vi.fn(),
+          clearSession: vi.fn(),
+          setActiveWorkspace,
+          clearActiveWorkspace,
+        } as unknown as UseEditorSessionReturn
+      }
+      totalSteps={wizardSteps.length}
+      onGoToStep={vi.fn()}
+    >
+      <WizardStepFormProvider>
+        <Probe />
+        <WizardStepRouter
+          currentStepIndex={summary}
+          totalSteps={wizardSteps.length}
+          onViewModeChange={onViewModeChange}
+          viewMode={viewMode}
+          editedFiles={probe.editedFiles}
+          editedFilesProjectId={activeWorkspace?.projectId ?? null}
+          activeContextId=""
+          activeMappingId=""
+          onContextSelect={vi.fn()}
+          onMappingSelect={vi.fn()}
+        />
+      </WizardStepFormProvider>
+    </WizardLifecycleProvider>
   );
 }
 
-async function mount(initial: ProjectConfig, openId?: string) {
+async function mount(
+  initial: ProjectConfig,
+  openId?: string,
+  viewMode: ViewMode = "visual",
+) {
   render(
     <ActiveWorkspaceProvider>
-      <Harness initial={initial} />
+      <Harness viewMode={viewMode} />
     </ActiveWorkspaceProvider>,
   );
   await waitFor(() =>
@@ -207,6 +238,7 @@ async function mount(initial: ProjectConfig, openId?: string) {
       store.state.projects.length,
     ),
   );
+  await act(async () => probe.form!.reset(initial));
   if (openId) {
     await act(() => probe.lifecycle!.handleLoadProject(openId));
   }
@@ -234,7 +266,7 @@ function heldFetch() {
     async succeed(manifest = "system: after\n") {
       await waitFor(() => assert.strictEqual(fetchMock.mock.calls.length, 1));
       await act(async () =>
-        answer({ success: true, files: { "manifest.yaml": manifest } }),
+        answer({ success: true, files: { [MANIFEST]: manifest } }),
       );
     },
     async fail(error: string) {
@@ -261,6 +293,8 @@ describe("generating from the summary step", () => {
     store.state.creates = 0;
     store.state.writeError = null;
     probe.lifecycle = null;
+    probe.form = null;
+    probe.editedFiles = {};
     onViewModeChange.mockReset();
     window.localStorage.clear();
     window.history.replaceState(null, "", "/");
@@ -291,6 +325,108 @@ describe("generating from the summary step", () => {
     assert.strictEqual(store.state.creates, 0);
     assert.strictEqual(probe.activeManifest, "system: after\n");
     assert.deepStrictEqual(onViewModeChange.mock.calls, [["code"]]);
+  });
+
+  // The real route and generator answer here, so the file names are theirs.
+  it.each([["an open"], ["a new"]])(
+    "stores the manifest the generator writes for %s project",
+    async (kind) => {
+      store.state.projects = [record("a")];
+      let files: Record<string, string> = {};
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          const response = await generateRoute(
+            new NextRequest("http://localhost/api/generate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: init.body as string,
+            }),
+          );
+          files = (await response.clone().json()).files;
+          return response;
+        }),
+      );
+      await mount(formValues("a"), kind === "an open" ? "a" : undefined);
+
+      clickGenerate();
+      await waitFor(
+        () => assert.strictEqual(onViewModeChange.mock.calls.length, 1),
+        {
+          timeout: 20_000,
+        },
+      );
+
+      const saved = store.state.projects[0]!;
+      assert.ok(files[MANIFEST]?.includes("billing"));
+      assert.strictEqual(saved.manifestYaml, files[MANIFEST]);
+    },
+    30_000,
+  );
+
+  it("does not overwrite a save made elsewhere after the form was loaded", async () => {
+    store.state.projects = [record("a")];
+    const server = heldFetch();
+    await mount(formValues("a"), "a");
+    const theirs = { ...record("a"), manifestYaml: "system: theirs\n" };
+    store.state.projects = [theirs];
+
+    clickGenerate();
+    await server.succeed();
+    await settled();
+
+    assert.deepStrictEqual(store.state.projects, [theirs]);
+    assert.match(screen.getByRole("alert").textContent!, /somewhere else/);
+    assert.strictEqual(onViewModeChange.mock.calls.length, 0);
+  });
+
+  it("generates after this page's own autosave", async () => {
+    store.state.projects = [record("a")];
+    const server = heldFetch();
+    await mount(formValues("a"), "a");
+    await act(async () => {
+      probe.form!.setValue("governance.workspaceName", "renamed");
+      await probe.lifecycle!.handleNext();
+    });
+
+    clickGenerate();
+    await server.succeed();
+    await settled();
+
+    assert.strictEqual(
+      store.state.projects[0]!.manifestYaml,
+      "system: after\n",
+    );
+    assert.strictEqual(screen.queryByRole("alert"), null);
+  });
+
+  it("lists the edited files that stay in place", async () => {
+    store.state.projects = [record("a")];
+    probe.editedFiles = { "src/b.ts": "2", "README.md": "1" };
+    await mount(formValues("a"), "a");
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate Project" }));
+
+    assert.deepStrictEqual(
+      screen
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+        .filter((text) => text === "README.md" || text === "src/b.ts"),
+      ["README.md", "src/b.ts"],
+    );
+  });
+
+  it("leaves the code view open when it is already shown", async () => {
+    store.state.projects = [record("a")];
+    const server = heldFetch();
+    await mount(formValues("a"), "a", "code");
+
+    clickGenerate();
+    await server.succeed();
+    await settled();
+
+    assert.strictEqual(store.state.writes, 1);
+    assert.strictEqual(onViewModeChange.mock.calls.length, 0);
   });
 
   it("generating a new project adds one project", async () => {
@@ -342,7 +478,7 @@ describe("generating from the summary step", () => {
   });
 
   it.each([
-    [{ kind: "Conflict", message: "stale" }, /changed while/],
+    [{ kind: "Conflict", message: "stale" }, /somewhere else/],
     [{ kind: "Unknown", message: "Sign in required" }, /Sign in/],
   ] as const)("reports a refused save (%o)", async (error, reason) => {
     store.state.projects = [record("a")];
@@ -448,7 +584,7 @@ describe("generating from the summary step", () => {
     await settled();
 
     assert.deepStrictEqual(store.state.projects, [edited]);
-    assert.match(screen.getByRole("alert").textContent!, /changed while/);
+    assert.match(screen.getByRole("alert").textContent!, /somewhere else/);
   });
 
   it("does not recreate a project deleted while it ran", async () => {

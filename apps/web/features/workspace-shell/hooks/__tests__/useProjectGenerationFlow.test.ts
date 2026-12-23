@@ -57,7 +57,7 @@ function mockGenerateOk() {
       new Response(
         JSON.stringify({
           success: true,
-          files: { "manifest.yaml": "system: x\n" },
+          files: { ".architecture/manifest.yaml": "system: x\n" },
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       ),

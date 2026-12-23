@@ -17,6 +17,8 @@ interface GenerateConfirmDialogProps {
   workspaceName?: string;
   /** Set when generating updates a saved project. */
   openProjectName?: string;
+  /** Edited files that keep their edited content after generating. */
+  editedFilePaths?: readonly string[];
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -50,6 +52,7 @@ export function GenerateConfirmDialog({
   totalPorts,
   workspaceName,
   openProjectName,
+  editedFilePaths = [],
   onConfirm,
   onCancel,
 }: GenerateConfirmDialogProps) {
@@ -73,6 +76,20 @@ export function GenerateConfirmDialog({
             <StatRow label="Workspace" value={workspaceName} mono />
           )}
         </div>
+
+        {openProjectName && editedFilePaths.length > 0 && (
+          <div className="text-sm text-muted-foreground">
+            <p>
+              These files you edited stay as you edited them, in the code view
+              and when you push:
+            </p>
+            <ul className="mt-1 max-h-32 overflow-y-auto font-mono text-xs">
+              {editedFilePaths.map((path) => (
+                <li key={path}>{path}</li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <DialogFooter>
           <button

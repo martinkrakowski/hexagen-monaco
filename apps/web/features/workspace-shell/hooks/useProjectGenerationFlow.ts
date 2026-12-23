@@ -13,6 +13,9 @@ import type {
 } from "@/hooks/useSavedProjects";
 
 import { fetchWithCsrf } from "@/lib/csrf-fetch";
+/** Where the generator puts the manifest in the files it returns. */
+const GENERATED_MANIFEST_PATH = ".architecture/manifest.yaml";
+
 export type SaveFailure = ProjectWriteFailure | "switched";
 
 export type GenerationOutcome =
@@ -34,7 +37,7 @@ const SAVE_FAILURE_MESSAGES: Record<SaveFailure, string> = {
   "not-found":
     "This project was not found; it may have been deleted. Nothing was saved, and your work is still on this page.",
   conflict:
-    "This project changed while it was generating, so nothing was saved. Generate again.",
+    "This project was changed somewhere else since you opened it, so nothing was saved. Reload the page to get the latest version, then generate again.",
   "signed-out":
     "Nothing was saved. Sign in, or check that you may change this project, then generate again.",
   "storage-full":
@@ -63,11 +66,15 @@ export interface UseProjectGenerationFlowReturn {
    * Item 1.5): generation then runs off the rich manifest instead of the lossy
    * `wizardToManifest(config)` projection, and FAILS CLOSED if that manifest no
    * longer parses. For an open project the freshly read record is used instead.
+   *
+   * `loaded` is what the open project held when the form was filled from it,
+   * and what this page has saved since. Nothing is written over anything else.
    */
   execute: (
     config: ProjectConfig,
     savedManifestYaml?: string | null,
     openProjectId?: string | null,
+    loaded?: readonly GeneratedProjectContent[],
   ) => Promise<GenerationOutcome>;
 }
 
@@ -82,7 +89,7 @@ interface UseProjectGenerationFlowOptions {
     id: string,
     formState: ProjectConfig,
     manifestYaml: string,
-    expected?: GeneratedProjectContent,
+    expected?: readonly GeneratedProjectContent[],
   ) => Promise<ProjectWriteResult>;
   setActiveWorkspace: (workspace: {
     projectId: string;
@@ -111,6 +118,7 @@ export function useProjectGenerationFlow(
       config: ProjectConfig,
       savedManifestYaml?: string | null,
       openProjectId?: string | null,
+      loaded?: readonly GeneratedProjectContent[],
     ): Promise<GenerationOutcome> => {
       // A ref, not `isLoading`: a second click can arrive before a re-render.
       if (runningRef.current) return { kind: "busy" };
@@ -187,7 +195,16 @@ export function useProjectGenerationFlow(
         }
 
         const manifestYaml: string =
-          importedYamlToPersist ?? (result.files?.["manifest.yaml"] || "");
+          importedYamlToPersist ??
+          (result.files?.[GENERATED_MANIFEST_PATH] || "");
+
+        // Never store a project, or replace a manifest, with nothing.
+        if (!manifestYaml) {
+          return {
+            kind: "validation-error",
+            errors: ["Generation returned no manifest."],
+          };
+        }
 
         // The stores address the organisation selected at call time.
         if (getActiveTenantId() !== tenantId) return saveError("switched");
@@ -197,18 +214,11 @@ export function useProjectGenerationFlow(
         let projectId: string;
         let name = config.governance?.workspaceName || "Untitled";
         if (openProjectId && baseline) {
-          // Never replace a stored manifest with nothing.
-          if (!manifestYaml) {
-            return {
-              kind: "validation-error",
-              errors: ["Generation returned no manifest."],
-            };
-          }
           const updated = await options.updateProjectNow(
             openProjectId,
             config,
             manifestYaml,
-            baseline.project,
+            loaded ?? [baseline.project],
           );
           if (!updated.ok) return saveError(updated.reason);
           projectId = openProjectId;
