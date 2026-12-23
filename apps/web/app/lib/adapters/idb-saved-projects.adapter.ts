@@ -18,6 +18,7 @@ import type {
 
 const SAVED_PROJECTS_KEY = "hexagen:saved-projects";
 const SAVED_PROJECTS_OWNER_KEY = "hexagen:saved-projects-owner";
+const SAVED_PROJECTS_FIRST_OWNER_KEY = "hexagen:saved-projects-first-owner";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -383,8 +384,25 @@ export class IDBSavedProjectsAdapter implements SavedProjectsPersistencePort {
     }
   }
 
+  /**
+   * The cache owner before it first passed to someone else; the current one
+   * while it never has. Data with no owner of its own follows this one.
+   */
+  async getFirstCacheOwner(): Promise<string | null> {
+    const first = await get(SAVED_PROJECTS_FIRST_OWNER_KEY);
+    return typeof first === "string" ? first : this.getCacheOwner();
+  }
+
   async setCacheOwner(ownerId: string | null): Promise<void> {
     await this.enqueueWrite(async () => {
+      const previous = await this.getCacheOwner();
+      if (
+        previous !== null &&
+        previous !== ownerId &&
+        (await get(SAVED_PROJECTS_FIRST_OWNER_KEY)) === undefined
+      ) {
+        await set(SAVED_PROJECTS_FIRST_OWNER_KEY, previous);
+      }
       await set(SAVED_PROJECTS_OWNER_KEY, ownerId);
     });
   }

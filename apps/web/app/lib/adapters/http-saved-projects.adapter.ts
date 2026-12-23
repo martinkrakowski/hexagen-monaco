@@ -6,6 +6,10 @@ import type {
 } from "@hexagen/shared";
 import { fetchWithCsrf } from "../csrf-fetch";
 import { getActiveTenantId } from "../active-tenant";
+import {
+  defaultUserIdSource,
+  resetCachedUserId,
+} from "./http-owner-document.adapter";
 
 function persistError(
   kind: PersistenceError["kind"],
@@ -349,13 +353,39 @@ export class HttpSavedProjectsAdapter
  * Server is authoritative when reachable; IDB (or any local port) is the cache.
  */
 export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort {
+  /** The owner the server last answered for; dropped when it refuses. */
+  private confirmedOwner: string | null = null;
+
   constructor(
     private readonly cache: SavedProjectsPersistencePort,
     private readonly remote: SavedProjectsPersistencePort,
     // Same getter the HTTP adapter derives its URLs from, so the two can
     // never disagree about which tenant a request belongs to.
     private readonly tenantIdSource: () => string | null = getActiveTenantId,
+    private readonly userIdSource: () => Promise<
+      string | null
+    > = defaultUserIdSource,
   ) {}
+
+  /**
+   * Whether the browser copy may be used after the server did not answer: it
+   * carries no owner, or its owner is the current user. A refusal from the
+   * server makes both remembered ids void, so the session is asked again.
+   */
+  private async mayUseCacheAfter(error: PersistenceError): Promise<boolean> {
+    if (isUnauthenticatedPersistenceError(error)) {
+      this.confirmedOwner = null;
+      resetCachedUserId();
+    }
+    return this.cacheBelongsToCurrentUser();
+  }
+
+  private async cacheBelongsToCurrentUser(): Promise<boolean> {
+    if (!isCacheOwnerPort(this.cache)) return true;
+    const owner = await this.cache.getCacheOwner();
+    if (owner === null) return true;
+    return owner === (this.confirmedOwner ?? (await this.userIdSource()));
+  }
 
   /**
    * H1.7: the IDB cache is PERSONAL-TENANT-ONLY. When an org tenant is
@@ -372,13 +402,18 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
   async loadProjects(): Promise<Result<SavedProject[], PersistenceError>> {
     if (this.orgTenantActive()) return this.remote.loadProjects();
     const remote = await this.remote.loadProjects();
-    if (!remote.success) return this.cache.loadProjects();
+    if (!remote.success) {
+      return (await this.mayUseCacheAfter(remote.error))
+        ? this.cache.loadProjects()
+        : remote;
+    }
     const initialized = isOwnerInitializedPort(this.remote)
       ? this.remote.isOwnerInitialized()
       : remote.value.length > 0;
     const remoteOwner = isRemoteOwnerPort(this.remote)
       ? this.remote.currentOwnerId()
       : null;
+    this.confirmedOwner = remoteOwner;
     const cacheOwner = isCacheOwnerPort(this.cache)
       ? await this.cache.getCacheOwner()
       : null;
@@ -410,10 +445,15 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
     if (this.orgTenantActive()) return this.remote.saveProjects(projects);
     const remote = await this.remote.saveProjects(projects);
     if (remote.success) {
-      await this.cache.saveProjects(projects);
+      if (await this.cacheBelongsToCurrentUser()) {
+        await this.cache.saveProjects(projects);
+      }
       return remote;
     }
-    if (isUnauthenticatedPersistenceError(remote.error)) {
+    if (
+      isUnauthenticatedPersistenceError(remote.error) &&
+      (await this.mayUseCacheAfter(remote.error))
+    ) {
       return this.cache.saveProjects(projects);
     }
     return remote;
@@ -425,6 +465,7 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
     if (this.orgTenantActive()) return this.remote.createProjectRecord(project);
     const remote = await this.remote.createProjectRecord(project);
     if (remote.success) {
+      if (!(await this.cacheBelongsToCurrentUser())) return remote;
       const updated = await this.cache.updateProjectRecord(
         remote.value.id,
         () => remote.value,
@@ -434,7 +475,10 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
       }
       return remote;
     }
-    if (isUnauthenticatedPersistenceError(remote.error)) {
+    if (
+      isUnauthenticatedPersistenceError(remote.error) &&
+      (await this.mayUseCacheAfter(remote.error))
+    ) {
       return this.cache.createProjectRecord(project);
     }
     return remote;
@@ -449,10 +493,15 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
     }
     const remote = await this.remote.updateProjectRecord(id, updater);
     if (remote.success) {
-      await this.cache.updateProjectRecord(id, () => remote.value);
+      if (await this.cacheBelongsToCurrentUser()) {
+        await this.cache.updateProjectRecord(id, () => remote.value);
+      }
       return remote;
     }
-    if (isUnauthenticatedPersistenceError(remote.error)) {
+    if (
+      isUnauthenticatedPersistenceError(remote.error) &&
+      (await this.mayUseCacheAfter(remote.error))
+    ) {
       return this.cache.updateProjectRecord(id, updater);
     }
     return remote;
@@ -464,10 +513,15 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
     if (this.orgTenantActive()) return this.remote.deleteProjectRecord(id);
     const remote = await this.remote.deleteProjectRecord(id);
     if (remote.success) {
-      await this.cache.deleteProjectRecord(id);
+      if (await this.cacheBelongsToCurrentUser()) {
+        await this.cache.deleteProjectRecord(id);
+      }
       return remote;
     }
-    if (isUnauthenticatedPersistenceError(remote.error)) {
+    if (
+      isUnauthenticatedPersistenceError(remote.error) &&
+      (await this.mayUseCacheAfter(remote.error))
+    ) {
       return this.cache.deleteProjectRecord(id);
     }
     return remote;
