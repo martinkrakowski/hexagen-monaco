@@ -202,6 +202,27 @@ describe("useGithubScan — streaming", () => {
       expect(postCalls()).toHaveLength(1);
     });
 
+    it("is not read past its result, whatever follows", async () => {
+      // `done` ends the run by protocol, so nothing after it is waited for.
+      const cancel = vi.fn();
+      const more = encode(" ".repeat(1_000_000));
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(encode(DONE)),
+        pull(controller) {
+          sent += 1;
+          controller.enqueue(more);
+        },
+        cancel,
+      });
+      respond(fakeResponse({ body }));
+      const { result } = renderHook(() => useGithubScan());
+      const settled = await act(async () => result.current.start(REQUEST));
+      expect(settled.phase).toBe("complete");
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(sent).toBeLessThan(3);
+    });
+
     it("is not read past the limit when the server refuses the scan", async () => {
       const refusal = frame({
         type: "error",
