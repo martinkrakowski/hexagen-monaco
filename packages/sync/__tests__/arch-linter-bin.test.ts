@@ -201,6 +201,20 @@ describe("archLinterExecFromBin", () => {
 });
 
 describe("resolveArchLinterExec", () => {
+  it("resolves a package .js entry through the interpreter as the win32 resolver does", () => {
+    // The resolver for a package entry is platform-independent: a .js file is
+    // always started through the interpreter, never a shim or a shell.
+    assert.deepEqual(
+      archLinterExecFromBin(
+        "C:\\p\\arch-linter\\bin.js",
+        ["--json"],
+        "C:\\node.exe",
+        "win32",
+      ),
+      { file: "C:\\node.exe", args: ["C:\\p\\arch-linter\\bin.js", "--json"] },
+    );
+  });
+
   it("prefers the package .js entry over a .bin shim at the same level", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-exec-"));
     try {

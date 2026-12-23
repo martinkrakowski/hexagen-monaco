@@ -28,20 +28,24 @@ apps:
 
 const manifestWithInvalidStructure = "not: a valid yaml structure";
 
-/** Install a fake `hexagen-lint` bin so validateManifest can invoke it. */
+/**
+ * Install a fake arch-linter package with a plain `.js` bin, which the
+ * resolver runs through `process.execPath` on every platform (no shell).
+ */
 async function installFakeLinter(dir: string, exitCode = 0): Promise<void> {
-  const binDir = path.join(dir, "node_modules", ".bin");
-  await fs.mkdir(binDir, { recursive: true });
-  if (process.platform === "win32") {
-    await fs.writeFile(
-      path.join(binDir, "hexagen-lint.cmd"),
-      `@echo off\r\nexit /b ${exitCode}\r\n`,
-    );
-  } else {
-    const bin = path.join(binDir, "hexagen-lint");
-    await fs.writeFile(bin, `#!/bin/sh\nexit ${exitCode}\n`);
-    await fs.chmod(bin, 0o755);
-  }
+  const pkgDir = path.join(dir, "node_modules", "@hexagen", "arch-linter");
+  await fs.mkdir(pkgDir, { recursive: true });
+  await fs.writeFile(
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({
+      name: "@hexagen/arch-linter",
+      bin: { "hexagen-lint": "bin.js" },
+    }),
+  );
+  await fs.writeFile(
+    path.join(pkgDir, "bin.js"),
+    `process.exit(${exitCode});\n`,
+  );
 }
 
 async function withTempManifest(
