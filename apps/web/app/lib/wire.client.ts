@@ -43,10 +43,6 @@ import {
   MapNodeVisualUseCase,
 } from "@hexagen/ui-projection-compiler";
 import type { MapNodeVisualPort } from "@hexagen/ui-projection-compiler";
-import {
-  ElkGraphLayoutAdapter,
-  SolveGraphLayoutUseCase,
-} from "@hexagen/layout-engine";
 import type { UserSecretVaultPort } from "@hexagen/web-driver";
 import {
   LocalStorageMonacoAdapter,
@@ -301,13 +297,6 @@ export const wireDependencies = (): {
   const mapNodeVisualUseCase = new MapNodeVisualUseCase(mapNodeVisualPort);
   registry.set(PORT_NAMES.MAP_NODE_VISUAL_USE_CASE, mapNodeVisualUseCase);
 
-  // Graph layout → ELK-based auto-layout
-  const elkGraphLayoutAdapter = new ElkGraphLayoutAdapter();
-  const solveGraphLayoutUseCase = new SolveGraphLayoutUseCase(
-    elkGraphLayoutAdapter,
-  );
-  registry.set(PORT_NAMES.SOLVE_GRAPH_LAYOUT_USE_CASE, solveGraphLayoutUseCase);
-
   // Server LLM Request Port -> dedicated use case
   const defaultModel = process.env.NEXT_PUBLIC_LLM_MODEL || "gpt-4o-mini";
   registry.set(
@@ -467,11 +456,6 @@ export const getMapNodeVisualUseCase = () =>
 
 export const getGenerateHexagonalMapUseCase = () =>
   dependencies.get<GenerateHexagonalMapPort>(PORT_NAMES.GENERATE_HEXAGONAL_MAP);
-
-export const getSolveGraphLayoutUseCase = () =>
-  dependencies.get<SolveGraphLayoutUseCase>(
-    PORT_NAMES.SOLVE_GRAPH_LAYOUT_USE_CASE,
-  );
 
 export const getClientManifestGenerationUseCase = () =>
   dependencies.get<ClientManifestGenerationUseCase>(
