@@ -1,0 +1,242 @@
+// @vitest-environment node
+import { describe, it } from "vitest";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import type { SavedProject } from "@hexagen/shared";
+import { openPlatformDb } from "../platform-db";
+import { PG_MIGRATIONS } from "../pg-migrations/index";
+import { runPgMigrations } from "../pg-migrate";
+import { LastOwnerError } from "../orgs-store";
+import { BACKENDS, openBackend } from "../../../test-support/platform-backends";
+import { createTestPgDb } from "../../../test-support/pg-test-db";
+
+function project(id: string, name = id, extra: object = {}): SavedProject {
+  return {
+    id,
+    name,
+    createdAt: 1,
+    updatedAt: 1,
+    formState: {},
+    ...extra,
+  } as unknown as SavedProject;
+}
+
+function must<T>(
+  r: { success: true; value: T } | { success: false; error: unknown },
+): T {
+  if (!r.success)
+    throw new Error(`expected success, got ${JSON.stringify(r.error)}`);
+  return r.value;
+}
+
+describe.each(BACKENDS)("project creator and roles (%s)", (kind) => {
+  async function creatorOf(
+    backend: Awaited<ReturnType<typeof openBackend>>,
+    owner: string,
+    id: string,
+  ): Promise<string | null | undefined> {
+    const row = await backend.db.get<{ created_by: string | null }>(
+      "SELECT created_by FROM saved_projects WHERE owner_id = ? AND id = ?",
+      [owner, id],
+    );
+    return row?.created_by;
+  }
+
+  it("a new project stores its creator", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const store = backend.store.projectsFor("org-1");
+      must(await store.createProjectRecord(project("p1"), "user-1"));
+      assert.equal(await creatorOf(backend, "org-1", "p1"), "user-1");
+    } finally {
+      await backend.close();
+    }
+  });
+
+  it("an update by another member keeps it", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const store = backend.store.projectsFor("org-1");
+      must(await store.createProjectRecord(project("p1"), "user-1"));
+      must(
+        await store.putProject(project("p1", "renamed"), undefined, "user-2"),
+      );
+      assert.equal(await creatorOf(backend, "org-1", "p1"), "user-1");
+      // The bulk replace has the same rule: an existing row keeps its creator.
+      must(await store.saveProjects([project("p1", "again")], "user-3"));
+      assert.equal(await creatorOf(backend, "org-1", "p1"), "user-1");
+      // A row the bulk replace inserts takes the actor passed in.
+      must(await store.saveProjects([project("p1"), project("p2")], "user-3"));
+      assert.equal(await creatorOf(backend, "org-1", "p2"), "user-3");
+    } finally {
+      await backend.close();
+    }
+  });
+
+  it("a creator sent in the body is ignored", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const store = backend.store.projectsFor("org-1");
+      const body = { created_by: "mallory", createdBy: "mallory" };
+      must(
+        await store.createProjectRecord(project("p1", "p1", body), "user-1"),
+      );
+      assert.equal(await creatorOf(backend, "org-1", "p1"), "user-1");
+      must(
+        await store.putProject(project("p1", "p1", body), undefined, "user-2"),
+      );
+      assert.equal(await creatorOf(backend, "org-1", "p1"), "user-1");
+      // With no actor the column stays empty rather than taking the body's.
+      must(
+        await backend.store
+          .projectsFor("org-1")
+          .createProjectRecord(project("p2", "p2", body)),
+      );
+      assert.equal(await creatorOf(backend, "org-1", "p2"), null);
+    } finally {
+      await backend.close();
+    }
+  });
+
+  it("an unknown role in the database gives no access", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const orgs = backend.store.orgs;
+      const org = await orgs.createOrg({
+        slug: "acme",
+        name: "Acme",
+        createdBy: "u-owner",
+      });
+      await orgs.addMember(org.id, "u-owner", "owner");
+      await orgs.addMember(org.id, "u-admin", "workspace_admin");
+      await backend.db.run(
+        "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
+        [org.id, "u-odd", "superuser", new Date().toISOString()],
+      );
+      assert.equal(await orgs.memberRole(org.id, "u-admin"), "workspace_admin");
+      assert.equal(await orgs.memberRole(org.id, "u-odd"), null);
+      assert.deepEqual(await orgs.listOrgIdsForUser("u-odd"), []);
+      assert.deepEqual(await orgs.listOrgsForUser("u-odd"), []);
+      assert.deepEqual(await orgs.listOrgIdsForUser("u-admin"), [org.id]);
+    } finally {
+      await backend.close();
+    }
+  });
+
+  it("the last owner still cannot be removed or changed to workspace admin", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const orgs = backend.store.orgs;
+      const org = await orgs.createOrg({
+        slug: "acme",
+        name: "Acme",
+        createdBy: "u-owner",
+      });
+      await orgs.addMember(org.id, "u-owner", "owner");
+      await orgs.addMember(org.id, "u-admin", "workspace_admin");
+      await assert.rejects(
+        orgs.changeMemberRole(org.id, "u-owner", "workspace_admin"),
+        LastOwnerError,
+      );
+      await assert.rejects(
+        orgs.removeMember(org.id, "u-owner"),
+        LastOwnerError,
+      );
+      assert.equal(await orgs.memberRole(org.id, "u-owner"), "owner");
+      // A second owner makes the same change legal.
+      await orgs.addMember(org.id, "u-owner-2", "owner");
+      assert.equal(
+        await orgs.changeMemberRole(org.id, "u-owner", "workspace_admin"),
+        true,
+      );
+    } finally {
+      await backend.close();
+    }
+  });
+});
+
+describe("project creator migration", () => {
+  it("sqlite: old personal projects get their owner, old organisation projects stay empty, and a second open changes nothing", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "hx-creator-")), "p.db");
+    const raw = new Database(path);
+    raw.exec(`
+      CREATE TABLE saved_projects (
+        id TEXT NOT NULL, owner_id TEXT NOT NULL, name TEXT NOT NULL,
+        payload TEXT NOT NULL, created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL, ord INTEGER NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 1, updated_by TEXT,
+        PRIMARY KEY (owner_id, id));
+      CREATE TABLE orgs (id TEXT PRIMARY KEY, slug TEXT NOT NULL,
+        name TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL);
+      INSERT INTO orgs VALUES ('org-1','acme','Acme','u1','2020-01-01');
+      INSERT INTO saved_projects (id, owner_id, name, payload, created_at, updated_at, ord, updated_by)
+        VALUES ('a','user-1','a','{}',1,1,0,'someone'),
+               ('b','org-1','b','{}',1,1,0,'someone');
+    `);
+    raw.close();
+
+    const snapshot = (db: Database.Database) =>
+      db
+        .prepare(
+          "SELECT id, owner_id, created_by, updated_by FROM saved_projects ORDER BY id",
+        )
+        .all();
+    const first = openPlatformDb(path);
+    const afterFirst = snapshot(first);
+    first.close();
+    assert.deepEqual(afterFirst, [
+      {
+        id: "a",
+        owner_id: "user-1",
+        created_by: "user-1",
+        updated_by: "someone",
+      },
+      { id: "b", owner_id: "org-1", created_by: null, updated_by: "someone" },
+    ]);
+    const second = openPlatformDb(path);
+    assert.deepEqual(snapshot(second), afterFirst);
+    second.close();
+  });
+
+  it("postgres: old personal projects get their owner, old organisation projects stay empty, and running the migration twice changes nothing", async () => {
+    const { pool, drop } = await createTestPgDb({ empty: true });
+    try {
+      const creator = PG_MIGRATIONS.find((m) => m.name === "project_creator");
+      assert.ok(creator, "the project_creator migration is registered");
+      const before = PG_MIGRATIONS.filter((m) => m.version < creator.version);
+      await runPgMigrations(pool, before);
+      await pool.query(
+        "INSERT INTO orgs (id, slug, name, created_by, created_at) VALUES ('org-1','acme','Acme','u1', now())",
+      );
+      await pool.query(
+        `INSERT INTO saved_projects (id, owner_id, name, payload, created_at, updated_at, ord, updated_by)
+         VALUES ('a','user-1','a','{}',now(),now(),0,'someone'),
+                ('b','org-1','b','{}',now(),now(),0,'someone')`,
+      );
+      await runPgMigrations(pool);
+      const read = () =>
+        pool.query(
+          "SELECT id, owner_id, created_by, updated_by FROM saved_projects ORDER BY id",
+        );
+      const first = (await read()).rows;
+      assert.deepEqual(first, [
+        {
+          id: "a",
+          owner_id: "user-1",
+          created_by: "user-1",
+          updated_by: "someone",
+        },
+        { id: "b", owner_id: "org-1", created_by: null, updated_by: "someone" },
+      ]);
+      // The SQL itself, run a second time, changes nothing.
+      await pool.query(creator.sql);
+      assert.deepEqual((await read()).rows, first);
+      assert.deepEqual((await runPgMigrations(pool)).applied, []);
+    } finally {
+      await drop();
+    }
+  });
+});
