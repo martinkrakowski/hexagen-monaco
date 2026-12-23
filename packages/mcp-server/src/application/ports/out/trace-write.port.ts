@@ -30,6 +30,11 @@ export interface TraceAppendReceipt {
   readonly seq?: number;
 }
 
+/** `recorded` is false when the trace has no place for the record. */
+export interface GrantMissingAppendReceipt {
+  readonly recorded: boolean;
+}
+
 export interface GrantMissingAppendInput {
   /** The tool the denied call named. */
   readonly tool: string;
@@ -51,12 +56,13 @@ export interface TraceWritePort {
     input: TraceAppendInput,
   ): Promise<Result<TraceAppendReceipt | void, Error>>;
   /**
-   * Records a call denied for carrying no grant, or a grant with no id, as a
+   * Records a call denied without a verified grant as a
    * `grant_missing` record. Only a chained (brownfield) trace has a place for
    * it; an adapter whose trace is unchained resolves success without writing,
-   * so greenfield traces stay byte-identical.
+   * so greenfield traces stay byte-identical, and says so in the receipt. A
+   * writer with no receipt to give may resolve void.
    */
   appendGrantMissing(
     input: GrantMissingAppendInput,
-  ): Promise<Result<void, Error>>;
+  ): Promise<Result<GrantMissingAppendReceipt | void, Error>>;
 }

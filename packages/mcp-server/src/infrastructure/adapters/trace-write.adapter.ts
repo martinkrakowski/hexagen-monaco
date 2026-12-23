@@ -12,6 +12,7 @@ import {
 import type { TraceRecord } from "../../application/kernel/trace.js";
 import type {
   GrantMissingAppendInput,
+  GrantMissingAppendReceipt,
   TraceAppendInput,
   TraceAppendReceipt,
   TraceWritePort,
@@ -126,16 +127,16 @@ export class TraceWriteAdapter implements TraceWritePort {
 
   async appendGrantMissing(
     input: GrantMissingAppendInput,
-  ): Promise<Result<void, Error>> {
+  ): Promise<Result<GrantMissingAppendReceipt, Error>> {
     try {
       const filePath = path.join(
         this.workspaceRoot,
         ...EVIDENCE_DIR,
         EVIDENCE_FILE,
       );
-      await withTraceLock(filePath, async () => {
+      const recorded = await withTraceLock(filePath, async () => {
         // An unchained trace keeps today's no-op so its file stays byte-identical.
-        if (!(await this.isChainedLocked(filePath))) return;
+        if (!(await this.isChainedLocked(filePath))) return false;
         await appendChainedLineLocked(filePath, (next) => ({
           kind: "grant_missing",
           ...next,
@@ -147,8 +148,9 @@ export class TraceWriteAdapter implements TraceWritePort {
           reason: input.reason,
           time: input.time,
         }));
+        return true;
       });
-      return { success: true, value: undefined };
+      return { success: true, value: { recorded } };
     } catch (error) {
       return {
         success: false,

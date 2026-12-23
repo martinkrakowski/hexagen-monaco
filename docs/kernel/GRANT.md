@@ -157,9 +157,10 @@ and the FDE applies it with `git apply -p1`. A grant names the tool in `tools`
 (`--tools hexagen_propose_patch`) like any other. Checks, in order, each
 denying before the next runs:
 
-1. the grant has an `id` that is a non-empty string (else a `grant_missing`
-   trace record);
-2. `checkGrantSignature`, then `checkGrantWindow`;
+1. the grant has an `id` that is a non-empty string and its signature
+   verifies (`checkGrantProvenance`; else a `grant_missing` trace record,
+   which names no grant);
+2. `checkGrantWindow`;
 3. the diff parses strictly: every `diff --git` header, `---`/`+++` line and
    rename/copy line is read (both sides of a rename or copy), `/dev/null` is
    a created or deleted file and never a path, and each path goes through
@@ -189,7 +190,8 @@ denying before the next runs:
 (plan BW-D9). Every call, allowed or denied, writes one trace line: `goal_id`
 is the slice id (the caller's `goal_id`, else `no-slice`, only when there is
 no usable slice), `halt_reason` is `completed` or the denial code, and a call
-with no grant or no grant id writes `grant_missing`. A malformed or refused
+with no verified grant writes `grant_missing` instead (in a repository with a
+manifest nothing is written, and the reply says so). A malformed or refused
 patch is recorded as `grant_denied`, the nearest code in the shared
 vocabulary; its reason is in the tool's reply.
 
