@@ -59,11 +59,6 @@ bounded_contexts:
     plane: core
     status: active
     file: contexts/core/wizard-orchestration/context.yaml
-  - name: monaco-orchestration
-    type: core
-    plane: core
-    status: active
-    file: contexts/core/monaco-orchestration/context.yaml
   - name: ontology
     type: core
     plane: core

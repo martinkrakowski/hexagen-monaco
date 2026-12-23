@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readCappedForm } from "@/lib/capped-body";
 import { guardMutation } from "@/lib/request-guards";
 import {
   openScanQuota,
@@ -33,32 +34,6 @@ function isUploadedFile(value: FormDataEntryValue | null): value is File {
     typeof (value as File).name === "string" &&
     typeof (value as File).size === "number"
   );
-}
-
-/**
- * Reject oversized bodies *before* `formData()` materializes the multipart
- * payload. Content-Length can be omitted (chunked); the zip-part size check
- * below still applies after parse. A present, non-numeric header is 400.
- */
-function rejectOversizedRequest(request: NextRequest): NextResponse | null {
-  const raw = request.headers.get("content-length");
-  if (raw === null) return null;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    return NextResponse.json(
-      { error: "Invalid Content-Length" },
-      { status: 400 },
-    );
-  }
-  if (Number(trimmed) > MAX_SCAN_REQUEST_BYTES) {
-    return NextResponse.json(
-      {
-        error: `Request body is too large (exceeds ${MAX_SCAN_REQUEST_BYTES.toLocaleString()} bytes)`,
-      },
-      { status: 413 },
-    );
-  }
-  return null;
 }
 
 function isZipFile(file: File): boolean {
@@ -97,18 +72,30 @@ async function handleScanRequest(
   const exhausted = quota.precheck();
   if (exhausted) return exhausted;
 
-  const oversized = rejectOversizedRequest(request);
-  if (oversized) return oversized;
-
-  let form: FormData;
-  try {
-    form = await request.formData();
-  } catch {
+  // Counted while it is read, so a body that declares no length is held to the
+  // same limit as one that does. The zip part has its own limit below.
+  const read = await readCappedForm(request, MAX_SCAN_REQUEST_BYTES);
+  if (read.kind === "too-large") {
+    return NextResponse.json(
+      {
+        error: `Request body is too large (exceeds ${MAX_SCAN_REQUEST_BYTES.toLocaleString()} bytes)`,
+      },
+      { status: 413 },
+    );
+  }
+  if (read.kind === "unreadable") {
+    return NextResponse.json(
+      { error: "Could not read the request body" },
+      { status: 400 },
+    );
+  }
+  if (read.kind === "not-a-form") {
     return NextResponse.json(
       { error: "Request body must be multipart form data" },
       { status: 400 },
     );
   }
+  const form = read.form;
 
   const nameField = form.get("name");
   const projectName = typeof nameField === "string" ? nameField.trim() : "";

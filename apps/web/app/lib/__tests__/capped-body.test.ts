@@ -58,6 +58,34 @@ describe("readCappedBody", () => {
     expect(await readCappedBody(body, 10)).toEqual({ kind: "ok", text: "界" });
   });
 
+  it("keeps no reference to the chunks it was given", async () => {
+    // One byte array, filled again for every chunk: only a reader that copies
+    // each chunk when it arrives gets the text right.
+    const text = "abcdefghij".repeat(10_000);
+    const shared = new Uint8Array(1);
+    let next = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (next === text.length) return controller.close();
+          shared[0] = text.charCodeAt(next);
+          next += 1;
+          controller.enqueue(shared);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const result = await readCappedBody(
+      new Request("http://localhost/", {
+        method: "POST",
+        body,
+        duplex: "half",
+      } as RequestInit),
+      text.length,
+    );
+    expect(result).toEqual({ kind: "ok", text });
+  });
+
   it("reads a request without a body as empty text", async () => {
     expect(
       await readCappedBody(

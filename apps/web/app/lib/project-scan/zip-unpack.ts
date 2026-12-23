@@ -6,10 +6,17 @@ import { Readable } from "node:stream";
 import {
   MAX_SCAN_ENTRY_UNCOMPRESSED_BYTES,
   MAX_SCAN_UNCOMPRESSED_BYTES,
+  MAX_SCAN_UNPACK_MS,
+  MAX_SCAN_ZIP_DEPTH,
   MAX_SCAN_ZIP_ENTRIES,
+  MAX_SCAN_ZIP_FOLDERS,
+  MAX_SCAN_ZIP_NAME_CHARS,
+  MAX_SCAN_ZIP_RECORDS,
   TIER_A_MAX_ENTRY_UNCOMPRESSED_BYTES,
   TIER_A_MAX_UNCOMPRESSED_BYTES,
   TIER_A_MAX_ZIP_ENTRIES,
+  TIER_A_MAX_ZIP_FOLDERS,
+  TIER_A_MAX_ZIP_RECORDS,
 } from "./limits";
 import { isUnsafeEntryName } from "./zip-entry-name";
 
@@ -53,11 +60,16 @@ export class UnsupportedZipLayoutError extends InvalidZipError {
 }
 
 export type ZipUnpackLimitKind =
+  | "records"
   | "entries"
+  | "name"
+  | "depth"
+  | "folders"
+  | "time"
   | "entry-bytes"
   | "uncompressed-bytes";
 
-/** Archive exceeded an extraction budget (entry count / per-file / aggregate). */
+/** Archive exceeded an extraction budget (entries, folders, names, bytes or time). */
 export class ZipResourceLimitError extends Error {
   readonly limit: ZipUnpackLimitKind;
   /**
@@ -91,19 +103,35 @@ export class DuplicateZipEntryError extends Error {
 }
 
 export interface ZipUnpackLimits {
+  /** Records in the zip's listing, including those that are left out. */
+  readonly maxRecords: number;
   readonly maxEntries: number;
+  readonly maxFolders: number;
+  readonly maxDepth: number;
+  readonly maxNameChars: number;
+  readonly maxDurationMs: number;
   readonly maxEntryBytes: number;
   readonly maxUncompressedBytes: number;
 }
 
 export const DEFAULT_ZIP_UNPACK_LIMITS: ZipUnpackLimits = {
+  maxRecords: MAX_SCAN_ZIP_RECORDS,
   maxEntries: MAX_SCAN_ZIP_ENTRIES,
+  maxFolders: MAX_SCAN_ZIP_FOLDERS,
+  maxDepth: MAX_SCAN_ZIP_DEPTH,
+  maxNameChars: MAX_SCAN_ZIP_NAME_CHARS,
+  maxDurationMs: MAX_SCAN_UNPACK_MS,
   maxEntryBytes: MAX_SCAN_ENTRY_UNCOMPRESSED_BYTES,
   maxUncompressedBytes: MAX_SCAN_UNCOMPRESSED_BYTES,
 };
 
 export const TIER_A_ZIP_UNPACK_LIMITS: ZipUnpackLimits = {
+  maxRecords: TIER_A_MAX_ZIP_RECORDS,
   maxEntries: TIER_A_MAX_ZIP_ENTRIES,
+  maxFolders: TIER_A_MAX_ZIP_FOLDERS,
+  maxDepth: MAX_SCAN_ZIP_DEPTH,
+  maxNameChars: MAX_SCAN_ZIP_NAME_CHARS,
+  maxDurationMs: MAX_SCAN_UNPACK_MS,
   maxEntryBytes: TIER_A_MAX_ENTRY_UNCOMPRESSED_BYTES,
   maxUncompressedBytes: TIER_A_MAX_UNCOMPRESSED_BYTES,
 };
@@ -148,6 +176,63 @@ function shouldSkipEntry(name: string): boolean {
   );
 }
 
+/** Every record of a zip's listing starts with these bytes. */
+const LISTING_RECORD = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+
+/**
+ * Refuse a listing with too many records before it is parsed. Counts the
+ * records themselves; the total a zip declares does not have to be true.
+ */
+function assertRecordCount(buffer: Buffer, max: number): void {
+  let found = 0;
+  let at = buffer.indexOf(LISTING_RECORD);
+  while (at !== -1) {
+    found += 1;
+    if (found > max) {
+      throw new ZipResourceLimitError(
+        "records",
+        `Zip lists too many files (exceeds ${max}) and was rejected`,
+      );
+    }
+    at = buffer.indexOf(LISTING_RECORD, at + LISTING_RECORD.length);
+  }
+}
+
+/** Check name length, depth and folder count from the names alone. */
+function assertFolderBudget(
+  entries: ReadonlyArray<{ readonly name: string; readonly dir: boolean }>,
+  limits: ZipUnpackLimits,
+): void {
+  const folders = new Set<string>();
+  for (const entry of entries) {
+    if (entry.name.length > limits.maxNameChars) {
+      throw new ZipResourceLimitError(
+        "name",
+        `A zip entry name is longer than ${limits.maxNameChars} characters and was rejected`,
+      );
+    }
+    const full = path.posix.resolve("/", entry.name.replace(/\\/g, "/"));
+    let folder = entry.dir ? full : path.posix.dirname(full);
+    if (folder.split("/").length - 1 > limits.maxDepth) {
+      throw new ZipResourceLimitError(
+        "depth",
+        `Zip has folders more than ${limits.maxDepth} levels deep and was rejected`,
+      );
+    }
+    // A folder already seen has all its parents in the set.
+    while (folder !== "/" && !folders.has(folder)) {
+      folders.add(folder);
+      if (folders.size > limits.maxFolders) {
+        throw new ZipResourceLimitError(
+          "folders",
+          `Zip has too many folders (exceeds ${limits.maxFolders}) and was rejected`,
+        );
+      }
+      folder = path.posix.dirname(folder);
+    }
+  }
+}
+
 /** True when the archive has a folder layout the scanner does not accept. */
 function hasBareRepositoryLayout(
   entries: ReadonlyArray<{ readonly name: string; readonly dir: boolean }>,
@@ -177,15 +262,16 @@ function hasBareRepositoryLayout(
 
 /**
  * Unpack `buffer` into `destRoot`. Validates every entry BEFORE writing so a
- * zip-slip name never leaves a partial tree on disk. Caps entry count and
- * observed uncompressed bytes so a small compressed archive cannot expand
- * without bound.
+ * zip-slip name never leaves a partial tree on disk. Caps the listing, the
+ * entries, the folders they stand for, the observed uncompressed bytes and the
+ * time, so a small compressed archive cannot expand without bound.
  */
 export async function unpackZipToDir(
   buffer: Buffer,
   destRoot: string,
   limits: ZipUnpackLimits = DEFAULT_ZIP_UNPACK_LIMITS,
 ): Promise<{ filesWritten: number }> {
+  assertRecordCount(buffer, limits.maxRecords);
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(buffer);
@@ -202,6 +288,7 @@ export async function unpackZipToDir(
       `Zip has too many entries (exceeds ${limits.maxEntries}) and was rejected`,
     );
   }
+  assertFolderBudget(entries, limits);
   for (const entry of entries) {
     assertSafeZipEntry(destRoot, entry.name);
   }
@@ -222,7 +309,17 @@ export async function unpackZipToDir(
 
   let filesWritten = 0;
   let uncompressedBytes = 0;
+  const startedAt = performance.now();
+  const assertInTime = () => {
+    if (performance.now() - startedAt > limits.maxDurationMs) {
+      throw new ZipResourceLimitError(
+        "time",
+        "Zip took too long to unpack and was rejected",
+      );
+    }
+  };
   for (const entry of entries) {
+    assertInTime();
     const dest = path.join(destRoot, entry.name.replace(/\\/g, "/"));
     if (entry.dir) {
       await mkdir(dest, { recursive: true });
@@ -248,6 +345,7 @@ export async function unpackZipToDir(
             );
           }
           chunks.push(buf);
+          assertInTime();
         }
       });
     } catch (err) {
