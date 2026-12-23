@@ -12,7 +12,8 @@
     "start": "node dist/index.js",
     "lint": "eslint . --ext .ts,.tsx",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
     "@hexagen/agentic-interaction": "workspace:*",
