@@ -134,13 +134,20 @@ function stageToPhase(stage: number): StagedPhase {
 }
 
 /**
- * What to show for a refused request: the `message` of the JSON body the
- * generation routes answer with, or the body itself when it is something else.
+ * What to show for a refused request: the `message` of the body the generation
+ * routes answer with (`{"type":"error","message":…}`), or any other body as is.
  */
 function refusalText(body: string): string {
   try {
-    const parsed = JSON.parse(body) as { message?: unknown } | null;
-    if (typeof parsed?.message === "string" && parsed.message.trim()) {
+    const parsed = JSON.parse(body) as {
+      type?: unknown;
+      message?: unknown;
+    } | null;
+    if (
+      parsed?.type === "error" &&
+      typeof parsed.message === "string" &&
+      parsed.message.trim()
+    ) {
       return parsed.message;
     }
   } catch {

@@ -534,7 +534,17 @@ test.each([
     "Rate limit exceeded",
   ],
   ["a JSON body without a message as it is", '{"a":1}', '{"a":1}'],
-  ["a message that is not text as it is", '{"message":7}', '{"message":7}'],
+  [
+    "a message that is not text as it is",
+    '{"type":"error","message":7}',
+    '{"type":"error","message":7}',
+  ],
+  [
+    "a blank message as it is",
+    '{"type":"error","message":" "}',
+    '{"type":"error","message":" "}',
+  ],
+  ["another JSON body as it is", '{"message":"a"}', '{"message":"a"}'],
   ["JSON that is not an object as it is", "null", "null"],
   ["the status for an empty body", "", "HTTP 400"],
 ])("a refused request shows %s", async (_title, body, shown) => {
