@@ -16,7 +16,8 @@ export { type CloudLLMPipelineAdapterConfig } from "./cloud-llm-types";
 /**
  * Longest line of a streamed response, in characters, without its newline. A
  * provider sends one small frame per line; a full answer sent as a single
- * frame still fits many times over.
+ * frame still fits many times over. The transport hands over whole chunks, so
+ * what is held is at most this much and one chunk.
  */
 export const MAX_STREAM_LINE_CHARS = 1_000_000;
 

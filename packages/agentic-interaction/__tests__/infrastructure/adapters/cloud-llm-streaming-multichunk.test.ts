@@ -558,6 +558,19 @@ describe("cloud-llm-streaming — length of one line", () => {
     });
   });
 
+  it("stops after one read when a single chunk is longer than the limit", async () => {
+    const result = await run((read) =>
+      read < 4 ? "x".repeat(3 * MAX_STREAM_LINE_CHARS) : null,
+    );
+    assert.deepStrictEqual(result, {
+      calls: 1,
+      reads: 1,
+      cancelled: 1,
+      text: "",
+      errors: [TOO_LONG],
+    });
+  });
+
   it("keeps the text sent before the long line, without a failure frame", async () => {
     const { calls, cancelled, text, errors } = await run((read) =>
       read === 0 ? `${frame("early")}\n` : read < 50 ? "x".repeat(CHUNK) : null,
@@ -578,7 +591,7 @@ describe("cloud-llm-streaming — length of one line", () => {
     assert.ok(text.length > 2 * MAX_STREAM_LINE_CHARS - CHUNK);
   });
 
-  it("reads a character split over two chunks", async () => {
+  it("still reads a character split over two chunks, as before the limit", async () => {
     const bytes = encoder.encode(`${frame("界")}\n`);
     const middle = bytes.indexOf(0xe7) + 1;
     const parts = [bytes.slice(0, middle), bytes.slice(middle)];
