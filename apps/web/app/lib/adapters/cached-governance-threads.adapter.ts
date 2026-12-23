@@ -236,15 +236,22 @@ export class CachedGovernanceThreadsAdapter
       const cleared = await this.local.run(projectId, async () => {
         this.countDiscard(contextKey);
         known = (await this.stamps.readAll()).has(contextKey);
-        await this.markDiscarded((key) => key === contextKey);
-        return this.cache.clearGovernanceThread(contextKey);
+        const result = await this.cache.clearGovernanceThread(contextKey);
+        // A refused clear must not mark the owner's server copy.
+        if (result.success) {
+          await this.markDiscarded((key) => key === contextKey);
+        }
+        return result;
       });
-      await this.remote.run(projectId, () =>
+      if (!cleared.success) return cleared;
+      const deleted = await this.remote.run(projectId, () =>
         known
           ? this.deleteDiscarded(projectId, contextKey)
           : this.deleteUnknown(projectId, contextKey),
       );
-      return cleared;
+      return deleted
+        ? cleared
+        : failure("the thread was not deleted on the server");
     } catch (cause) {
       return { success: false, error: cause };
     }
@@ -328,10 +335,10 @@ export class CachedGovernanceThreadsAdapter
       return show(mine, unsent);
     }
 
-    if (stamp?.discarded && stamp.rev === server.rev) {
-      this.laterRemote(address.projectId, () =>
-        this.deleteDiscarded(address.projectId, contextKey),
-      );
+    if (stamp?.discarded && (stamp.rev === null || stamp.rev === server.rev)) {
+      this.laterRemote(address.projectId, async () => {
+        await this.deleteDiscarded(address.projectId, contextKey);
+      });
       return show([]);
     }
 
@@ -464,9 +471,9 @@ export class CachedGovernanceThreadsAdapter
         ...(current.length === 0 ? { discarded: true } : {}),
       });
       if (current.length === 0) {
-        this.laterRemote(address.projectId, () =>
-          this.deleteDiscarded(address.projectId, contextKey),
-        );
+        this.laterRemote(address.projectId, async () => {
+          await this.deleteDiscarded(address.projectId, contextKey);
+        });
       }
       return;
     }
@@ -480,33 +487,51 @@ export class CachedGovernanceThreadsAdapter
     this.setDeviceOnly(contextKey, false);
   }
 
-  /** Deletes the server copy of a discarded thread. Runs in `remote`. */
+  /**
+   * Deletes the server copy of a discarded thread. False while a copy may be
+   * left there; the marker then stays for the next load. Runs in `remote`.
+   */
   private async deleteDiscarded(
     projectId: string,
     contextKey: string,
-  ): Promise<void> {
-    const address = await this.addressOf(projectId, contextKey);
-    if (address === null) return;
+  ): Promise<boolean> {
     const stamp = (await this.stamps.readAll()).get(contextKey);
-    if (!stamp?.discarded || stamp.ownerId !== address.userId) return;
-    if (stamp.rev === null) return;
+    if (!stamp?.discarded) return true;
+    const address = await this.addressOf(projectId, contextKey);
+    if (address === null || stamp.ownerId !== address.userId) return false;
+    let { rev } = stamp;
+    if (rev === null) {
+      // The answer to the first write never came: ask what is there.
+      const server = await this.readServer(address);
+      if (server.state === "found") rev = server.rev;
+      else if (server.state !== "absent") return false;
+    }
     // Refused: the next load decides. It deletes the same revision, and shows
     // one that another device has written since.
     const { userId, documentId } = address;
-    if (!(await this.deleteCopy(userId, documentId, stamp.rev)).ok) return;
+    if (rev !== null && !(await this.deleteCopy(userId, documentId, rev)).ok) {
+      return false;
+    }
     await this.dropMarkers(projectId, (key) => key === contextKey);
+    return true;
   }
 
-  /** Deletes a thread this browser has no stamp of. Runs in `remote`. */
+  /**
+   * Deletes a thread this browser has no stamp of. False when the server copy
+   * may be left. Runs in `remote`.
+   */
   private async deleteUnknown(
     projectId: string,
     contextKey: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const address = await this.addressOf(projectId, contextKey);
-    if (address === null) return;
+    // An organization's threads are in the browser only.
+    if (address === null) return this.tenantIdSource() !== null;
     const server = await this.readServer(address);
-    if (server.state !== "found") return;
-    await this.deleteCopy(address.userId, address.documentId, server.rev);
+    if (server.state !== "found") return server.state === "absent";
+    return (
+      await this.deleteCopy(address.userId, address.documentId, server.rev)
+    ).ok;
   }
 
   private async deleteCopy(userId: string, documentId: string, rev: number) {
@@ -523,6 +548,8 @@ export class CachedGovernanceThreadsAdapter
   private async purgeServer(projectId: string): Promise<boolean> {
     const userId = await this.signedInUser();
     if (userId === null) {
+      // Signed out, what the server holds for this project is not known.
+      if (this.tenantIdSource() === null) return false;
       // Complete only if this browser knows of nothing left on the server.
       return ![...(await this.stamps.readAll()).keys()].some(
         (contextKey) => projectIdOfThread(contextKey) === projectId,
@@ -637,10 +664,8 @@ export class CachedGovernanceThreadsAdapter
     await this.stamps.change((stamps) => {
       for (const [contextKey, stamp] of [...stamps]) {
         if (!matches(contextKey)) continue;
-        if (stamp.rev === null) stamps.delete(contextKey);
-        else {
-          stamps.set(contextKey, { ...stamp, unsent: [], discarded: true });
-        }
+        // Also without a revision: a first write may have arrived unanswered.
+        stamps.set(contextKey, { ...stamp, unsent: [], discarded: true });
       }
     });
   }
