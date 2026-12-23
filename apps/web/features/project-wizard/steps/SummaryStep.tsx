@@ -22,6 +22,7 @@ import {
   AddOnsSummary,
   ExportActions,
   GenerateConfirmDialog,
+  SaveCopyDialog,
 } from "./summary-step";
 
 interface SummaryStepProps {
@@ -38,6 +39,11 @@ interface SummaryStepProps {
   openProjectName?: string;
   /** Files of that project edited in the code view. */
   editedFilePaths?: readonly string[];
+  /** Set when the page holds a project that can be saved as a copy. */
+  saveCopy?: {
+    suggestedName: () => string;
+    save: (name: string, tenantId: string | null) => Promise<string | null>;
+  };
   currentStep?: number;
   totalSteps?: number;
   title?: string;
@@ -60,6 +66,7 @@ export function SummaryStep({
   errorMessage,
   openProjectName,
   editedFilePaths,
+  saveCopy,
   currentStep = 6,
   totalSteps = 6,
   title,
@@ -67,6 +74,11 @@ export function SummaryStep({
 }: SummaryStepProps) {
   const { watch } = useFormContext<ProjectConfig>();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // What the copy dialog was opened with; kept while the copy takes its place.
+  const [copyOffer, setCopyOffer] = useState<{
+    suggestedName: string;
+    sourceName?: string;
+  } | null>(null);
 
   const { state: zipState, canExport, exportZip } = useZipExport();
   const {
@@ -171,7 +183,24 @@ export function SummaryStep({
         currentStep={currentStep}
         totalSteps={totalSteps}
         showNext={false}
+        onSaveCopy={
+          saveCopy
+            ? () =>
+                setCopyOffer({
+                  suggestedName: saveCopy.suggestedName(),
+                  sourceName: openProjectName,
+                })
+            : undefined
+        }
       />
+
+      {copyOffer && saveCopy && (
+        <SaveCopyDialog
+          {...copyOffer}
+          onSave={saveCopy.save}
+          onClose={() => setCopyOffer(null)}
+        />
+      )}
 
       <GenerateConfirmDialog
         open={confirmOpen}
