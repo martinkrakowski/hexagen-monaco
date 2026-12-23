@@ -10,7 +10,9 @@ This doc captures the items deliberately **deferred** from that PR's code review
 
 ## Follow-ups
 
-### 1. Unify `AiGeneratingStep` and `ManifestGeneratingStep` (review #4 + #7) — High value, low effort
+### 1. Unify `AiGeneratingStep` and `ManifestGeneratingStep` (review #4 + #7) — ✅ done (PR #1018)
+
+**Done (PR #1018).** Both flows render `features/manifest-generation/ManifestGeneratingStep.tsx`. The text below is the original note.
 
 **Problem.** `GenerateWithAi/AiGeneratingStep.tsx` is a near-verbatim copy of `import-project-spec/ManifestGeneratingStep.tsx`; they differ only in whether they forward `stageLabels` to `ThinkingBlock`. `ThinkingBlock` already treats `stageLabels` as an optional override (search for `stageLabels?.[phase] ?? STAGE_LABELS[phase]` in `GenerateWithAi/ThinkingBlock.tsx`), so a single component covers both flows. The duplicated `generationError` prop/banner is review finding #7 — dead for the AI flow (which now falls back to the form on error) but live for the import flow, so it belongs on the shared component.
 

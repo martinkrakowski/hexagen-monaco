@@ -351,3 +351,252 @@ describe("GithubScanPage — a run that is blocked", () => {
     expect(screen.getByText(/counted against today's scan limit/)).toBeTruthy();
   });
 });
+
+describe("GithubScanPage — from the finished scan into ratification", () => {
+  const FINDING = {
+    rule: "domain-layer-import",
+    file: "packages/orders/src/domain/order.ts",
+    specifier: "node:fs",
+    message: "domain imports node:fs",
+  };
+  const NO_ENTRIES = { fresh: [], baselined: [], stale: [], expired: [] };
+
+  const S3_HEADING =
+    "1 package found. Confirm whether it is a bounded context.";
+  const FORM_LABEL = "Repository";
+
+  /** A finished run whose layout names one usable package. */
+  function stubScan(overrides: Record<string, unknown> = {}) {
+    stubFetch(() =>
+      fakeResponse({
+        body: streamOf([
+          frame({ type: "stage-start", stage: 0, label: "Clone" }),
+          frame({
+            type: "done",
+            result: {
+              ...DONE_RESULT,
+              layoutExcerpt:
+                "contexts:\n  orders:\n    root: packages/orders\n    layers:\n      domain: [src/domain]\n",
+              ...overrides,
+            },
+          }),
+        ]),
+      }),
+    );
+  }
+
+  async function finishScan(user: ReturnType<typeof userEvent.setup>) {
+    await renderPage();
+    await user.type(screen.getByLabelText(FORM_LABEL), "acme/checkout");
+    fireEvent.submit(formElement());
+    await screen.findByRole("button", { name: "Back to import options" });
+  }
+
+  function continueButton() {
+    return screen.getByRole("button", { name: "Continue" });
+  }
+
+  it("moves on only when Continue is pressed", async () => {
+    const user = userEvent.setup();
+    stubScan();
+    await finishScan(user);
+
+    // The result is still there; nothing advanced by itself.
+    expect(screen.getByText("Scan found violations")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: S3_HEADING })).toBeNull();
+
+    await user.click(continueButton());
+    expect(screen.getByRole("heading", { name: S3_HEADING })).toBeTruthy();
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(postCalls()).toHaveLength(1);
+  });
+
+  it("offers no Continue when the scan came back without a report", async () => {
+    const user = userEvent.setup();
+    stubScan({ reportMarkdown: null });
+    await finishScan(user);
+
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(screen.getByText(/came back without a report/)).toBeTruthy();
+  });
+
+  it("offers no Continue on a verdict that measured nothing", async () => {
+    const user = userEvent.setup();
+    stubScan({ verdict: "could-not-run", errorMessage: "no workspaces" });
+    await finishScan(user);
+
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("offers no Continue on a blocked run", async () => {
+    const user = userEvent.setup();
+    stubFetch(() =>
+      fakeResponse({
+        body: streamOf([
+          frame({ type: "error", code: "timeout", message: "Out of time." }),
+        ]),
+      }),
+    );
+    await renderPage();
+    await user.type(screen.getByLabelText(FORM_LABEL), "acme/checkout");
+    fireEvent.submit(formElement());
+
+    await screen.findByRole("button", { name: "Try another way" });
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("walks layout, manifest, findings and report in order", async () => {
+    const user = userEvent.setup();
+    stubScan({
+      findings: { collected: true, ...NO_ENTRIES, fresh: [FINDING] },
+    });
+    await finishScan(user);
+
+    await user.click(continueButton());
+    expect(screen.getByRole("heading", { name: S3_HEADING })).toBeTruthy();
+
+    await user.click(continueButton());
+    // S4, seeded with the project name the scan was started under.
+    expect(
+      (screen.getByLabelText("System name") as HTMLInputElement).value,
+    ).toBe("checkout");
+
+    await user.click(continueButton());
+    // S5, showing the finding the scan sent back.
+    expect(document.body.textContent).toContain(FINDING.file);
+    expect(
+      screen.queryByRole("button", { name: "Install the gate" }),
+    ).toBeNull();
+
+    await user.click(continueButton());
+    // S6. Reached by four presses and no navigation.
+    expect(
+      screen.getByRole("button", { name: "Install the gate" }),
+    ).toBeTruthy();
+    expect(routerPush).not.toHaveBeenCalled();
+  });
+
+  it("creates the manifest from what was ratified, only when asked on the report", async () => {
+    const user = userEvent.setup();
+    stubScan({
+      verdict: "pass",
+      exitCode: 0,
+      findings: { collected: true, ...NO_ENTRIES },
+    });
+    await finishScan(user);
+    await user.click(continueButton());
+    await user.click(continueButton());
+    const system = screen.getByLabelText("System name");
+    await user.clear(system);
+    await user.type(system, "Acme Checkout");
+    await user.click(continueButton());
+
+    // On the report: the scan is still the only thing that was sent.
+    expect(postCalls()).toHaveLength(1);
+
+    await user.click(
+      screen.getByRole("button", { name: "Create manifest.yaml" }),
+    );
+    const calls = postCalls();
+    expect(calls).toHaveLength(2);
+    const [url, init] = calls[1] as [string, RequestInit];
+    expect(url).toBe("/api/projects/bootstrap");
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      system: "Acme Checkout",
+      contexts: [{ name: "orders", include: true }],
+    });
+    expect(routerPush).not.toHaveBeenCalled();
+  });
+
+  it("skips the findings screen when the scan read the list and it is empty", async () => {
+    const user = userEvent.setup();
+    stubScan({
+      verdict: "pass",
+      exitCode: 0,
+      findings: { collected: true, ...NO_ENTRIES },
+    });
+    await finishScan(user);
+    await user.click(continueButton());
+    await user.click(continueButton());
+    await user.click(continueButton());
+
+    expect(
+      screen.getByRole("button", { name: "Install the gate" }),
+    ).toBeTruthy();
+  });
+
+  it("stops at the findings screen when the scan sent no list, and says so beforehand", async () => {
+    // What the route sends today: DONE_RESULT has no `findings` key.
+    const user = userEvent.setup();
+    stubScan();
+    await finishScan(user);
+    expect(screen.getByText(/came back without a findings list/)).toBeTruthy();
+
+    await user.click(continueButton());
+    await user.click(continueButton());
+    await user.click(continueButton());
+
+    expect(document.body.textContent).toMatch(/not the same as a clean tree/);
+    expect((continueButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("walks back from findings to manifest to layout", async () => {
+    const user = userEvent.setup();
+    stubScan({
+      findings: { collected: true, ...NO_ENTRIES, fresh: [FINDING] },
+    });
+    await finishScan(user);
+    await user.click(continueButton());
+    await user.click(continueButton());
+    await user.click(continueButton());
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      (screen.getByLabelText("System name") as HTMLInputElement).value,
+    ).toBe("checkout");
+
+    // S4 renders its own Back in the column; the footer's leaves the flow.
+    await user.click(
+      screen.getByRole("button", { name: "Back to the layout" }),
+    );
+    expect(screen.getByRole("heading", { name: S3_HEADING })).toBeTruthy();
+  });
+
+  it("Back from the layout screen discards the scan and returns to the form", async () => {
+    const user = userEvent.setup();
+    stubScan();
+    await finishScan(user);
+    await user.click(continueButton());
+    await user.click(screen.getByRole("button", { name: "Back" }));
+
+    // The form, not a blank `tier_pick`, with what was typed still there.
+    expect((screen.getByLabelText(FORM_LABEL) as HTMLInputElement).value).toBe(
+      "acme/checkout",
+    );
+    const notice = screen.getByRole("status").textContent;
+    expect(notice).toMatch(/scan was discarded/);
+    expect(notice).toMatch(/counts against today's scan limit/);
+    // Nothing was re-run on the user's behalf.
+    expect(postCalls()).toHaveLength(1);
+    expect(routerPush).not.toHaveBeenCalled();
+  });
+
+  it("carries nothing ratified from a discarded scan into the next one", async () => {
+    const user = userEvent.setup();
+    stubScan();
+    await finishScan(user);
+    await user.click(continueButton());
+    const rename = screen.getByDisplayValue("orders");
+    await user.clear(rename);
+    await user.type(rename, "renamed");
+    await user.click(screen.getByRole("button", { name: "Back" }));
+
+    fireEvent.submit(formElement());
+    await screen.findByRole("button", { name: "Back to import options" });
+    await user.click(continueButton());
+
+    expect(screen.getByDisplayValue("orders")).toBeTruthy();
+    expect(screen.queryByDisplayValue("renamed")).toBeNull();
+    expect(postCalls()).toHaveLength(2);
+  });
+});

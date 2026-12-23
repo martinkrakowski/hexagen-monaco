@@ -1,7 +1,11 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 
-import { mapGithubPublishFailure } from "./github-publish-errors";
+import {
+  githubActionLabel,
+  mapGithubPublishFailure,
+} from "./github-publish-errors";
+import { PUBLISH_ACCESS_REQUIRED } from "./github-scopes";
 
 describe("mapGithubPublishFailure", () => {
   it("passes the server's user-ready message through for workflow_scope_required", () => {
@@ -19,6 +23,28 @@ describe("mapGithubPublishFailure", () => {
         message: "Reconnect GitHub to grant workflow permission, then retry.",
         code: "workflow_scope_required",
       },
+    );
+  });
+
+  it("passes the server's user-ready message through for publish_access_required", () => {
+    assert.deepEqual(
+      mapGithubPublishFailure(
+        {
+          kind: "http-error",
+          status: 403,
+          message: PUBLISH_ACCESS_REQUIRED.error,
+          code: PUBLISH_ACCESS_REQUIRED.code,
+        },
+        "publish",
+      ),
+      {
+        message: PUBLISH_ACCESS_REQUIRED.error,
+        code: "publish_access_required",
+      },
+    );
+    assert.equal(
+      githubActionLabel("publish_access_required"),
+      "Allow GitHub access",
     );
   });
 

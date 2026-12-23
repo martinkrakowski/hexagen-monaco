@@ -3,10 +3,10 @@ import type {
   GenerateManifestPipelineOutput,
   GenerateManifestPipelineToolPort,
 } from "../ports/in/generate-manifest-pipeline-tool.port.js";
-import type { ManifestGenerationPort } from "../ports/out/manifest-generation.port.js";
+import type { ManifestGenerationOrchestrationPort } from "../ports/out/manifest-generation-orchestration.port.js";
 
 export class GenerateManifestPipelineToolUseCase implements GenerateManifestPipelineToolPort {
-  constructor(private readonly port: ManifestGenerationPort) {}
+  constructor(private readonly port: ManifestGenerationOrchestrationPort) {}
 
   async execute(
     input: GenerateManifestPipelineInput,

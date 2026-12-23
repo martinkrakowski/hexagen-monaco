@@ -113,4 +113,20 @@ describe("POST /api/export/github", () => {
     assert.match(body.warnings[0], /workflows\/sync-integrity\.yml/);
     assert.equal(body.githubLink.branch, "main");
   });
+
+  it("refuses with publish_access_required, before any export, when the grant is identity only", async () => {
+    vi.mocked(getToken).mockResolvedValue({
+      accessToken: "gho_test",
+      login: "octocat",
+      githubScope: "read:user,user:email",
+    } as never);
+
+    const res = await POST(post(validBody));
+
+    assert.equal(res.status, 403);
+    const body = await res.json();
+    assert.equal(body.code, "publish_access_required");
+    assert.doesNotMatch(body.error, /\(\d{3}\)/);
+    assert.equal(execute.mock.calls.length, 0);
+  });
 });

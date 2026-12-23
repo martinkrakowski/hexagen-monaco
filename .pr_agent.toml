@@ -70,6 +70,24 @@ custom_model_max_tokens = 128000
 # and suggestion bodies are a few thousand tokens —
 # but a budget that only holds while the model is well behaved is not a budget.
 max_model_tokens = 70000
+# Context lines around each hunk, for BOTH reviewers: neither workflow sets these
+# keys in its env (env would win over this file). The bundled defaults are 5
+# before, 1 after and a 10-line dynamic search (same in 0.42.0 and 0.47.0).
+#
+# PR-Agent caps patch_extra_lines_before/after at 10, so a larger value here is
+# silently cut. The dynamic search has no cap: it reaches back up to 40 lines for
+# the enclosing function or class line (all 40 when the hunk header names none),
+# and falls back to patch_extra_lines_before when that line is not found.
+#
+# The 70000 prompt budget above is unchanged, so the window arithmetic still
+# holds. At most 44 lines per hunk are new: 35 before (the header was beyond the
+# old 10-line search, which fell back to 5) and 9 after, roughly 440 tokens at
+# 10 tokens a line. 100 hunks on a ~20k diff plus ~12k of context files is
+# ~76k: over budget, and PR-Agent then drops ALL extra lines and works from the
+# plain diff before it prunes any file.
+max_extra_lines_before_dynamic_context = 40
+patch_extra_lines_before = 10
+patch_extra_lines_after = 10
 repo_context_files = [
   ".agents/PR_REVIEW_RUBRIC.md",
   "best_practices.md",

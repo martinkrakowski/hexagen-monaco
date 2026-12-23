@@ -5,6 +5,7 @@
 **Type:** Architecture
 **Resolves:** `docs/planning/github-publish-workflow-scope-remediation.md` open questions Q1/Q2 (§8) — tracked as decision D3 in `docs/planning/2026-07-25-remaining-work-consolidated-plan.md`; shipped as PRs #431 and #435
 **Extends:** PR #330 (sync-integrity workflow auto-injection — the change that made this failure universal)
+**Amended:** 2026-12-23 (scopes requested in two steps, see the end)
 
 ## Context
 
@@ -144,3 +145,23 @@ callback never exposes them.
 - The optional PR-3 from the remediation plan (prefixing raw GitHub error
   passthroughs with the failing operation name) remains deferred; the typed
   codes reduced its urgency.
+
+## Amendment (2026-12-23): scopes requested in two steps
+
+Decision 4 requested every scope at sign-in. The request is now split
+(`apps/web/app/lib/github-scopes.ts`):
+
+- **Sign-in** requests `read:user user:email`.
+- **Publishing** (the publish button, the editor push, Reconnect) requests
+  `read:user user:email repo workflow`, through the same provider with a
+  `scope` authorization parameter.
+
+The jwt callback records the scopes GitHub granted (`token.githubScope`), and
+the session exposes only the derived boolean `user.canPublish`. A publish route
+called without the grant answers 403 with the snake_case code
+`publish_access_required`, before it contacts GitHub; the UI offers "Allow
+GitHub access". A session from before the scopes were recorded has no
+`githubScope` and is treated as it was before.
+
+The rest of this ADR stands: a token is minted only by an OAuth round trip, and
+it never reaches the browser.

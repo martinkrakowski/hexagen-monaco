@@ -7,6 +7,7 @@ import {
 import { getGenerateProject } from "@/lib/wire.server";
 import { wizardToManifest } from "@hexagen/wizard-orchestration";
 import { readAddOnAnswers } from "@/lib/add-on-answers";
+import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import type { Manifest } from "@hexagen/sync";
 import { guardBrownfieldProject } from "../../../../lib/platform/brownfield-guard";
 
@@ -54,6 +55,10 @@ export async function POST(request: NextRequest) {
         },
         { status: 401 },
       );
+    }
+
+    if (!canPublishWith(token?.githubScope)) {
+      return NextResponse.json(PUBLISH_ACCESS_REQUIRED, { status: 403 });
     }
 
     if (!owner) {

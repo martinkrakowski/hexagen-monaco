@@ -84,6 +84,19 @@ describe("ExportDialog — error-code affordances", () => {
     assert.strictEqual(onReconnect.mock.calls.length, 1);
   });
 
+  it("publish_access_required → 'Allow GitHub access' label, no scope caveat", () => {
+    const onReconnect = vi.fn();
+    setup({
+      error: "Publishing needs access to your GitHub repositories.",
+      errorCode: "publish_access_required",
+      onReconnect,
+    });
+
+    assert.doesNotMatch(bodyText(), CAVEAT);
+    clickButton(/^Allow GitHub access$/);
+    assert.strictEqual(onReconnect.mock.calls.length, 1);
+  });
+
   it("no errorCode (generic failure) → the message renders, neither reconnect button appears", () => {
     setup({
       error: "Repository creation failed.",

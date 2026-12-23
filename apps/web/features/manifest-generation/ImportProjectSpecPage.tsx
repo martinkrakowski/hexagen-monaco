@@ -33,10 +33,11 @@ import { SpecUploadStep } from "./import-project-spec/SpecUploadStep";
 import { SpecReviewStep } from "./import-project-spec/SpecReviewStep";
 import { SpecConvertingStep } from "./import-project-spec/SpecConvertingStep";
 import { SpecDescriptionFallbackStep } from "./import-project-spec/SpecDescriptionFallbackStep";
-import { ManifestGeneratingStep } from "./import-project-spec/ManifestGeneratingStep";
+import { ManifestGeneratingStep } from "./ManifestGeneratingStep";
 import { ModelSetupPrompt } from "./GenerateWithAi/ModelSetupPrompt";
 import {
   extractSpecSummary,
+  SPEC_STAGE_LABELS,
   type SpecSummary,
 } from "./import-project-spec/utils";
 
@@ -776,6 +777,7 @@ export default function ImportProjectSpecPage() {
             stepDetail={stepDetail}
             stageProgress={stageProgress}
             verboseLog={verboseLog}
+            stageLabels={SPEC_STAGE_LABELS}
             validationReport={specGeneration.validationReport}
             repairSummary={specGeneration.repairSummary}
           />

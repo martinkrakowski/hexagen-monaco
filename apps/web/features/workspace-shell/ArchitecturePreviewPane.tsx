@@ -8,6 +8,7 @@ import { useWizardData } from "./contexts/WizardLifecycleContext";
 import { useEditorPush } from "./hooks/useEditorPush";
 import { useActiveWorkspace } from "@/contexts/ActiveWorkspaceContext";
 import { useExternalIntegration } from "@/contexts/ExternalIntegrationContext";
+import { githubActionLabel } from "@/lib/github-publish-errors";
 
 import type { ViewMode } from "@/types/view-mode";
 
@@ -114,7 +115,7 @@ export const ArchitecturePreviewPane = React.memo(
                   className="absolute bottom-0 inset-x-0 px-4 py-2 text-xs text-destructive bg-destructive/10 border-t border-destructive/20"
                 >
                   {pushError}
-                  {/* Both actionable codes route through signIn: a fresh OAuth
+                  {/* Every actionable code routes through signIn: a fresh OAuth
                       round-trip is the only way to mint a re-scoped token. */}
                   {pushErrorCode && (
                     <button
@@ -122,9 +123,7 @@ export const ArchitecturePreviewPane = React.memo(
                       onClick={() => void signIn()}
                       className="ml-2 text-xs font-medium underline underline-offset-2 hover:opacity-80"
                     >
-                      {pushErrorCode === "workflow_scope_required"
-                        ? "Reconnect GitHub"
-                        : "Sign in to GitHub"}
+                      {githubActionLabel(pushErrorCode)}
                     </button>
                   )}
                 </div>
