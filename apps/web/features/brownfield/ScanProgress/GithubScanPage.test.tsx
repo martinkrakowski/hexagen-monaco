@@ -476,6 +476,38 @@ describe("GithubScanPage — from the finished scan into ratification", () => {
     expect(routerPush).not.toHaveBeenCalled();
   });
 
+  it("creates the manifest from what was ratified, only when asked on the report", async () => {
+    const user = userEvent.setup();
+    stubScan({
+      verdict: "pass",
+      exitCode: 0,
+      findings: { collected: true, ...NO_ENTRIES },
+    });
+    await finishScan(user);
+    await user.click(continueButton());
+    await user.click(continueButton());
+    const system = screen.getByLabelText("System name");
+    await user.clear(system);
+    await user.type(system, "Acme Checkout");
+    await user.click(continueButton());
+
+    // On the report: the scan is still the only thing that was sent.
+    expect(postCalls()).toHaveLength(1);
+
+    await user.click(
+      screen.getByRole("button", { name: "Create manifest.yaml" }),
+    );
+    const calls = postCalls();
+    expect(calls).toHaveLength(2);
+    const [url, init] = calls[1] as [string, RequestInit];
+    expect(url).toBe("/api/projects/bootstrap");
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      system: "Acme Checkout",
+      contexts: [{ name: "orders", include: true }],
+    });
+    expect(routerPush).not.toHaveBeenCalled();
+  });
+
   it("skips the findings screen when the scan read the list and it is empty", async () => {
     const user = userEvent.setup();
     stubScan({

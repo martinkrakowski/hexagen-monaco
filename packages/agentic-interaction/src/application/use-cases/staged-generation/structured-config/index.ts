@@ -2,7 +2,11 @@
 // barrel would also publish the helpers the parts share among themselves. It
 // lists what the use case file re-exports from this folder, and nothing else.
 
-export type { StructuredConfigContext, StructuredConfig } from "./types.js";
+export type {
+  StructuredConfigGenerationCallbacks,
+  StructuredConfigContext,
+  StructuredConfig,
+} from "./types.js";
 export { parseStructuredConfig } from "./parse.js";
 export { StructuredConfigShapeError } from "./shape.js";
 export { normalizeDialect } from "./dialect.js";
@@ -29,3 +33,10 @@ export {
   buildPreDefinedPortMap,
   buildPreDefinedAdapterBindings,
 } from "./pre-defined-maps.js";
+export type { ManifestRepairSummary } from "./repair-gate.js";
+export {
+  evaluateRepairGate,
+  stripReconstructionArtifacts,
+} from "./repair-gate.js";
+export { structuralManifestErrors } from "./structural-errors.js";
+export { rekeyDomainAnalysisToManifest } from "./rekey.js";

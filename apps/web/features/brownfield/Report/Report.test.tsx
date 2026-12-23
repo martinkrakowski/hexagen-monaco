@@ -103,6 +103,18 @@ describe("Report (S6 container)", () => {
     );
   });
 
+  it("offers no manifest when nothing was ratified, and still installs the gate", () => {
+    renderContainer();
+
+    expect(
+      screen.queryByRole("button", { name: "Create manifest.yaml" }),
+    ).toBeNull();
+    const install = screen.getByRole("button", {
+      name: "Install the gate",
+    }) as HTMLButtonElement;
+    expect(install.disabled).toBe(false);
+  });
+
   it("blocks the installer when the scan could not run", () => {
     const button = renderAndFindInstall({
       ...cleanScan(),

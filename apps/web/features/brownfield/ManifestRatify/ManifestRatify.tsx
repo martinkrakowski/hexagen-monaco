@@ -21,9 +21,8 @@ import { previewScope } from "./scope-preview";
  *
  * Wires the pure rules (`manifest-draft.ts`, `scope-preview.ts`) to the
  * presentational `ManifestRatifyView`. It performs no I/O: writing the manifest
- * is `POST /api/projects/bootstrap` (BF-4.3), which the flow's boundary
- * component owns because it is the thing that also knows the scan id, the quota
- * cookie and the draft store.
+ * is `POST /api/projects/bootstrap` (BF-4.3), which `ManifestBootstrap` calls
+ * from the report screen when the user asks for the file.
  *
  * ## Why the draft is CONTROLLED
  *
