@@ -20,13 +20,14 @@ import {
 
 const harness = vi.hoisted(() => ({
   loadProjects: vi.fn(),
+  updateProjectRecord: vi.fn(),
   postJson: vi.fn(),
 }));
 
 vi.mock("@/lib/wire.client", () => ({
   getSavedProjectsPersistence: () => ({
     loadProjects: harness.loadProjects,
-    updateProjectRecord: async () => ({ success: true, value: undefined }),
+    updateProjectRecord: harness.updateProjectRecord,
   }),
   getEditorWorkspacePersistence: () => ({
     loadWorkspace: async () => ({ success: true, value: null }),
@@ -80,6 +81,9 @@ async function renderLinked() {
 describe("GitHub publish across a project switch", () => {
   beforeEach(() => {
     harness.loadProjects.mockReset().mockResolvedValue(loaded);
+    harness.updateProjectRecord
+      .mockReset()
+      .mockResolvedValue({ success: true });
     harness.postJson.mockReset().mockResolvedValue({
       kind: "http-error",
       status: 500,
@@ -124,6 +128,44 @@ describe("GitHub publish across a project switch", () => {
     await act(async () => publish.retryGithubExport());
 
     assert.equal(harness.postJson.mock.calls.length, 1);
+  });
+
+  it("retries the current project's publish after a late earlier run", async () => {
+    harness.loadProjects.mockResolvedValue({
+      success: true,
+      value: [
+        ...loaded.value,
+        { id: "p2", githubLink: { ...link, repo: "second" }, formState: {} },
+      ],
+    });
+    let release: () => void = () => {};
+    harness.updateProjectRecord.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => (release = () => resolve({ success: true }))),
+    );
+    const view = await renderLinked();
+    const submit = () =>
+      publish.submitPublishSettings({
+        mode: "scaffold",
+        commitMessage: "m",
+        remember: false,
+      });
+    let late: Promise<void> = Promise.resolve();
+    act(() => {
+      late = submit();
+    });
+    await act(async () => view.rerender(tree("p2")));
+    await waitFor(() => assert.equal(record.connectedRepo?.repo, "second"));
+    await act(async () => submit());
+    await act(async () => {
+      release();
+      await late;
+    });
+    await act(async () => publish.retryGithubExport());
+
+    const [, body] = harness.postJson.mock.calls.at(-1)!;
+    assert.equal(body.projectId, "p2");
+    assert.equal(body.repoName, "second");
   });
 
   it("keeps a publish that finishes late off the next project", async () => {

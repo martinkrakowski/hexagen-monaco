@@ -177,7 +177,18 @@ export function GithubPublishProvider({
 
   // Replayed by Retry; the latest editor clearUnpushed kept in a ref so the
   // push callbacks stay referentially stable.
-  const lastOperationRef = useRef<LastOperation | null>(null);
+  const lastOperationRef = useRef<
+    (LastOperation & { projectId: string }) | null
+  >(null);
+  // A run that reaches this after a switch leaves the current project's
+  // operation in place.
+  const rememberOperation = useCallback(
+    (operation: LastOperation) => {
+      if (!projectId || projectIdRef.current !== projectId) return;
+      lastOperationRef.current = { ...operation, projectId };
+    },
+    [projectId],
+  );
   const onEditorPushedRef = useRef(onEditorPushed);
   onEditorPushedRef.current = onEditorPushed;
 
@@ -186,7 +197,7 @@ export function GithubPublishProvider({
   const runScaffoldPublish = useCallback(
     async (args: ScaffoldPublishArgs) => {
       if (!projectId) return;
-      lastOperationRef.current = { kind: "scaffold", args };
+      rememberOperation({ kind: "scaffold", args });
       // Same fail-closed imported-manifest resolution as the ZIP path, from the
       // one shared resolver (REA-005). lastOperationRef stays set so Retry
       // re-checks after a fix.
@@ -267,6 +278,7 @@ export function GithubPublishProvider({
       savedManifestYaml,
       persistGithubLink,
       setState,
+      rememberOperation,
     ],
   );
 
@@ -274,7 +286,7 @@ export function GithubPublishProvider({
   const runEditorPush = useCallback(
     async (commitMessage: string) => {
       if (!projectId || !githubLink) return;
-      lastOperationRef.current = { kind: "editor", message: commitMessage };
+      rememberOperation({ kind: "editor", message: commitMessage });
 
       const files = await loadEditorFiles(projectId);
       if (Object.keys(files).length === 0) {
@@ -315,7 +327,7 @@ export function GithubPublishProvider({
         githubLink: nextLink,
       });
     },
-    [projectId, githubLink, persistGithubLink, setState],
+    [projectId, githubLink, persistGithubLink, setState, rememberOperation],
   );
 
   // Dispatch a chosen publish mode against the linked repo.
@@ -427,13 +439,13 @@ export function GithubPublishProvider({
 
   const retryGithubExport = useCallback(async () => {
     const op = lastOperationRef.current;
-    if (!op) return;
+    if (!op || op.projectId !== projectId) return;
     if (op.kind === "scaffold") {
       await runScaffoldPublish(op.args);
     } else {
       await runEditorPush(op.message);
     }
-  }, [runScaffoldPublish, runEditorPush]);
+  }, [projectId, runScaffoldPublish, runEditorPush]);
 
   const closeDialog = useCallback(() => {
     lastOperationRef.current = null;
