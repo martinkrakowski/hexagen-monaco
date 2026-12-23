@@ -93,7 +93,8 @@ denied: `name` is `hexagen_propose_patch`, `goal_id` is the slice id,
 `halt_reason` is `completed` for a stored proposal and otherwise the denial
 code (`grant_denied`, `grant_expired`, `grant_revoked`; a patch the tool refuses
 to read is `grant_denied` too), and `transaction_ids` is empty. A call with no
-grant, or a grant with no `id`, is a `grant_missing` record. The proposal's
+verified grant (none, one with no `id`, or one whose signature does not verify)
+is a `grant_missing` record. The proposal's
 metadata (`.hexagen/proposals/<id>.json`) holds the `seq` of its `completed` line
 as `traceSeq` (`null` when the trace is unchained and has no seq). A patch that cannot be stored, or a call whose `patch` is missing or not a string, is traced too (`error`, and `grant_denied` with reason "patch must be a string"). If the proposal's metadata cannot be stored after that
 line was written, the patch is discarded and a best-effort `error` line follows
@@ -127,10 +128,10 @@ write, or the trace, as valid evidence) rather than warns:
    mutation that would produce a trace entry with no grant to attribute it
    to must never be allowed to happen, symmetrically with "no Transaction
    line is a defect" from `GRANT.md`. The denial itself is not lost: in a
-   chained trace (see "Chain and tip") a call with no grant, or a grant with
-   no `id`, is recorded as a `grant_missing` record (below). That record is
-   a denial, carries no `grant_id`, and is never evidence of a write. A
-   greenfield trace (a manifest is present) writes nothing for it, as before.
+   chained trace (see "Chain and tip") a call with no verified grant is
+   recorded as a `grant_missing` record (below). That record is a denial,
+   carries no `grant_id`, and is never evidence of a write. A greenfield trace
+   (a manifest is present) writes nothing for it, and the tool's reply says so.
 2. **A write whose grant is expired or revoked is fail closed.** Checked
    against the same two Grant fields `GRANT.md` added for exactly this:
    `expires_at` and `revoked_at`. A tool call recorded with `time` at or
@@ -142,8 +143,9 @@ write, or the trace, as valid evidence) rather than warns:
    nothing is not "a trace with an unknown grant" to be tolerated — it is
    invalid evidence, full stop. This holds for denial lines too (a line
    whose `halt_reason` is not `completed`): they still have to cite a known
-   grant. The one exception is the `grant_missing` record, which by
-   definition has no grant to cite and must not carry a `grant_id`. This spec does **not** invent a second
+   grant. So a writer names a grant only after its signature is verified. The
+   one exception is the `grant_missing` record, written when there is no
+   verified grant, which has no grant to cite and must not carry a `grant_id`. This spec does **not** invent a second
    identity for a trace to carry independent of its grant; `grant_id` is
    the only identity a Trace has an opinion about.
 4. **A line whose own timestamps contradict each other is invalid.**
@@ -185,8 +187,10 @@ reported in a separate `denials` section of the pack and **never** count as
 evidence that a write was allowed: the pack's `evidence` count and list hold
 `completed` lines only.
 
-`grant_missing` is the record for a call that carried no grant, or a grant with
-no `id`:
+`grant_missing` is the record for a call with no verified grant: none, one with
+no `id`, or one whose signature does not verify. Its `reason` is one of
+`no grant`, `grant has no id` or `signature not verified`, and it holds nothing
+the unverified grant claimed:
 
 ```json
 {
