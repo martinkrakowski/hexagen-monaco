@@ -11,7 +11,9 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
-**New: `hexagen ontology generate`, with an optional manifest key `ontology: { source, out_dir }`.** The command reads the domain ontology at `source` and writes the generated Drizzle schema, Zod contracts and row-level security policies into `out_dir`. `--dry-run` lists the files and writes nothing. A file in `out_dir` that does not carry the generated comment is never replaced without `--force`, and no file is deleted. `hexagen sync` does not generate these files. Without the key nothing changes. A project that adds the key needs this version or later of both packages: older versions refuse a manifest with a key they do not know.
+**New: `hexagen ontology generate`, with an optional manifest key `ontology: { source, out_dir }`.** The command reads the domain ontology at `source` and writes the generated Drizzle schema, Zod contracts and row-level security policies into `out_dir`. `--dry-run` lists the files and writes nothing. A file in `out_dir` that does not carry the generated comment is never replaced without `--force`, and no file is deleted. `hexagen sync` does not generate these files. Without the key the generated files and exit codes are unchanged. A project that adds the key needs this version or later of both packages: older versions refuse a manifest with a key they do not know.
+
+**`hexagen sync --check` also covers the generated ontology files.** With the `ontology` key, a missing or changed file exits 1 and is listed, and an ontology that cannot be read or does not validate exits 1 with its reason. The JSON line gains the key `ontology` (`null` without the manifest key); these files are never counted in `pending` or `files`.
 
 ## 0.20.0
 

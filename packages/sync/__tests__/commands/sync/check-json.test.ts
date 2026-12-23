@@ -19,6 +19,7 @@ const DOCUMENTED_KEY_ORDER = [
   "timingsMs",
   "files",
   "protectedRoot",
+  "ontology",
 ] as const;
 
 function makeSummary(overrides: Partial<SyncRunSummary> = {}): SyncRunSummary {
@@ -228,7 +229,49 @@ describe("buildSyncCheckJson", () => {
     assert.equal(buildSyncCheckJson(undefined, "boom").protectedRoot, null);
   });
 
-  it("every result has the documented 11-key order", () => {
+  it("ontology drift is drift, and stays out of pending and files", () => {
+    const ontology = {
+      status: "drift" as const,
+      files: [{ path: "db/schema.ts", kind: "missing" as const }],
+      reason: null,
+    };
+    const json = buildSyncCheckJson(makeSummary(), undefined, { ontology });
+    assert.equal(json.status, "drift");
+    assert.equal(json.exitCode, 1);
+    assert.equal(json.reason, null);
+    assertPendingCounts(json, 0, 0, 0, 0);
+    assert.deepEqual(json.files, []);
+    assert.deepEqual(json.ontology, ontology);
+  });
+
+  it("an ontology check that could not run outranks drift and carries its reason", () => {
+    const json = buildSyncCheckJson(
+      makeSummary({ created: 1, totalOps: 1 }),
+      undefined,
+      {
+        ontology: {
+          status: "could-not-run",
+          files: [],
+          reason: "[MALFORMED_ONTOLOGY] x",
+        },
+      },
+    );
+    assert.equal(json.status, "could-not-run");
+    assert.equal(json.exitCode, 1);
+    assert.equal(json.reason, "ontology: [MALFORMED_ONTOLOGY] x");
+    assertPendingCounts(json, 1, 0, 0, 1);
+  });
+
+  it("ontology is null without a check, and a converged one stays converged", () => {
+    assert.equal(checkWithSummary().ontology, null);
+    const json = buildSyncCheckJson(makeSummary(), undefined, {
+      ontology: { status: "converged", files: [], reason: null },
+    });
+    assert.equal(json.status, "converged");
+    assert.equal(json.exitCode, 0);
+  });
+
+  it("every result has the documented 12-key order", () => {
     const results: SyncCheckJson[] = [
       checkWithSummary(),
       checkWithSummary({ created: 1, totalOps: 1 }),
@@ -236,6 +279,9 @@ describe("buildSyncCheckJson", () => {
       checkWithSummary({ manifestMissing: true }),
       buildSyncCheckJson(undefined, "boom"),
       buildSyncCheckJson(undefined, undefined),
+      buildSyncCheckJson(makeSummary(), undefined, {
+        ontology: { status: "could-not-run", files: [], reason: "x" },
+      }),
     ];
     for (const result of results) {
       assert.deepEqual(Object.keys(result), DOCUMENTED_KEY_ORDER);

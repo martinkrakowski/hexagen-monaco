@@ -97,11 +97,21 @@ npx hexagen ontology generate             # write schema.ts, contracts.ts and rl
   replaces it. No file is ever deleted.
 - Keep `out_dir` out of your formatter (for example in `.prettierignore`): a
   reformatted file no longer matches the generated one and is written again.
-- `hexagen sync` does not generate these files.
+- `hexagen sync` does not generate these files; `hexagen sync --check` checks
+  them (below).
 
 Exit codes: `0` done, `1` an existing file was refused, `2` could not run (no
 `ontology` key, a refused path, or an ontology that does not validate; the
 message carries the reason's code).
+
+With the `ontology` key, `hexagen sync --check` also compares the generated files
+with what the source generates now. A missing or changed file is drift: exit 1,
+with the files listed. An ontology that cannot be read or does not validate exits
+1 with the reason, never "converged". `--only` leaves out differences outside its
+patterns, but an ontology that cannot be checked still fails. The JSON line
+reports it under `ontology`: `status`, `files` (each with `path` and `kind`,
+`"missing"` or `"modified"`) and `reason`, or `null` when the manifest has no
+`ontology` key. These files are never counted in `pending` or `files`.
 
 ### Machine-readable output
 
@@ -169,7 +179,8 @@ sync engine log relayed to stderr:
       "reason": "missing on disk; sync would create it"
     }
   ],
-  "protectedRoot": []
+  "protectedRoot": [],
+  "ontology": null
 }
 ```
 
@@ -178,8 +189,9 @@ order: a thrown fatal error is `could-not-run` (with `pending`, `errors` and
 `manifestMissing` all `null` and `reason` set to the error message); a missing
 manifest is `could-not-run` with `reason` `"manifest not found"`; any generator
 failure is `could-not-run` with `reason` `"<n> generator failure(s)"`; any
-pending change is `"drift"`, and so is a differing protected root file under
-`--check-root` (below); otherwise `"converged"`. `exitCode` is `0` only
+ontology that cannot be checked is `could-not-run` with `reason`
+`"ontology: <why>"`; any pending change is `"drift"`, and so are ontology drift
+and a differing protected root file under `--check-root` (below); otherwise `"converged"`. `exitCode` is `0` only
 for `converged`, and `1` otherwise — the exit codes are unchanged. `--json`
 without `--check` is a usage error: exit 2, nothing on stdout.
 
