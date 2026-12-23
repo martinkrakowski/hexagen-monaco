@@ -166,7 +166,16 @@ export function normalizeDialect(config: StructuredConfig): StructuredConfig {
     );
   }
 
-  const useCasesFromDialect: Record<string, StructuredConfigUseCase[]> = {};
+  // A context listed with nothing after it (`Orders:`) has no use cases, the
+  // same as an explicit `[]`. Remove the key so no later stage reads the null.
+  if (config.use_cases && typeof config.use_cases === "object") {
+    config.use_cases = Object.fromEntries(
+      Object.entries(config.use_cases).filter(([, ucs]) => ucs !== null),
+    );
+  }
+
+  // Keyed by context name, which may be any string: a Map, not an object.
+  const useCasesFromDialect = new Map<string, StructuredConfigUseCase[]>();
   // Canonical top-level `use_cases` win over the dialect even when keyed by a
   // context alias (`name` vs `short`) — `lookupUseCases` resolves both — so compare
   // on the normalized form, not exact keys, before taking dialect use cases. Only
@@ -334,15 +343,21 @@ export function normalizeDialect(config: StructuredConfig): StructuredConfig {
         .filter((v): v is string => typeof v === "string" && v.length > 0)
         .some((v) => canonicalUseCaseKeys.has(normalizeContextName(v)));
       if (!coveredByCanonical) {
-        useCasesFromDialect[ctx.name] = ucs.map((uc) => ({ name: uc.name }));
+        useCasesFromDialect.set(
+          ctx.name,
+          ucs.map((uc) => ({ name: uc.name })),
+        );
       }
     }
   }
 
-  if (Object.keys(useCasesFromDialect).length > 0) {
+  if (useCasesFromDialect.size > 0) {
     // A non-empty canonical `use_cases` entry wins over the dialect; empty
     // placeholders were dropped above, so they neither block nor overwrite it.
-    config.use_cases = { ...useCasesFromDialect, ...canonicalUseCases };
+    config.use_cases = {
+      ...Object.fromEntries(useCasesFromDialect),
+      ...canonicalUseCases,
+    };
   }
 
   return config;

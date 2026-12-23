@@ -9,6 +9,7 @@ import {
   ClassifyContextTypeUseCase,
   countManifestEntities,
   formatModelChip,
+  MAX_STRUCTURED_CONFIG_CHARS,
   type StructuredConfigGenerationCallbacks,
 } from "@hexagen/agentic-interaction";
 import {
@@ -19,6 +20,7 @@ import {
   createStage6ValidatorConfig,
 } from "../../../../lib/wire.server";
 import { isSameOrigin } from "../../../../lib/request-guards";
+import { readCappedBody } from "../../../../lib/capped-body";
 import { logger } from "../../../../../lib/structured-logger";
 
 interface SpecRequestBody {
@@ -27,6 +29,23 @@ interface SpecRequestBody {
   deployment?: string;
   additionalContext?: string;
   preferLocal?: boolean;
+}
+
+/**
+ * Largest request body, in bytes. The binding limit is
+ * `MAX_STRUCTURED_CONFIG_CHARS` on `config`; this one only has to let every
+ * config within it through. JSON may spell one character as a six-byte
+ * `\uXXXX` escape, which is more than any UTF-8 form takes; the remainder is
+ * room for the other fields.
+ */
+const MAX_REQUEST_BYTES = MAX_STRUCTURED_CONFIG_CHARS * 6 + 64 * 1024;
+
+/** A refusal before the stream starts, in the shape this route's client reads. */
+function refuse(status: number, message: string): Response {
+  return new Response(JSON.stringify({ type: "error", message }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 type NDJSONEvent =
@@ -138,22 +157,41 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let body: SpecRequestBody;
-  try {
-    body = await request.json();
-  } catch {
-    return new Response(
-      JSON.stringify({ type: "error", message: "Invalid JSON" }),
-      { status: 400, headers: { "Content-Type": "application/json" } },
-    );
+  const capped = await readCappedBody(request, MAX_REQUEST_BYTES);
+  if (capped.kind === "too-large") {
+    return refuse(413, "Request body is too large");
+  }
+  if (capped.kind === "unreadable") {
+    return refuse(400, "Could not read the request body");
   }
 
+  let rawBody: unknown;
+  try {
+    rawBody = JSON.parse(capped.text);
+  } catch {
+    return refuse(400, "Invalid JSON");
+  }
+  // JSON.parse also accepts null, arrays and primitives.
+  if (
+    rawBody === null ||
+    typeof rawBody !== "object" ||
+    Array.isArray(rawBody)
+  ) {
+    return refuse(400, "Body must be a JSON object");
+  }
+  const body = rawBody as Partial<SpecRequestBody>;
+
   if (!body.config || typeof body.config !== "string") {
-    return new Response(
-      JSON.stringify({ type: "error", message: "Missing config" }),
-      { status: 400, headers: { "Content-Type": "application/json" } },
+    return refuse(400, "Missing config");
+  }
+  if (body.config.length > MAX_STRUCTURED_CONFIG_CHARS) {
+    return refuse(
+      400,
+      `Config is too large (exceeds ${MAX_STRUCTURED_CONFIG_CHARS.toLocaleString("en-US")} characters).`,
     );
   }
+  // Extracted so the narrowing survives into the stream closure.
+  const config = body.config;
 
   // Free-tier daily quota (per anonymous session) — consumed only after the
   // request is known valid, so malformed requests neither burn a unit nor mint
@@ -348,7 +386,7 @@ export async function POST(request: NextRequest) {
             : undefined,
         );
 
-        const result = await useCase.execute(body.config, callbacks);
+        const result = await useCase.execute(config, callbacks);
 
         if (result.success) {
           const yaml = result.value.yaml || "";

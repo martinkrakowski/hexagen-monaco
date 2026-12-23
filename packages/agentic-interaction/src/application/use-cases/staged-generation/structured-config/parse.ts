@@ -4,9 +4,15 @@ import * as yaml from "js-yaml";
 import type { StructuredConfig } from "./types";
 import {
   StructuredConfigShapeError,
+  validateStructuredConfigEntries,
   validateStructuredConfigShape,
 } from "./shape";
 import { normalizeDialect } from "./dialect";
+import {
+  assertConfigLength,
+  assertConfigWithinLimits,
+  boundedLoadOptions,
+} from "./limits";
 
 /**
  * Merge a list of YAML documents into a single object.
@@ -20,8 +26,9 @@ function tryMergeMultiDocYaml(
 ): Record<string, unknown> | null {
   let docs: unknown[];
   try {
-    docs = yaml.loadAll(rawConfig);
-  } catch {
+    docs = yaml.loadAll(rawConfig, null, boundedLoadOptions());
+  } catch (e) {
+    if (e instanceof StructuredConfigShapeError) throw e; // over a limit
     return null;
   }
   const objectDocs = docs.filter(
@@ -32,9 +39,12 @@ function tryMergeMultiDocYaml(
 
   const merged: Record<string, unknown> = {};
   for (const doc of objectDocs) {
+    // Before the comparison below writes values out, and before a key of this
+    // document is assigned to the merged object.
+    assertConfigWithinLimits(doc);
     for (const [key, value] of Object.entries(doc)) {
       if (
-        key in merged &&
+        Object.hasOwn(merged, key) &&
         JSON.stringify(merged[key]) !== JSON.stringify(value)
       ) {
         // Conflict — caller must resolve. Don't silently override.
@@ -51,8 +61,14 @@ function tryMergeMultiDocYaml(
  * Tries a strict parse first; if that fails, retries once on a
  * `sanitizePseudoYaml`-cleaned copy (TypeScript-in-YAML specs). If recovery also
  * fails — or changes nothing — the original strict error is surfaced.
+ *
+ * Refuses, with a {@link StructuredConfigShapeError}, a config that is over a
+ * limit (see ./limits) or holds an entry the pipeline cannot read (see
+ * ./shape). The length is checked once, on the author's text: the recovery
+ * pass adds quotes, which must not push an accepted config over the limit.
  */
 export function parseStructuredConfig(rawConfig: string): StructuredConfig {
+  assertConfigLength(rawConfig);
   try {
     return parseStructuredConfigStrict(rawConfig);
   } catch (strictError) {
@@ -84,9 +100,13 @@ function parseStructuredConfigStrict(rawConfig: string): StructuredConfig {
   // path instead of detouring through the lossy LLM conversion. A canonical
   // config passes through mapManifestDialect unchanged.
   const finalize = (parsed: unknown): StructuredConfig => {
+    // First: every later step may read, copy or print any part of the value.
+    assertConfigWithinLimits(parsed);
     const mapped = mapManifestDialect(parsed) as StructuredConfig;
     validateStructuredConfigShape(mapped);
-    return normalizeDialect(mapped);
+    const config = normalizeDialect(mapped);
+    validateStructuredConfigEntries(config);
+    return config;
   };
 
   // JSON fast path
@@ -102,7 +122,7 @@ function parseStructuredConfigStrict(rawConfig: string): StructuredConfig {
   // Single-document YAML path (covers .yaml, .yml, and malformed JSON)
   let singleDocError: unknown = null;
   try {
-    return finalize(yaml.load(rawConfig));
+    return finalize(yaml.load(rawConfig, boundedLoadOptions()));
   } catch (e) {
     if (e instanceof StructuredConfigShapeError) {
       // Single-doc parse succeeded but shape was wrong — could still be

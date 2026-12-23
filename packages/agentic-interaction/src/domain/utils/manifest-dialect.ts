@@ -73,6 +73,16 @@ function namedObjects<T extends { name: string }>(value: unknown): T[] {
 }
 
 /**
+ * A context's own `ports.in` / `ports.out` / `adapters` slot as a list. The
+ * canonical path reads a single name as a one-entry list and any other
+ * non-list as empty; the dialect must read the same file the same way.
+ */
+function slotEntries(value: unknown): string[] {
+  if (Array.isArray(value)) return value as string[];
+  return isNonEmptyString(value) ? [value] : [];
+}
+
+/**
  * True when the parsed document is the manifest dialect: no usable
  * `bounded_contexts`, but a non-empty `contexts:` array of named objects.
  * Shared by `detectInputMode` (client routing) and `parseStructuredConfig`
@@ -208,7 +218,7 @@ export function mapManifestDialect(parsed: unknown): unknown {
         ? "in"
         : "out";
     const existing = owner.layers?.application?.ports;
-    const slot = new Set(existing?.[direction] ?? []);
+    const slot = new Set(slotEntries(existing?.[direction]));
     slot.add(port.name);
     // Carry the author's port description (sidecar) — the canonical ports slots
     // are name-only, and losing this produced name-derived stubs that Stage 6
@@ -224,8 +234,8 @@ export function mapManifestDialect(parsed: unknown): unknown {
       application: {
         ...owner.layers?.application,
         ports: {
-          in: direction === "in" ? [...slot] : (existing?.in ?? []),
-          out: direction === "out" ? [...slot] : (existing?.out ?? []),
+          in: direction === "in" ? [...slot] : slotEntries(existing?.in),
+          out: direction === "out" ? [...slot] : slotEntries(existing?.out),
         },
         ...(Object.keys(descriptions).length > 0
           ? { port_descriptions: descriptions }
@@ -247,7 +257,7 @@ export function mapManifestDialect(parsed: unknown): unknown {
       unmatchedAdapters.push(adapter);
       continue;
     }
-    const existing = target.layers?.infrastructure?.adapters ?? [];
+    const existing = slotEntries(target.layers?.infrastructure?.adapters);
     // Carry the author's declared binding (sidecar). The canonical adapters
     // slot is name-only, and dropping `implements` forced same-context name
     // re-inference downstream, which cannot express the dialect's declared
@@ -286,8 +296,8 @@ export function mapManifestDialect(parsed: unknown): unknown {
     if (declaredImplements) {
       const ownPorts = target.layers?.application?.ports;
       const alreadyLocal =
-        (ownPorts?.in ?? []).includes(declaredImplements) ||
-        (ownPorts?.out ?? []).includes(declaredImplements);
+        slotEntries(ownPorts?.in).includes(declaredImplements) ||
+        slotEntries(ownPorts?.out).includes(declaredImplements);
       if (!alreadyLocal) {
         const seededDesc = portDescByName.get(declaredImplements);
         const descriptions = {
@@ -299,8 +309,8 @@ export function mapManifestDialect(parsed: unknown): unknown {
           application: {
             ...target.layers?.application,
             ports: {
-              in: ownPorts?.in ?? [],
-              out: [...(ownPorts?.out ?? []), declaredImplements],
+              in: slotEntries(ownPorts?.in),
+              out: [...slotEntries(ownPorts?.out), declaredImplements],
             },
             ...(Object.keys(descriptions).length > 0
               ? { port_descriptions: descriptions }
