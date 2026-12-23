@@ -147,7 +147,7 @@ export function createTeamsRepository(db: PlatformDb): TeamsRepository {
   const selectTeamsForOrg =
     "SELECT * FROM teams WHERE org_id = ? ORDER BY slug";
   const selectOrgMember =
-    "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?";
+    "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ? AND role IN ('owner', 'workspace_admin', 'member')";
   const upsertMember = `
     INSERT INTO team_members (team_id, user_id, created_at)
     VALUES (@team_id, @user_id, @created_at)

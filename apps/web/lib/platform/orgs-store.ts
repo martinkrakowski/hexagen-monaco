@@ -21,8 +21,20 @@ import { ORG_INVITE_TTL_MS } from "./platform-db";
  * await; the adapter underneath can change without touching them.
  */
 
-/** H1.3 / D-A2: two roles, deliberately. */
-export type OrgRole = "owner" | "member";
+/**
+ * Org roles. `workspace_admin` has a member's rights until a later change
+ * gives it more. A stored role not in this list gives no access at all.
+ */
+export type OrgRole = "owner" | "workspace_admin" | "member";
+
+const ORG_ROLES: readonly string[] = ["owner", "workspace_admin", "member"];
+
+/** SQL fragment: the roles the code knows. */
+const KNOWN_ROLES_SQL = "('owner', 'workspace_admin', 'member')";
+
+export function isOrgRole(value: unknown): value is OrgRole {
+  return typeof value === "string" && ORG_ROLES.includes(value);
+}
 
 /**
  * The mutation would leave the org with no `owner`.
@@ -275,7 +287,7 @@ function canonicalizeGithubLogin(login: string): string {
 }
 
 function assertRole(role: OrgRole): void {
-  if (role !== "owner" && role !== "member") {
+  if (!isOrgRole(role)) {
     throw new Error(`invalid org role: ${role}`);
   }
 }
@@ -317,7 +329,7 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
     INSERT INTO org_members (org_id, user_id, role, created_at)
     VALUES (@org_id, @user_id, @role, @created_at)
     ON CONFLICT(org_id, user_id) DO UPDATE SET role = 'owner'
-      WHERE excluded.role = 'owner' AND org_members.role = 'member' 
+      WHERE excluded.role = 'owner' AND org_members.role IN ('member', 'workspace_admin')
   `;
   const deleteMember =
     "DELETE FROM org_members WHERE org_id = ? AND user_id = ?";
@@ -387,11 +399,13 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
     SELECT m.role FROM org_members m
      INNER JOIN orgs o ON o.id = m.org_id
      WHERE m.org_id = ? AND m.user_id = ?
+       AND m.role IN ${KNOWN_ROLES_SQL}
   `;
   const selectOrgIds = `
     SELECT m.org_id FROM org_members m
      INNER JOIN orgs o ON o.id = m.org_id
      WHERE m.user_id = ?
+       AND m.role IN ${KNOWN_ROLES_SQL}
       ORDER BY m.org_id
   `;
   // Same JOIN as listOrgIdsForUser: a membership whose org_id is not an org
@@ -402,6 +416,7 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
       FROM org_members m
       INNER JOIN orgs o ON o.id = m.org_id
      WHERE m.user_id = ?
+       AND m.role IN ${KNOWN_ROLES_SQL}
       ORDER BY m.org_id
   `;
 

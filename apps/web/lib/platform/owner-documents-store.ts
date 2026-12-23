@@ -347,7 +347,7 @@ export function createOwnerDocumentsStore(
      WHERE owner_id = ? AND user_id = ? AND kind = ? AND id = ?
   `;
   const membershipCheck =
-    "SELECT 1 AS ok FROM org_members WHERE org_id = ? AND user_id = ?";
+    "SELECT 1 AS ok FROM org_members WHERE org_id = ? AND user_id = ? AND role IN ('owner', 'workspace_admin', 'member')";
   const projectExists = `
     SELECT 1 AS ok FROM saved_projects
      WHERE owner_id = ? AND id = ?

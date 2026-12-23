@@ -69,6 +69,7 @@ export function openPlatformDb(dbPath: string): Database.Database {
   migrateUsersOnboardedAt(db);
   migrateSavedProjects(db);
   migrateSavedProjectsRev(db);
+  migrateSavedProjectsCreator(db);
   migrateRunEvents(db);
   db.exec(`
     DROP INDEX IF EXISTS idx_users_github_login;
@@ -106,9 +107,9 @@ export function openPlatformDb(dbPath: string): Database.Database {
       SELECT RAISE(ABORT, 'user id collides with an existing org');
     END;
 
-    -- role: 'owner' (billing, membership, org delete) | 'member' (full
-    -- project/run read-write). Two roles only -- H1.3/D-A2: viewer roles and
-    -- per-project ACLs have no v1 buyer.
+    -- role: 'owner' (billing, membership, org delete) | 'workspace_admin' | 'member' (full
+    -- project/run read-write). Viewer roles and per-project ACLs have no v1
+    -- buyer. A role the code does not know gives no access.
     --
     -- org_id is constrained to orgs: a membership whose org_id is a personal
     -- user id (no orgs row) would otherwise authorize against that user.
@@ -616,6 +617,7 @@ const SAVED_PROJECTS_DDL = `
   ord INTEGER NOT NULL,
   rev INTEGER NOT NULL DEFAULT 1,
   updated_by TEXT,
+  created_by TEXT,
   PRIMARY KEY (owner_id, id)
 `;
 
@@ -673,6 +675,27 @@ function migrateSavedProjectsRev(db: Database.Database): void {
   if (!tableHasColumn(db, "saved_projects", "updated_by")) {
     db.exec("ALTER TABLE saved_projects ADD COLUMN updated_by TEXT");
   }
+}
+
+/**
+ * `saved_projects.created_by`: the user who created the project, null when
+ * unknown. Personal projects (owner_id is not an organisation) take their
+ * owner; organisation projects stay null. Only null rows are touched, so a
+ * second run changes nothing. Runs on every open: the table-rebuild path
+ * above brings the column with the new DDL and still needs the fill.
+ */
+function migrateSavedProjectsCreator(db: Database.Database): void {
+  if (!tableExists(db, "saved_projects")) return;
+  if (!tableHasColumn(db, "saved_projects", "created_by")) {
+    db.exec("ALTER TABLE saved_projects ADD COLUMN created_by TEXT");
+  }
+  // Before the orgs table exists no project can belong to an organisation.
+  const orgsClause = tableExists(db, "orgs")
+    ? "AND owner_id NOT IN (SELECT id FROM orgs)"
+    : "";
+  db.exec(
+    `UPDATE saved_projects SET created_by = owner_id WHERE created_by IS NULL ${orgsClause}`,
+  );
 }
 
 function migrateSavedProjects(db: Database.Database): void {
