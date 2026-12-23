@@ -13,6 +13,7 @@
 // files.
 
 import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
+import { linkTableFor } from "./LinkTables.js";
 import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
 import type {
   IsProxyDetector,
@@ -495,26 +496,16 @@ function planLinks(
       );
     }
     if (link.cardinality === "many_to_many") {
-      const junctionId =
-        from.tableId === to.tableId
-          ? `${from.tableId}_${to.tableId}_${snakeCase(link.name)}`
-          : `${from.tableId}_${to.tableId}`;
+      const table = linkTableFor(link, from.tableId, to.tableId);
+      const junctionId = table.tableId;
       registry.claimSql(junctionId, path, "junction table");
       const tsName = camelCase(junctionId);
       registry.claimTs(tsName, path, "junction table variable");
-      const fromColumn =
-        from.tableId === to.tableId
-          ? `${from.tableId}_left_id`
-          : `${from.tableId}_id`;
-      const toColumn =
-        from.tableId === to.tableId
-          ? `${to.tableId}_right_id`
-          : `${to.tableId}_id`;
       from.junctions.push({
         junctionId,
         tsName,
-        fromColumn,
-        toColumn,
+        fromColumn: table.fromColumn,
+        toColumn: table.toColumn,
         fromTableId: from.tableId,
         toTableId: to.tableId,
       });

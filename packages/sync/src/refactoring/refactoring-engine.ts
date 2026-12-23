@@ -12,6 +12,7 @@ import type {
   ImpactAnalysisRequest,
   ImpactAnalysisResult,
 } from "./impact-analyzer.js";
+import type { ChangeRecorder } from "./change-recorder.js";
 import type {
   RefactoringPattern,
   RefactoringResult,
@@ -66,11 +67,13 @@ export class RefactoringEngine {
    *
    * @param request - The refactoring request
    * @param impact - The impact analysis result
+   * @param recorder - Captures each file before it is written
    * @returns Result with files modified and any errors
    */
   async execute(
     request: ImpactAnalysisRequest,
     impact: ImpactAnalysisResult,
+    recorder: ChangeRecorder,
   ): Promise<Result<RefactoringResult, Error>> {
     // 1. Get the pattern
     const pattern = this.patterns.get(request.type);
@@ -86,7 +89,7 @@ export class RefactoringEngine {
 
     // 3. Execute the refactoring
     try {
-      const result = await pattern.execute(request, impact);
+      const result = await pattern.execute(request, impact, recorder);
       return result;
     } catch (error) {
       return err(

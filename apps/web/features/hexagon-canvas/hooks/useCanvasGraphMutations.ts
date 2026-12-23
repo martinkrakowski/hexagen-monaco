@@ -10,15 +10,14 @@ import { useCanvasGraphStore } from "../stores/useCanvasGraphStore";
  * The canvas's user-initiated graph edits (REA-004).
  *
  * Split out of `useCanvasState`, which mixed four responsibilities: the Zustand
- * subscription, the wizard→graph derivation, ELK + IndexedDB layout I/O, and
+ * subscription, the wizard→graph derivation, IndexedDB layout I/O, and
  * these mutations. The consequence the finding names is that any layout-I/O
  * tick re-rendered every mutation caller.
  *
  * Nothing here subscribes to the store. Each callback reads the current graph
  * via `useCanvasGraphStore.getState()` at invocation time, so this hook's
  * result is referentially stable for the whole session: a component that only
- * needs "add a node" no longer re-renders when a layout pass flips
- * `isLayoutCalculating`.
+ * needs "add a node" no longer re-renders on unrelated store updates.
  */
 
 export interface CanvasGraphMutations {

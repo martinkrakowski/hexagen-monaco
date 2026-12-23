@@ -21,7 +21,6 @@ import {
   generateManifestHash,
 } from "../stores/useCanvasGraphStore";
 import { useCanvasGraphMutations } from "./useCanvasGraphMutations";
-import { useElkLayout } from "./useElkLayout";
 import { canvasRedrawKey } from "../canvas-redraw-key";
 import { addOnName } from "../addon-overlay-presentation";
 import { placeStripChips } from "../addon-overlay-nodes";
@@ -38,7 +37,6 @@ interface UseCanvasStateResult {
   edges: RenderableHexagonEdge[];
   viewport: CanvasViewport;
   selectedNodeId?: string;
-  isLayoutCalculating: boolean;
   onNodeDragStop: (node: RenderableHexagonNode) => void;
   onNodeDoubleClick: (node: RenderableHexagonNode) => void;
   onAddNode: () => void;
@@ -49,7 +47,6 @@ interface UseCanvasStateResult {
   ) => void;
   onCloseEditor: () => void;
   clearCanvasLayout: () => Promise<void>;
-  recalculateLayout: () => Promise<void>;
 }
 
 interface UseCanvasStateError {
@@ -85,25 +82,16 @@ export function useCanvasState(
   // only action function identities change (actions are stable in Zustand, but
   // the destructured object from a bare useCanvasGraphStore() call creates a
   // new reference every render).
-  const {
-    nodes,
-    edges,
-    manifestHash,
-    isLayoutCalculating,
-    setGraph,
-    setManifestHash,
-    setLayoutCalculating,
-  } = useCanvasGraphStore(
-    useShallow((s) => ({
-      nodes: s.nodes,
-      edges: s.edges,
-      manifestHash: s.manifestHash,
-      isLayoutCalculating: s.isLayoutCalculating,
-      setGraph: s.setGraph,
-      setManifestHash: s.setManifestHash,
-      setLayoutCalculating: s.setLayoutCalculating,
-    })),
-  );
+  const { nodes, edges, manifestHash, setGraph, setManifestHash } =
+    useCanvasGraphStore(
+      useShallow((s) => ({
+        nodes: s.nodes,
+        edges: s.edges,
+        manifestHash: s.manifestHash,
+        setGraph: s.setGraph,
+        setManifestHash: s.setManifestHash,
+      })),
+    );
 
   // Legacy persistence (will be replaced in Phase 3)
   const {
@@ -112,9 +100,6 @@ export function useCanvasState(
     updateNodePosition: legacyUpdatePosition,
     clearLayout,
   } = useCanvasLayout();
-
-  // ELK layout worker
-  const { calculateLayout } = useElkLayout();
 
   /**
    * Apply saved positions from legacy persistence
@@ -133,61 +118,6 @@ export function useCanvasState(
       });
     },
     [nodePositions, layoutLoaded],
-  );
-
-  /**
-   * Calculate layout using ELK worker
-   */
-  const calculateElkLayout = useCallback(
-    async (
-      nodes: RenderableHexagonNode[],
-      edges: RenderableHexagonEdge[],
-    ): Promise<RenderableHexagonNode[]> => {
-      try {
-        setLayoutCalculating(true);
-        const result = await calculateLayout(nodes, edges, "RIGHT");
-
-        // Apply calculated positions
-        const positionMap = new Map(
-          result.positions.map((p) => [p.nodeId, { x: p.x, y: p.y }]),
-        );
-
-        // The generator positions ALL root-level nodes explicitly using
-        // LAYOUT_CONFIG offsets:
-        // - The bounded-context hex
-        // - Compass adapters on N/S (primary/secondary adapters)
-        // - Compass ports on W/E (primary/secondary ports)
-        // - Root-level entities and use-cases stacked south of the hex
-        // We preserve these positions and let ELK influence ONLY the inner
-        // layout (currently just the Domain / UseCases column labels inside
-        // the hex). ELK's layered/partitioning algorithm conflates north/south
-        // with west/east into horizontal lanes, which breaks compass semantics,
-        // so applying it to the perimeter would misplace every compass node.
-        // See docs/architectural-reviews/HEXAGONAL-LAYOUT-REMEDIATION-2026-04-29.md.
-        return nodes.map((node) => {
-          // Any root-level node (no parentId) is generator-positioned.
-          const isRootLevel = !node.parentId;
-          // Domain / UseCases column labels live INSIDE the hex (parentId set
-          // to the bounded-context id). They are laid out by the generator at
-          // the bottom band of the hex (DOMAIN_NODE_X/Y, USECASES_NODE_X/Y).
-          // ELK's box algorithm would otherwise repack them into arbitrary
-          // positions inside the hex.
-          const isInnerLabel = node.type === "inner";
-          if (isRootLevel || isInnerLabel) {
-            return node;
-          }
-          const position = positionMap.get(node.id);
-          return position ? { ...node, position } : node;
-        });
-      } catch (err) {
-        console.error("ELK layout calculation failed:", err);
-        // Fallback to original positions
-        return nodes;
-      } finally {
-        setLayoutCalculating(false);
-      }
-    },
-    [calculateLayout, setLayoutCalculating],
   );
 
   /**
@@ -240,12 +170,12 @@ export function useCanvasState(
 
       let finalNodes: RenderableHexagonNode[];
       if (manifestChanged || Object.keys(nodePositions).length === 0) {
-        finalNodes = await calculateElkLayout(compiledNodes, edges);
+        finalNodes = compiledNodes;
       } else {
         finalNodes = applySavedPositions(compiledNodes);
       }
 
-      // Position add-on strip chips AFTER layout, from the laid-out bounding box
+      // Position add-on strip chips last, from the laid-out bounding box
       // (so they always clear the lowest context). Chips use a web-only node
       // type the store + React Flow render structurally.
       const placedChips = placeStripChips(finalNodes, chips);
@@ -283,9 +213,7 @@ export function useCanvasState(
 
     const { nodes: rawNodes, edges: rawEdges } = result.data;
 
-    // Calculate layout with ELK
-    const laidOutNodes = await calculateElkLayout(rawNodes, rawEdges);
-    const nodesWithPositions = applySavedPositions(laidOutNodes);
+    const nodesWithPositions = applySavedPositions(rawNodes);
 
     const useCase = new RenderHexagonCanvasUseCase();
     const renderResult = await useCase.render({
@@ -304,7 +232,6 @@ export function useCanvasState(
     manifestHash,
     nodePositions,
     applySavedPositions,
-    calculateElkLayout,
     regenerateGraphFromWizard,
     setManifestHash,
     setGraph,
@@ -345,12 +272,11 @@ export function useCanvasState(
   }, []);
 
   /**
-   * Clear persisted layout + regenerate canonical graph from wizardData, then
-   * run ELK. Used by the Clean-up button. This drops any user-dragged
-   * positions and returns the canvas to its pristine generator-produced
-   * layout with fresh ELK positioning for internal nodes.
+   * Clear persisted layout + regenerate canonical graph from wizardData. Used by
+   * the Clean-up button. This drops any user-dragged positions and returns the
+   * canvas to its pristine generator-produced layout.
    *
-   * Falls back to recalculating the current store graph when wizardData is
+   * Falls back to setting the current store graph again when wizardData is
    * unavailable (e.g., non-wizard flows that load a projectId).
    */
   const handleClearCanvasLayout = useCallback(async () => {
@@ -358,32 +284,14 @@ export function useCanvasState(
 
     const regenerated = regenerateGraphFromWizard();
     if (regenerated) {
-      const { nodes: freshNodes, edges: freshEdges } = regenerated;
-      const laidOutNodes = await calculateElkLayout(freshNodes, freshEdges);
-      setGraph(laidOutNodes, freshEdges);
+      setGraph(regenerated.nodes, regenerated.edges);
       return;
     }
 
     const { nodes: currentNodes, edges: currentEdges } =
       useCanvasGraphStore.getState();
-    const laidOutNodes = await calculateElkLayout(currentNodes, currentEdges);
-    setGraph(laidOutNodes, currentEdges);
-  }, [clearLayout, regenerateGraphFromWizard, calculateElkLayout, setGraph]);
-
-  /**
-   * Force recalculate layout on the current store graph (does NOT regenerate).
-   * Kept for callers that want to re-run ELK without discarding in-progress
-   * user edits. The Clean-up button uses handleClearCanvasLayout above.
-   *
-   * Reads nodes/edges from the store at invocation time to avoid depending
-   * on array identity in the dep list.
-   */
-  const recalculateLayout = useCallback(async () => {
-    const { nodes: currentNodes, edges: currentEdges } =
-      useCanvasGraphStore.getState();
-    const laidOutNodes = await calculateElkLayout(currentNodes, currentEdges);
-    setGraph(laidOutNodes, currentEdges);
-  }, [calculateElkLayout, setGraph]);
+    setGraph(currentNodes, currentEdges);
+  }, [clearLayout, regenerateGraphFromWizard, setGraph]);
 
   // NOTE: this `useMemo` used to sit AFTER an `if (error) return { error }`
   // early return. Going from no-error to error therefore rendered one fewer
@@ -397,7 +305,6 @@ export function useCanvasState(
       edges,
       viewport: state.viewport,
       selectedNodeId: state.selectedNodeId,
-      isLayoutCalculating,
       onNodeDragStop: mutateNodePosition,
       onNodeDoubleClick,
       onAddNode,
@@ -405,14 +312,12 @@ export function useCanvasState(
       onUpdateNode,
       onCloseEditor,
       clearCanvasLayout: handleClearCanvasLayout,
-      recalculateLayout,
     }),
     [
       nodes,
       edges,
       state.viewport,
       state.selectedNodeId,
-      isLayoutCalculating,
       mutateNodePosition,
       onNodeDoubleClick,
       onAddNode,
@@ -420,7 +325,6 @@ export function useCanvasState(
       onUpdateNode,
       onCloseEditor,
       handleClearCanvasLayout,
-      recalculateLayout,
     ],
   );
 

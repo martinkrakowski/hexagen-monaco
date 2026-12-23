@@ -61,8 +61,8 @@ export default defineConfig({
   minify: false,
 
   /**
-   * Source maps: included
-   * Reason: Aid debugging if consumers report issues
+   * Source maps: included, without source text
+   * Reason: Stack traces still name a file and line if consumers report issues
    */
   sourcemap: true,
 
@@ -146,6 +146,8 @@ export default defineConfig({
    */
   esbuildOptions(options) {
     options.charset = "utf8";
+    // Maps keep file names and line numbers, not the source text (ADR-0068).
+    options.sourcesContent = false;
   },
 
   /**
