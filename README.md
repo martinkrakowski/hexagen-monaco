@@ -159,7 +159,6 @@ Hexagen-Monaco is a modular monolith. Thirty-one bounded contexts live across fi
 | ------------------ | ---------------------- | ---------------------------------------------------------------------------------------------- |
 | **Core**           | project-configuration  | Governance core; manifest parsing and topology validation                                      |
 | **Core**           | wizard-orchestration   | Deterministic UI engine; `Intent → Use Case → Projection`                                      |
-| **Core**           | monaco-orchestration   | Semantic patching via `ts-morph`, confidence-gated mutations                                   |
 | **Core**           | project-generation     | Hexagonal boilerplate generation from manifest specs                                           |
 | **Core**           | governance             | Decisions, invariants, and architectural policy state                                          |
 | **Core**           | ai-pipeline            | Staged generation pipeline orchestration                                                       |
@@ -328,7 +327,7 @@ system: hexagen-monaco
 architecture: modular-monolith
 
 planes:
-  core: [project-configuration, wizard-orchestration, monaco-orchestration, ...]
+  core: [project-configuration, wizard-orchestration, ...]
   probabilistic:
     [agentic-interaction, mcp-server, local-llm, reconciliation-engine]
   projection: [web-driver, ui, visualization, model-settings]

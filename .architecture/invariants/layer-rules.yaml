@@ -49,9 +49,7 @@ layers:
       - "@hexagen/local-llm"
 
 # Cross-Package Boundaries
-cross_package_rules:
-  - package: "web-driver"
-    cannot_import: ["monaco-orchestration"] # Use @hexagen/shared for DTOs instead
+cross_package_rules: []
 
 composition_root_exceptions:
   - file: "packages/visualization/src/domain/model/architecture-graph/architecture-graph.ts"
