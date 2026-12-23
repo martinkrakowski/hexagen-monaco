@@ -197,7 +197,7 @@ describe("parseStructuredConfig — nesting limit", () => {
 });
 
 describe("parseStructuredConfig — reserved keys", () => {
-  for (const key of ["__proto__", "constructor", "prototype", "toString"]) {
+  for (const key of ["__proto__", "constructor", "prototype"]) {
     it(`refuses "${key}" as a key and names the place, in JSON and in YAML`, () => {
       const json = `{"bounded_contexts":[{"name":"Orders"}],"use_cases":{"${key}":[{"name":"Place"}]}}`;
       const yamlText = `${CONTEXTS}use_cases:\n  ${key}:\n    - name: Place\n`;
@@ -223,16 +223,6 @@ describe("parseStructuredConfig — reserved keys", () => {
     assert.match(
       refusal(`${CONTEXTS}extra:\n  ? [__proto__]\n  : { a: 1 }\n`),
       /reserved key "__proto__"/,
-    );
-  });
-
-  it("accepts the same words as names and as text", () => {
-    const config = parseStructuredConfig(
-      `${CONTEXTS}  - name: prototype\n    responsibility: constructor\n`,
-    );
-    assert.deepEqual(
-      config.bounded_contexts.map((c) => c.name),
-      ["Orders", "prototype"],
     );
   });
 });

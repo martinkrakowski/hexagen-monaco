@@ -134,6 +134,11 @@ function validateContextEntries(ctx: Record<string, unknown>, at: Path): void {
     const fields = [...at, "aggregates", String(aggregate.name), "fields"];
     listAt(fields, aggregate.fields).forEach((field, i) => {
       if (field === null) refuse([...fields, i], "a field", field);
+      // Only the name of an identity field is read (`identityFields`).
+      const { key, name } = field as Record<string, unknown>;
+      if (key === true && typeof name !== "string") {
+        refuse([...fields, i, "name"], "text", name);
+      }
     });
   }
 

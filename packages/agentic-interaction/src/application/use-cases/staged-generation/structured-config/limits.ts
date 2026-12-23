@@ -5,7 +5,7 @@ import { StructuredConfigShapeError, formatConfigPath } from "./shape";
  * Longest config text `parseStructuredConfig` accepts, in characters (the unit
  * of the repo's other text caps). The loose-spec conversion parses its model's
  * output with the same function, so this must never be lower than
- * `MAX_LOOSE_SPEC_INPUT_CHARS` — `limits.test.ts` pins that.
+ * `MAX_LOOSE_SPEC_INPUT_CHARS` — `structured-config-limits.test.ts` pins that.
  */
 export const MAX_STRUCTURED_CONFIG_CHARS = 200_000;
 
@@ -34,7 +34,6 @@ const RESERVED_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
   "prototype",
-  "toString",
 ]);
 
 export function assertConfigLength(rawConfig: string): void {
@@ -165,6 +164,14 @@ export function assertConfigWithinLimits(parsed: unknown): void {
         }
         total.text += key.length;
         visit(key, child);
+      }
+      // An author's key `toString` hides the built-in method, and printing such
+      // a map would throw. Let it print like every other map.
+      if (Object.hasOwn(value, "toString")) {
+        Object.defineProperty(value, Symbol.toPrimitive, {
+          value: () => "[object Object]",
+          configurable: true, // a multi-document merge measures parts again
+        });
       }
     }
     measured.set(value, total);

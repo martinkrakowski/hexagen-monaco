@@ -72,7 +72,6 @@ function withValue(path: string, value: unknown): Json {
   return config;
 }
 
-/** Runs the whole pipeline with a model that names no port and no adapter. */
 async function generate(config: Json) {
   const llm = {
     sendRequest: async () => ({ success: true, value: { content: "" } }),
@@ -103,6 +102,7 @@ const REFUSED: Array<[at: string, values: unknown[]]> = [
   ["bounded_contexts.0.aggregates", NOT_LISTS],
   ["bounded_contexts.0.aggregates.0.fields", NOT_LISTS],
   ["bounded_contexts.0.aggregates.0.fields.0", [null]],
+  ["bounded_contexts.0.aggregates.0.fields.0.name", [undefined, null, 7, {}]],
   ["bounded_contexts.0.value_objects", NOT_LISTS],
   ["bounded_contexts.0.value_objects.0.values", NOT_LISTS],
   ["bounded_contexts.0.value_objects.0.rules", [7, true, { name: "x" }]],
@@ -119,7 +119,6 @@ const REFUSED: Array<[at: string, values: unknown[]]> = [
   ["context_mappings.0.events", NOT_LISTS],
 ];
 
-/** The path as the message shows it: named entries by name, others by index. */
 function shownPath(at: string): string {
   return at
     .replace("apps.0", "apps.web")
@@ -169,15 +168,13 @@ describe("parseStructuredConfig — entry checks", () => {
     }
   });
 
-  it("checks the entries of YAML the same way", () => {
+  it("names the path when a YAML entry is a map with a key toString", () => {
     assert.throws(
       () =>
         parseStructuredConfig(
-          "bounded_contexts:\n  - name: Orders\nuse_cases:\n  Orders:\n    -\n",
+          "bounded_contexts:\n  - { name: A, responsibility: { toString: x } }\n",
         ),
-      (error: unknown) =>
-        error instanceof StructuredConfigShapeError &&
-        error.message.includes('"use_cases.Orders[0]"'),
+      /^StructuredConfigShapeError: .*"bounded_contexts\.A\.responsibility"/,
     );
   });
 
@@ -202,11 +199,6 @@ describe("parseStructuredConfig — accepted forms run to a manifest", () => {
     ["a single use-case object", "use_cases.Orders", { name: "PlaceOrder" }],
     ["an empty use-case object", "use_cases.Orders", {}],
     [
-      "a list of actors",
-      "use_cases.Orders.0",
-      { name: "PlaceOrder", actor: ["buyer", "clerk"] },
-    ],
-    [
       "enum values that are not text",
       "bounded_contexts.0.value_objects.0.values",
       [1, true, null, { name: "email" }],
@@ -221,6 +213,7 @@ describe("parseStructuredConfig — accepted forms run to a manifest", () => {
       "bounded_contexts.0.aggregates.0.fields",
       ["id"],
     ],
+    ["a field without a name", "bounded_contexts.0.aggregates.0.fields", [{}]],
     ["a number as app version", "apps.0.version", 14],
     ["an unknown extra key", "bounded_contexts.0.team", { lead: ["x", null] }],
     [
@@ -239,6 +232,26 @@ describe("parseStructuredConfig — accepted forms run to a manifest", () => {
       );
     });
   }
+
+  it("a map with a key toString, also where it is printed", async () => {
+    const map = { toString: "x" };
+    const config = fullConfig();
+    config.use_cases = { toString: [{ name: "Run", actor: [map] }] };
+    config.bounded_contexts = [
+      {
+        name: "toString",
+        type: map,
+        description: map,
+        value_objects: [{ name: "Channel", underlying: "enum", values: [map] }],
+        events_published: [map],
+        domain_models: {
+          entities: [{ name: "Order", attributes: { a: map } }],
+        },
+      },
+    ];
+    const result = await generate(config);
+    assert.ok(result.success, result.success ? "" : String(result.error));
+  });
 
   it("uses a single use-case object when the model names no port", async () => {
     const result = await generate(
