@@ -4,17 +4,17 @@
 **Status:** plan. Nothing in it is started. Merging this document changes nothing. Cutover execution remains unstarted and the owner's. This revision is read against `origin/main` at `f76f0751`: PR #872 is merged (`register` in `apps/web/instrumentation.ts:3-35` calls `enforceProductionDatabaseChoice` in `apps/web/lib/platform/production-db-choice.ts:38-56` before `startPlatformMigrations` in `apps/web/lib/platform/pg-startup.ts:21-77`), and commit `22c822c9` removed `deploy.yml` and `docker-compose.prod.yml` (`.github/workflows/build-image.yml:24`).
 **Read against:** this revision, `origin/main` at `f76f0751`; earlier reads: `origin/main` at `61277698`, and pull request #872 (`origin/fix/production-database-choice`, head `10defd56`, merge base `884d1c4a`).
 **Review:** one read-only pre-merge pass (Fable, 2026-10-11) on four questions: the SQLite data, TLS and the CA, the rollback, and the order with #872. Verdict "merge after fixes"; its six findings are applied in this text (the older-ref deploy, the both-variables case with an empty URL, signed-in browsers, re-reading the row counts before the deploy, the previous image after a failed deploy, and F3 stated as read). It did not check F1, F2, F8, most of F11, or anything about Aiven itself.
-**How it was written:** a read-only pass. No database was contacted, no command was run against any host, no password was seen or asked for. Every secret below is the placeholder `<PASSWORD>`.
+**How it was written:** a read-only pass. No database was contacted, no command was run against any host, no password was seen or asked for. Every secret below is the placeholder `<PASSWORD>`. The connection details are placeholders too (`<DB_HOST>`, `<DB_PORT>`, `<DB_NAME>`, `<APP_ROLE>`, `<ADMIN_ROLE>`); the owner fills them in when running the steps.
 **Sources:** a claim with a path and line number was read in code at the commit above. Driver claims were read in the installed packages `pg` 8.23.1, `pg-connection-string` 2.14.1 and `pg-pool` 3.14.0. The checkout this plan was read in has no `node_modules`, so those files were read in a second checkout of this repository whose `yarn.lock` resolves the same versions (`pg` at `yarn.lock:10070-10072`, `pg-connection-string` at `10027-10029`, `pg-pool` at `10041-10043`). A claim marked **UNVERIFIED** was not read in code. "owner, 2026-10-11" marks a fact the owner gave that is not in the repository.
 
-**The database (owner, 2026-10-11):** Aiven managed Postgres, host `hexagen-monaco-krakowski-cloud-solutions.b.aivencloud.com`, port 12194, TLS required, PostgreSQL 18.6. Database `hexagen`, empty, CONNECT revoked from PUBLIC. Application role `hgxadmin`: ordinary role, replication off; CONNECT, CREATE, TEMPORARY on the database; USAGE, CREATE on schema `public`. The admin role `avnadmin` stays with the owner. The owner ran every statement himself.
+**The database (owner, 2026-10-11):** Aiven managed Postgres, host `<DB_HOST>`, port `<DB_PORT>`, TLS required, PostgreSQL 18.6. Database `<DB_NAME>`, empty, CONNECT revoked from PUBLIC. Application role `<APP_ROLE>`: ordinary role, replication off; CONNECT, CREATE, TEMPORARY on the database; USAGE, CREATE on schema `public`. The admin role `<ADMIN_ROLE>` stays with the owner. The owner ran every statement himself.
 
 ## Summary
 
 **Recommendation.** Production starts on the empty Aiven database. There is no data to move and no tool to move it. The service applies its four migrations itself the first time it starts with `DATABASE_URL` set. Do it in this order:
 
 1. PR #872 is already merged on `main`, and migration `0004` is merged and published by `build-image.yml`.
-2. One platform-repo pull request (described in F6) removes `PLATFORM_DB=sqlite` from `apps/base/hexagen-web/app.yaml` and wires `DATABASE_URL`, the Aiven CA mount, and the TCP `12194` egress rule the pod needs (F11.9) in `apps/production/hexagen-web`. It stays reviewed and unmerged until Vault is populated.
+2. One platform-repo pull request (described in F6) removes `PLATFORM_DB=sqlite` from `apps/base/hexagen-web/app.yaml` and wires `DATABASE_URL`, the Aiven CA mount, and the TCP `<DB_PORT>` egress rule the pod needs (F11.9) in `apps/production/hexagen-web`. It stays reviewed and unmerged until Vault is populated.
 3. The owner stores `DATABASE_URL` and rotated session secrets in Vault, forces the External Secrets sync, and verifies the cluster Secret's keys are present with non-zero lengths without printing values. This must happen **before** the platform-repo PR merges: as long as `PLATFORM_DB=sqlite` satisfies `checkProductionDatabaseChoice` with a blank `DATABASE_URL`, a deploy on SQLite in between lets users write rows that nothing can carry over (F7).
 4. The owner merges the platform-repo PR, reconciles Flux, verifies with three checks (F9), and tests a restore before users are let in (F10).
 
@@ -31,7 +31,7 @@
 - **Q1. Where the secret lives.** In Vault, synced by External Secrets into the cluster Secret (`deploy/.env.example:3-7`, `deploy/k8s/staging/README.md:1-5`), never in GitHub Actions or git. See F5.
 - **Q2. How the CA reaches the container.** A platform-repo ConfigMap/Secret holding the CA PEM, mounted read-only into the pod (assumed here), or the certificate committed and copied into the image. A CA certificate holds no private key. See F3.
 - **Q3. Does the password contain anything other than letters and digits?** If it does, it must be percent-encoded in the URL. No `.env` is generated anymore, so the quoting risk is gone; a letters-and-digits password still avoids the question entirely. See F4.
-- **Q4. Collation of database `hexagen`.** The tests and the staging manifests use the `C` locale. If Aiven created the database with another locale, a few lists sort differently. Step 1 of "The owner's steps" reads it. See F1.
+- **Q4. Collation of database `<DB_NAME>`.** The tests and the staging manifests use the `C` locale. If Aiven created the database with another locale, a few lists sort differently. Step 1 of "The owner's steps" reads it. See F1.
 - **Q5. The connection limit.** One process holds up to 14 connections, 15 during start-up. Step 1 reads `max_connections`. See F11.2.
 - **Q6. The restore test.** ADR-0071 asks for "a tested restore" from the production database (`.architecture/decisions/ADR-0071-postgres-cutover.md:51`). How Aiven backs up and restores is **UNVERIFIED** here. See F10.
 - **Q7. Staging first?** No CI job and no deployment has yet run the production image against Postgres as far as the repository shows. Wiring staging to its own Postgres first would be the rehearsal. See F11.6.
@@ -81,13 +81,13 @@ Findings are numbered locally, F1 to F11, one per question asked. This repositor
 
 ### F2. Extensions, privileges, schema
 
-- **Extensions:** none. No migration contains `CREATE EXTENSION`, and no migration or store calls a function that needs one. `avnadmin` has nothing to create first. There is no statement to give.
-- **Privileges `hgxadmin` needs:** CREATE on schema `public`, which it has (owner, 2026-10-11). That covers the tables, indexes, functions, triggers, the sequence, and the runner's own `CREATE TABLE IF NOT EXISTS schema_migrations` (`pg-migrate.ts:8-15`, `108`).
+- **Extensions:** none. No migration contains `CREATE EXTENSION`, and no migration or store calls a function that needs one. `<ADMIN_ROLE>` has nothing to create first. There is no statement to give.
+- **Privileges `<APP_ROLE>` needs:** CREATE on schema `public`, which it has (owner, 2026-10-11). That covers the tables, indexes, functions, triggers, the sequence, and the runner's own `CREATE TABLE IF NOT EXISTS schema_migrations` (`pg-migrate.ts:8-15`, `108`).
 - **Privileges it does not need:** a search of `apps/web/lib` and `apps/web/app` found no `CREATE EXTENSION`, `CREATE SCHEMA`, `ALTER DATABASE`, `CREATE ROLE`, `session_replication_role`, `set_config`, temporary table, `LISTEN`/`NOTIFY` or `COPY`. The database-level CREATE and TEMPORARY grants are unused by the code.
 - **Language use:** the functions are written in `sql` and `plpgsql`. That an ordinary role may create functions in both by default is **UNVERIFIED** (from memory: both are trusted languages usable by PUBLIC).
 - **Session settings:** every connection sends `-c TimeZone=UTC -c idle_in_transaction_session_timeout=30000 -c DateStyle=ISO` as start-up options (`pg-db.ts:55-56`). That an ordinary role may set these three is **UNVERIFIED**.
-- **Schema and search_path:** no object name in the migrations or the stores is schema-qualified, and the code never sets `search_path`. Everything lands in, and is read from, the first schema on the role's default search path. With the default (`"$user", public`, **UNVERIFIED**) that is `public`, provided no schema named `hgxadmin` exists. The code creates no schema of its own.
-- **Ownership:** every object will be owned by `hgxadmin`, because `hgxadmin` creates it. Whether `avnadmin` can read those tables without a grant is **UNVERIFIED**.
+- **Schema and search_path:** no object name in the migrations or the stores is schema-qualified, and the code never sets `search_path`. Everything lands in, and is read from, the first schema on the role's default search path. With the default (`"$user", public`, **UNVERIFIED**) that is `public`, provided no schema named `<APP_ROLE>` exists. The code creates no schema of its own.
+- **Ownership:** every object will be owned by `<APP_ROLE>`, because `<APP_ROLE>` creates it. Whether `<ADMIN_ROLE>` can read those tables without a grant is **UNVERIFIED**.
 
 ### F3. TLS: what the driver does, and what the connection would be
 
@@ -135,19 +135,19 @@ The driver accepts a URL (`pg-connection-string/index.js:25-32`). A libpq keywor
 Recommended:
 
 ```
-postgres://hgxadmin:<PASSWORD>@hexagen-monaco-krakowski-cloud-solutions.b.aivencloud.com:12194/hexagen?sslmode=verify-full&sslrootcert=/etc/hexagen/aiven-ca.pem
+postgres://<APP_ROLE>:<PASSWORD>@<DB_HOST>:<DB_PORT>/<DB_NAME>?sslmode=verify-full&sslrootcert=/etc/hexagen/aiven-ca.pem
 ```
 
 Also accepted, when the CA is given through `NODE_EXTRA_CA_CERTS` instead:
 
 ```
-postgres://hgxadmin:<PASSWORD>@hexagen-monaco-krakowski-cloud-solutions.b.aivencloud.com:12194/hexagen?sslmode=verify-full
+postgres://<APP_ROLE>:<PASSWORD>@<DB_HOST>:<DB_PORT>/<DB_NAME>?sslmode=verify-full
 ```
 
 Notes.
 
 - `postgresql://` works the same; the parser does not check the scheme.
-- Use the direct service port, 12194. Do not use a connection-pooler address: the service sends start-up options on every connection (`pg-db.ts:55-56`) and holds a session-level advisory lock while migrating (`pg-migrate.ts:102`). That a pooler in transaction mode breaks both is **UNVERIFIED**.
+- Use the direct service port, <DB_PORT>. Do not use a connection-pooler address: the service sends start-up options on every connection (`pg-db.ts:55-56`) and holds a session-level advisory lock while migrating (`pg-migrate.ts:102`). That a pooler in transaction mode breaks both is **UNVERIFIED**.
 - The code trims the value (`store.ts:161`; `byok-store.ts:321`; `pg-startup.ts:29`), so a trailing newline is harmless.
 - No `.env` is generated anymore. The deploy workflow was removed by commit `22c822c9`; the value is written in Vault, synced by External Secrets into the cluster Secret, and read from the environment by the container. A letters-and-digits password avoids percent-encoding (Q3).
 
@@ -174,8 +174,8 @@ Notes.
 | `.github/workflows/build-image.yml`            | Publishes the image from `main`. Only the three public build args pass (lines 20-30). No runtime secret touches it; the `DATABASE_URL` is never a build arg.                                                                                                                                                                   |
 | `deploy/.env.example`                          | Unshipped documentation of the variables the web container reads (lines 3-7, 24-28). Update it to document `DATABASE_URL` and the CA mount.                                                                                                                                                                                    |
 | `.github/workflows/lint.yml`                   | `PLATFORM_DB: sqlite` for `standalone-smoke` (line 374) and `-e PLATFORM_DB=sqlite` on `container-smoke` (line 502): **stay as they are.** Neither job has a database. They test packaging and the scan, not the store.                                                                                                        |
-| platform repo `apps/base/hexagen-web/app.yaml` | Sets `PLATFORM_DB=sqlite` (line 45). The cutover PR removes it and wires `DATABASE_URL` (from the Secret) and the CA mount. The TCP `12194` egress rule is a NetworkPolicy change, not a Deployment change, and does not belong in the shared base, which staging also uses (`apps/staging/hexagen-web/kustomization.yaml:8`). |
-| platform repo `apps/production/hexagen-web`    | The production overlay that Flux reconciles; the cutover PR lands here, and adds the TCP `12194` egress rule for the `web` pod there (the way the staging overlay adds `otlp-egress.yaml`) (F11.9).                                                                                                                            |
+| platform repo `apps/base/hexagen-web/app.yaml` | Sets `PLATFORM_DB=sqlite` (line 45). The cutover PR removes it and wires `DATABASE_URL` (from the Secret) and the CA mount. The TCP `<DB_PORT>` egress rule is a NetworkPolicy change, not a Deployment change, and does not belong in the shared base, which staging also uses (`apps/staging/hexagen-web/kustomization.yaml:8`). |
+| platform repo `apps/production/hexagen-web`    | The production overlay that Flux reconciles; the cutover PR lands here, and adds the TCP `<DB_PORT>` egress rule for the `web` pod there (the way the staging overlay adds `otlp-egress.yaml`) (F11.9).                                                                                                                            |
 
 The compose-era rows (`deploy.yml`, `docker-compose.prod.yml`) are superseded: commit `22c822c9` removed both files.
 
@@ -217,7 +217,7 @@ The compose-era rows (`deploy.yml`, `docker-compose.prod.yml`) are superseded: c
 - **A log line that names the store:** does not exist as such. The evidence is the `[platform-migrate]` line, which is printed only when `DATABASE_URL` is set (`instrumentation.ts:24`). No `[platform-migrate]` line in the log means the service is on SQLite.
 - **Three checks, all in "The owner's steps":**
   1. `kubectl logs` on the `web` pod (`kubectl -n hexagen-web logs deploy/web`; the pods are named `web-…`) shows `[platform-migrate] applied versions: [1, 2, 3, 4]` and no `[platform-db]` warning.
-  2. As `hgxadmin`: `select version, name, applied_at from schema_migrations order by version;` returns `1 initial`, `2 owner_document_revs_and_audit_detail`, `3 byok`, `4 decision_receipts`.
+  2. As `<APP_ROLE>`: `select version, name, applied_at from schema_migrations order by version;` returns `1 initial`, `2 owner_document_revs_and_audit_detail`, `3 byok`, `4 decision_receipts`.
   3. After signing in and saving a project: `select count(*) from users;` and `select count(*) from saved_projects;` are above zero, and `/data/platform.db` on the volume has not changed its modification time. The first sign-in of an unknown account calls `createUser` (`apps/web/lib/platform/auth-store.ts:167-169`). If `users` is 0 after a save, the save was made with a cookie from before the cutover (F7): sign out, sign in, save again.
 
 ### F10. Rollback at each step, and the one-way doors
@@ -250,7 +250,7 @@ Per-step rollbacks are in the step table. The general picture:
 6. **The container smoke test does not cover Postgres.** `container-smoke` boots the production image on SQLite (`lint.yml:502`). The Postgres tests run from source on Node 22.7, not in the image on Node 20. Whether `pg` and the four `.sql` files (bundled through the rule at `next.config.mjs:273-277`) work inside the built image has, as far as the repository shows, never been exercised: staging is retired (`deploy/k8s/staging/README.md:1-5`). The first run of the image against Postgres may be production (Q7).
 7. **The sslmode warning.** With `sslmode=require` the driver prints a security warning once per process (`pg-connection-string/index.js:219-230`). The recommended `sslmode=verify-full` prints none.
 8. **IPv6.** The driver passes the host name to Node and does not pick an address family. Whether the Aiven name has an IPv6 address, and whether the pod can reach it, is **UNVERIFIED**.
-9. **Egress: the pod cannot reach Aiven's port today.** The only network that connects is the cluster's; the GitHub runner does not. But the egress the pod has is not enough: `apps/base/hexagen-web/networkpolicies.yaml:6-9` is default-deny for every pod in namespace `hexagen-web`, and the `web-egress` policy (`:30-51`) allows only DNS and TCP `443` to public IPv4. No rule opens TCP `12194`, and `apps/production/hexagen-web/kustomization.yaml` adds none; a throwaway pod in the namespace has no egress at all. The `web` pod therefore cannot open `hexagen-…aivencloud.com:12194` today, and with `strategy: Recreate` (`app.yaml:19`) a cutover deploy whose connections all fail makes the new pod exit at start and the site stays down (F11.1). The platform-repo PR must add an egress rule for TCP `12194` from the `web` pod to the Aiven service's addresses in the same change that wires `DATABASE_URL`; without it the cutover is an outage. Independently, if the Aiven service restricts source addresses (**UNVERIFIED**), the cluster's egress address(es) must be allowed on Aiven's side.
+9. **Egress: the pod cannot reach Aiven's port today.** The only network that connects is the cluster's; the GitHub runner does not. But the egress the pod has is not enough: `apps/base/hexagen-web/networkpolicies.yaml:6-9` is default-deny for every pod in namespace `hexagen-web`, and the `web-egress` policy (`:30-51`) allows only DNS and TCP `443` to public IPv4. No rule opens TCP `<DB_PORT>`, and `apps/production/hexagen-web/kustomization.yaml` adds none; a throwaway pod in the namespace has no egress at all. The `web` pod therefore cannot open `<DB_HOST>:<DB_PORT>` today, and with `strategy: Recreate` (`app.yaml:19`) a cutover deploy whose connections all fail makes the new pod exit at start and the site stays down (F11.1). The platform-repo PR must add an egress rule for TCP `<DB_PORT>` from the `web` pod to the Aiven service's addresses in the same change that wires `DATABASE_URL`; without it the cutover is an outage. Independently, if the Aiven service restricts source addresses (**UNVERIFIED**), the cluster's egress address(es) must be allowed on Aiven's side.
 10. **The error log hides the URL only as a whole string** (`pg-startup.ts:52`). A driver message that quotes part of it would not be caught. The messages read in the driver quote the host, not the password.
 
 ## Step table
@@ -259,12 +259,12 @@ Per-step rollbacks are in the step table. The general picture:
 | --- | ------------------------------------------------------------------------------------------------------------------------------ | ----- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------- |
 | 1   | Confirm #872 and migration `0004` are merged and published by `build-image.yml`; the platform-repo PR is reviewed and unmerged | owner | none                                                                        | CI green; image published for the merge                                | n/a                                                                                                    | no                               |
 | 2   | Read the production SQLite row counts and file times                                                                           | owner | `kubectl exec` on `deploy/web` in `hexagen-web` (owner's step 2)            | 0 rows everywhere except 3 in `model_prices`                           | none needed; if not zero, stop                                                                         | no                               |
-| 3   | Read-only checks on the database                                                                                               | owner | `psql` as `hgxadmin` (owner's step 1)                                       | 18.6; `public` creatable; no tables                                    | none needed                                                                                            | no                               |
+| 3   | Read-only checks on the database                                                                                               | owner | `psql` as `<APP_ROLE>` (owner's step 1)                                       | 18.6; `public` creatable; no tables                                    | none needed                                                                                            | no                               |
 | 4   | Validate the CA and the TLS handshake from your machine                                                                        | owner | owner's step 3                                                              | certificate parses; `verify-full` handshake succeeds                   | none needed                                                                                            | no                               |
 | 5   | Set `DATABASE_URL` and rotated session secrets in Vault                                                                        | owner | Vault + External Secrets sync (owner's step 4)                              | keys present, non-zero lengths                                         | rotate/delete in Vault                                                                                 | no                               |
 | 6   | Merge the platform-repo PR                                                                                                     | owner | merge in the platform repository                                            | nothing deploys until Flux reconciles                                  | remove the Vault key, force-sync the ExternalSecret, revert the merge, reconcile Flux (F10)            | no                               |
 | 7   | Reconcile Flux and verify the migration                                                                                        | owner | `flux reconcile`; `kubectl rollout status`; `kubectl logs` (owner's step 6) | log shows `applied versions: [1, 2, 3, 4]`; no `[platform-db]` warning | remove the Vault key, force-sync the ExternalSecret, revert the platform-repo PR, reconcile Flux (F10) | the migration is applied: door 2 |
-| 8   | Check the database                                                                                                             | owner | `psql` as `hgxadmin` (owner's step 7)                                       | 4 migration rows; 3 `model_prices` rows; 26 `public` tables            | as step 7                                                                                              | no                               |
+| 8   | Check the database                                                                                                             | owner | `psql` as `<APP_ROLE>` (owner's step 7)                                       | 4 migration rows; 3 `model_prices` rows; 26 `public` tables            | as step 7                                                                                              | no                               |
 | 9   | Verify the SQLite files stayed untouched                                                                                       | owner | `kubectl exec` `stat`; save a project (owner's steps 8-9)                   | own account present; `/data/*.db` times unchanged                      | as step 7                                                                                              | no                               |
 | 10  | Test a restore, record the date                                                                                                | owner | Aiven's own tooling, **UNVERIFIED**                                         | a restored copy answers the `schema_migrations` query of step 8        | none needed                                                                                            | no                               |
 | 11  | Let users in                                                                                                                   | owner | none                                                                        | users sign in and save                                                 | a Postgres restore only                                                                                | **yes: door 1**                  |
@@ -275,12 +275,12 @@ One at a time. Do not start a step before the check of the one before it has pas
 
 **Before you start.** #872 and migration `0004` are merged and published by `build-image.yml`. The platform-repo pull request (F6) is reviewed and not yet merged. Production is reconciled by Flux from `martinkrakowski/platform` on the OCI k3s cluster; this repository only publishes the image.
 
-**Step 1. Look at the database as `hgxadmin`. Read-only.**
+**Step 1. Look at the database as `<APP_ROLE>`. Read-only.**
 
 Download the service's CA certificate from the Aiven console to your machine (where to find it is **UNVERIFIED**), then:
 
 ```sh
-psql "host=hexagen-monaco-krakowski-cloud-solutions.b.aivencloud.com port=12194 dbname=hexagen user=hgxadmin sslmode=verify-full sslrootcert=/path/to/aiven-ca.pem"
+psql "host=<DB_HOST> port=<DB_PORT> dbname=<DB_NAME> user=<APP_ROLE> sslmode=verify-full sslrootcert=/path/to/aiven-ca.pem"
 ```
 
 `psql` asks for the password. Then:
@@ -313,10 +313,10 @@ Use the CA PEM that the platform-repo ConfigMap/Secret will mount. On any machin
 
 ```sh
 openssl x509 -in /path/to/aiven-ca.pem -noout -subject -enddate
-openssl s_client -starttls postgres -connect hexagen-monaco-krakowski-cloud-solutions.b.aivencloud.com:12194 -CAfile /path/to/aiven-ca.pem -verify_hostname hexagen-monaco-krakowski-cloud-solutions.b.aivencloud.com -verify_return_error </dev/null
+openssl s_client -starttls postgres -connect <DB_HOST>:<DB_PORT> -CAfile /path/to/aiven-ca.pem -verify_hostname <DB_HOST> -verify_return_error </dev/null
 ```
 
-Run both commands from your own machine. Do not try to prove reachability from the cluster: every pod in namespace `hexagen-web` sits behind a default-deny NetworkPolicy (`apps/base/hexagen-web/networkpolicies.yaml:6-9`), and the `web-egress` policy (`:30-51`) allows only DNS and TCP `443` to public IPv4 — no rule opens TCP `12194`, so no pod, throwaway Job included, can reach Aiven at all today (F11.9). The platform-repo PR adds the `12194` egress rule; until it merges and Flux reconciles it, there is no pod-side proof of reachability, and the first end-to-end proof is the start-up migration log after step 6. That is why the egress rule must be part of the same PR: if the port is still blocked at that start, the new pod exits and the site is down under `Recreate` (F11.1).
+Run both commands from your own machine. Do not try to prove reachability from the cluster: every pod in namespace `hexagen-web` sits behind a default-deny NetworkPolicy (`apps/base/hexagen-web/networkpolicies.yaml:6-9`), and the `web-egress` policy (`:30-51`) allows only DNS and TCP `443` to public IPv4 — no rule opens TCP `<DB_PORT>`, so no pod, throwaway Job included, can reach Aiven at all today (F11.9). The platform-repo PR adds the `<DB_PORT>` egress rule; until it merges and Flux reconciles it, there is no pod-side proof of reachability, and the first end-to-end proof is the start-up migration log after step 6. That is why the egress rule must be part of the same PR: if the port is still blocked at that start, the new pod exits and the site is down under `Recreate` (F11.1).
 
 Look for: a subject and an end date in the future from the first command; `Verify return code: 0 (ok)` from the second. They send no password. They prove that your machine reaches the service, that the CA is the right one, and that the host name matches. That this `openssl` supports `-starttls postgres` is **UNVERIFIED**. If the check does not return 0, stop.
 
@@ -325,7 +325,7 @@ Look for: a subject and an end date in the future from the first command; `Verif
 Write `DATABASE_URL` in Vault under the path the ExternalSecret reads, with your password in place of `<PASSWORD>`:
 
 ```
-postgres://hgxadmin:<PASSWORD>@hexagen-monaco-krakowski-cloud-solutions.b.aivencloud.com:12194/hexagen?sslmode=verify-full&sslrootcert=/etc/hexagen/aiven-ca.pem
+postgres://<APP_ROLE>:<PASSWORD>@<DB_HOST>:<DB_PORT>/<DB_NAME>?sslmode=verify-full&sslrootcert=/etc/hexagen/aiven-ca.pem
 ```
 
 `/etc/hexagen/aiven-ca.pem` is the path inside the container and must equal the mount target in the platform-repo PR. If the password has characters other than letters and digits, percent-encode them (F4).
