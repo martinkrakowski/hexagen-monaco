@@ -18,6 +18,25 @@ root [`LICENSE`](./LICENSE).
 terms above apply to new versions only. Nothing published earlier is relicensed,
 republished or re-tagged.
 
+## What the npm packages contain
+
+Each package published to npm also contains compiled code from other packages
+of this repository. The `license` column is the field of that name in the other
+package's `package.json`; the tier is the one the table above gives it.
+
+| npm package                   | Also contains compiled code from | `license`    | Tier in this repository      |
+| ----------------------------- | -------------------------------- | ------------ | ---------------------------- |
+| `@hexagen-monaco/sync`        | `@hexagen/project-configuration` | `UNLICENSED` | Platform and generator packs |
+| `@hexagen-monaco/sync`        | `@hexagen/shared`                | `UNLICENSED` | Platform and generator packs |
+| `@hexagen-monaco/sync`        | `@hexagen/template-engine`       | `UNLICENSED` | Platform and generator packs |
+| `@hexagen-monaco/arch-linter` | `@hexagen/project-configuration` | `UNLICENSED` | Platform and generator packs |
+| `@hexagen-monaco/arch-linter` | `@hexagen/shared`                | `UNLICENSED` | Platform and generator packs |
+
+`@hexagen-monaco/sync` also contains the template files in
+`packages/template-engine/templates`.
+
+## Licence texts
+
 The FSL-1.1-ALv2 text is the unmodified Functional Source License template from
 <https://fsl.software>, with the year and licensor filled in. Each version
 converts to Apache-2.0 two years after it is made available. The Apache-2.0

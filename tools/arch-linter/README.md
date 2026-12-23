@@ -428,4 +428,6 @@ only listed under `assumptions.unknownConfigKeys`.
 
 Licensed under the Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2). See [LICENSE](./LICENSE). Internal use, including commercial internal use, is permitted; competing use is not. Each published version converts to Apache-2.0 two years after it is made available. Versions published before this change keep the licence they were released under.
 
+This package also contains compiled code from these packages of the same repository: `@hexagen/project-configuration` and `@hexagen/shared`. In the repository they are in the tier "Platform and generator packs" (see [LICENSING.md](https://github.com/martinkrakowski/hexagen-monaco/blob/main/LICENSING.md#what-the-npm-packages-contain)).
+
 The Hexagen-Monaco name is a trademark of Krakowski Cloud Solutions, LLC.
