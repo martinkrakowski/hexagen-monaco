@@ -11,7 +11,14 @@ import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
 
-import { CheckCannotRun, discoverWorkspaces } from "./workspaces.mjs";
+import {
+  CheckCannotRun,
+  discoverWorkspaces,
+  readConfigText,
+} from "./workspaces.mjs";
+
+/** "No inputs were found": the config is sound but covers no file. */
+const NO_INPUTS_FOUND = 18003;
 
 const SKIPPED_DIRS = new Set(["node_modules", "dist", ".next", ".turbo"]);
 
@@ -85,18 +92,31 @@ function checkedConfigs(script) {
   return configs.length > 0 ? configs : null;
 }
 
-/** The files `tsc -p <config>` would check, by TypeScript's own reading. */
+/**
+ * The files `tsc -p <config>` would check, by TypeScript's own reading. Throws
+ * `CheckCannotRun` when the config, or one it extends, cannot be read, is too
+ * large or is not valid.
+ */
 function includedFiles(dir, config) {
-  const host = {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic: () => {},
+  const path = resolve(dir, config);
+  const refuse = (diagnostic) => {
+    throw new CheckCannotRun(
+      `${path}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`,
+    );
   };
   const parsed = ts.getParsedCommandLineOfConfigFile(
-    resolve(dir, config),
+    path,
     {},
-    host,
+    {
+      ...ts.sys,
+      // TypeScript turns what this throws into a diagnostic, refused below.
+      readFile: readConfigText,
+      onUnRecoverableConfigFileDiagnostic: refuse,
+    },
   );
-  return (parsed?.fileNames ?? []).map((file) => resolve(file));
+  const problem = parsed.errors.find(({ code }) => code !== NO_INPUTS_FOUND);
+  if (problem) refuse(problem);
+  return parsed.fileNames.map((file) => resolve(file));
 }
 
 /** Why a workspace's tests are not type-checked, or null when they are. */
@@ -111,14 +131,15 @@ function problemWith({ dir, manifest }, tests) {
 
 /** Runs the check. `code`: 0 compliant · 1 drift · 2 the check could not run. */
 export function checkTypecheckTestCoverage(root, exceptions = []) {
-  let workspaces;
   try {
-    workspaces = discoverWorkspaces(root);
+    return coverage(discoverWorkspaces(root), exceptions);
   } catch (error) {
     if (!(error instanceof CheckCannotRun)) throw error;
     return { code: 2, lines: [`❌ ${error.message}`] };
   }
+}
 
+function coverage(workspaces, exceptions) {
   const covered = [];
   const uncovered = new Map();
   for (const workspace of workspaces) {

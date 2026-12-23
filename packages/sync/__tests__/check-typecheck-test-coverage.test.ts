@@ -117,6 +117,52 @@ describe("check-typecheck-test-coverage", () => {
     assert.match(result.lines.join("\n"), /needs no exception/);
   });
 
+  it("cannot run on a config that is oversized, malformed or missing", async () => {
+    const tooLarge = JSON.stringify({
+      name: "a",
+      pad: "x".repeat(1024 * 1024),
+    });
+    const cases: [file: string, content: string, message: RegExp][] = [
+      ["package.json", tooLarge, /limit is 1048576/],
+      ["package.json", "{", /is not JSON/],
+      ["package.json", "[]", /is not a JSON object/],
+      ["package.json", '{"workspaces":[1]}', /`workspaces` holds/],
+      ["packages/a/package.json", tooLarge, /limit is 1048576/],
+      ["packages/a/package.json", "{", /is not JSON/],
+      ["packages/a/package.json", "null", /is not a JSON object/],
+      ["packages/a/package.json", '{"name":1}', /`name` is not a string/],
+      ["packages/a/package.json", '{"name":"a","scripts":[]}', /`scripts`/],
+      [
+        "packages/a/package.json",
+        '{"name":"a","scripts":{"typecheck:test":1}}',
+        /`scripts`/,
+      ],
+      ["packages/a/tsconfig.test.json", tooLarge, /limit is 1048576/],
+      [
+        "packages/a/tsconfig.test.json",
+        "{ include: [ }",
+        /tsconfig\.test\.json/,
+      ],
+      ["packages/a/tsconfig.test.json", '{"include":1}', /include/],
+      [
+        "packages/a/tsconfig.test.json",
+        '{"extends":"./missing.json"}',
+        /missing\.json/,
+      ],
+    ];
+    for (const [file, content, message] of cases) {
+      const root = await repo({ script: SCRIPT });
+      await fs.writeFile(path.join(root, file), content);
+      const result = checkTypecheckTestCoverage(root);
+      const label = `${file}: ${content.slice(0, 40)}`;
+      assert.equal(result.code, 2, label);
+      assert.match(result.lines.join("\n"), message, label);
+    }
+
+    const noConfig = await repo({ script: "tsc -p other.json --noEmit" });
+    assert.equal(checkTypecheckTestCoverage(noConfig).code, 2);
+  });
+
   it("refuses to report on zero workspaces", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "tc-coverage-"));
     roots.push(root);
