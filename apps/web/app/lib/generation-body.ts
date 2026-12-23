@@ -1,0 +1,43 @@
+import { NextResponse } from "next/server";
+import { readCappedBody } from "./capped-body";
+
+/** Largest request body `/api/generate` and `/api/export/*` accept. */
+export const MAX_GENERATION_REQUEST_BYTES = 2 * 1024 * 1024;
+
+export type GenerationBody<T> =
+  | { ok: true; body: T }
+  | { ok: false; response: NextResponse };
+
+function refuse(status: number, error: string) {
+  return {
+    ok: false,
+    response: NextResponse.json({ error }, { status }),
+  } as const;
+}
+
+/**
+ * Read the JSON object a generation or export route was sent, within
+ * {@link MAX_GENERATION_REQUEST_BYTES}. The fields stay untrusted.
+ */
+export async function readGenerationBody<T extends object>(
+  request: Request,
+): Promise<GenerationBody<T>> {
+  const capped = await readCappedBody(request, MAX_GENERATION_REQUEST_BYTES);
+  if (capped.kind === "too-large") {
+    return refuse(413, "Request body is too large");
+  }
+  if (capped.kind === "unreadable") {
+    return refuse(400, "Could not read the request body");
+  }
+
+  let body: unknown;
+  try {
+    body = JSON.parse(capped.text);
+  } catch {
+    return refuse(400, "Invalid JSON");
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    return refuse(400, "Body must be a JSON object");
+  }
+  return { ok: true, body: body as T };
+}
