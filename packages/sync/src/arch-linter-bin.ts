@@ -76,7 +76,7 @@ function resolveFromPackage(dir: string): string | null {
  * Windows, extensionless symlink on posix.
  *
  * Returns an absolute path, or **`null`** if no installed bin is found while
- * walking up. Callers must handle `null` explicitly — 
+ * walking up. Callers must handle `null` explicitly —
  * path yields a generic "command not found" (exit 127), which is
  * indistinguishable from a real lint failure, so the missing-bin case is
  * reported separately ("arch-linter not installed", not "architecture invalid").

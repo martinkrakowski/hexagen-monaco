@@ -280,7 +280,11 @@ describe("runArchLinter", () => {
       assert.equal(execState.calls[0]!.file, "/usr/bin/node");
       assert.deepEqual(execState.calls[0]!.args, [entry]);
     }
-    assert.equal(execState.shellCalls, 0, "the shell-based exec must never run");
+    assert.equal(
+      execState.shellCalls,
+      0,
+      "the shell-based exec must never run",
+    );
   });
 
   // Review (coderabbitai / qodo-code-review): a strict run that cannot find the

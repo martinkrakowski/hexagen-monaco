@@ -179,7 +179,12 @@ describe("archLinterExecFromBin", () => {
       "/my`x`dir/dist/index.cjs",
     ]) {
       assert.deepEqual(
-        archLinterExecFromBin(odd, ["--base-ref", "a b"], "/my node/node", "linux"),
+        archLinterExecFromBin(
+          odd,
+          ["--base-ref", "a b"],
+          "/my node/node",
+          "linux",
+        ),
         { file: "/my node/node", args: [odd, "--base-ref", "a b"] },
       );
     }

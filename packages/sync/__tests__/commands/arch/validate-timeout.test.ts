@@ -96,12 +96,15 @@ describe("arch validate linter timeout", () => {
   });
 
   it("passes the base ref as one argv element, never split by a shell", async () => {
-    execState.exe = { file: "/usr/bin/node", args: ["/my dir/$(x)/`y`/\"z\"/index.js"] };
+    execState.exe = {
+      file: "/usr/bin/node",
+      args: ['/my dir/$(x)/`y`/"z"/index.js'],
+    };
     await validateCommand({ json: true, baseRef: "origin/main" });
     assert.equal(execState.calls.length, 1);
     assert.equal(execState.calls[0]!.file, "/usr/bin/node");
     assert.deepEqual(execState.calls[0]!.args, [
-      "/my dir/$(x)/`y`/\"z\"/index.js",
+      '/my dir/$(x)/`y`/"z"/index.js',
       "--json",
       "--pr-diff",
       "--base-ref",

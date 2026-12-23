@@ -1,8 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import {
-  resolveArchLinterExec,
-} from "../../arch-linter-bin.js";
+import { resolveArchLinterExec } from "../../arch-linter-bin.js";
 import {
   DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
   resolveLinterTimeoutMs,
