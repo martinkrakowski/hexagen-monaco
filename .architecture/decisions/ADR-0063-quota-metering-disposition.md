@@ -1,7 +1,7 @@
 # ADR-0063: Quota Metering Disposition
 
 **Date:** 2026-08-17
-**Status:** Accepted
+**Status:** Accepted. Amended 2026-12-23
 **Type:** Product
 **Runbook ID:** quota-D2
 **Relates to:** [`docs/planning/llm-execution-and-free-tier-overhaul.md`](../../docs/planning/llm-execution-and-free-tier-overhaul.md) lines 207–213 (the closeout); ADR-0046 (parenthetical only — not the decision record); [`2026-08-17-fde-gtm-development-runbook.md`](../../docs/planning/2026-08-17-fde-gtm-development-runbook.md) Phase 0.4 / quota-D2
@@ -53,3 +53,23 @@ Store and limiter implementations (`apps/web/lib/quota-store.ts`, `apps/web/lib/
 - Phase 0.4's trust-fix list is the stale "ships dark" comment and the `hasByokKey` per-provider bug only. Quota is not on that list.
 - The subscription-gate design (Phase 2) must explicitly answer: do signed-in free users stay metered on generate until they pay, or does a verified account become the entitlement boundary? Either answer is fine; silent drift from this ADR is not.
 - Citing ADR-0046 as the quota decision is a documentation error. Cite this ADR and the 2026-08-13 closeout.
+
+## Amendment 2026-12-23: daily limits per account
+
+The product now requires an account (ADR-0070), so limits count per account. There is no paid tier: every account is a free account. This amendment answers the open question above and replaces the sections it names; the text above is kept as the record.
+
+1. **Who is counted.** The signed-in user, taken from the verified session. A cookie no longer identifies anyone for counting.
+2. **Limits per UTC day.** One limit per account and one for all accounts together, on the operator's key.
+
+   | Kind                                                                                                                               | Per account | All accounts together |
+   | ---------------------------------------------------------------------------------------------------------------------------------- | ----------- | --------------------- |
+   | Generation (each generate route call)                                                                                              | 3           | 30                    |
+   | Chat and improvements (each chat message, decision extraction, governance suggestion request and model-backed architecture change) | 30          | 500                   |
+   | Scan                                                                                                                               | 5           | 50                    |
+
+   Each number is a setting: `QUOTA_USER_GENERATION`, `QUOTA_USER_CHAT`, `QUOTA_USER_SCAN`, `QUOTA_GLOBAL_GENERATION`, `QUOTA_GLOBAL_CHAT`, `QUOTA_GLOBAL_SCAN`. A missing or invalid value uses the number in the table, never "no limit".
+
+3. **When the counter cannot be read or written.** Model calls paid by the operator, and scans, are refused with a 503, and the log carries an alert.
+4. **Unchanged.** A loose-spec import still counts twice. A call with the user's own key is not counted. Counts stay in `quota.db` (ADR-0071).
+5. **In place of the do-not-touch list.** A change to who is counted, how much, or what is exempt needs an amendment here.
+6. **Sign-in.** GitHub sign-in is still not a paid entitlement. Plans and payment are a later decision.
