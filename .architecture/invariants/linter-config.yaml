@@ -205,11 +205,6 @@ package_rules:
       - '@hexagen/shared'
       - '@hexagen/core-domain'
 
-  - name: 'runtime'
-    allowed_imports:
-      - '@hexagen/shared'
-      - '@hexagen/core-domain'
-
   - name: 'transaction-system'
     allowed_imports:
       - '@hexagen/shared'

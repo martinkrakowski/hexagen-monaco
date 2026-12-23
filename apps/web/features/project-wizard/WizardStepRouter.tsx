@@ -20,6 +20,10 @@ interface WizardStepRouterProps {
   currentStepIndex: number;
   totalSteps: number;
   onViewModeChange: (mode: ViewMode) => void;
+  viewMode?: ViewMode;
+  /** Code view edits, and the project they belong to. */
+  editedFiles?: Record<string, string>;
+  editedFilesProjectId?: string | null;
   activeContextId: string;
   activeMappingId: string;
   onContextSelect: (id: string) => void;
@@ -34,6 +38,9 @@ export function WizardStepRouter({
   currentStepIndex,
   totalSteps,
   onViewModeChange,
+  viewMode,
+  editedFiles = {},
+  editedFilesProjectId,
   activeContextId,
   activeMappingId,
   onContextSelect,
@@ -152,6 +159,14 @@ export function WizardStepRouter({
           canProceed={lifecycle.canProceed(currentStepIndex)}
           isGenerating={lifecycle.isGenerating}
           onViewModeChange={onViewModeChange}
+          viewMode={viewMode}
+          errorMessage={lifecycle.generationError}
+          openProjectName={lifecycle.loadedProject?.name}
+          editedFilePaths={
+            lifecycle.loadedProject?.id === editedFilesProjectId
+              ? Object.keys(editedFiles).sort()
+              : []
+          }
           currentStep={stepNumber}
           totalSteps={totalSteps}
           title={title}

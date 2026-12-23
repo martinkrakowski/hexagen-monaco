@@ -98,16 +98,6 @@ generator:
       WizardTelemetryPort: wizard-orchestration
       MonacoSyncPort: wizard-orchestration
 
-      # monaco-orchestration — in-ports
-      ValidatePatchIntentPort: monaco-orchestration
-      UndoLastPatchPort: monaco-orchestration
-      ProjectCurrentBufferStatePort: monaco-orchestration
-      ApplySemanticPatchPort: monaco-orchestration
-      # monaco-orchestration — out-ports
-      MonacoPersistencePort: monaco-orchestration
-      SemanticModelAdapterPort: monaco-orchestration
-      TsMorphPort: monaco-orchestration
-
       # visualization — in-ports
       RenderGraphProjectionPort: visualization
       ExportGraphImagePort: visualization

@@ -159,7 +159,6 @@ Hexagen-Monaco is a modular monolith. Thirty-one bounded contexts live across fi
 | ------------------ | ---------------------- | ---------------------------------------------------------------------------------------------- |
 | **Core**           | project-configuration  | Governance core; manifest parsing and topology validation                                      |
 | **Core**           | wizard-orchestration   | Deterministic UI engine; `Intent → Use Case → Projection`                                      |
-| **Core**           | monaco-orchestration   | Semantic patching via `ts-morph`, confidence-gated mutations                                   |
 | **Core**           | project-generation     | Hexagonal boilerplate generation from manifest specs                                           |
 | **Core**           | governance             | Decisions, invariants, and architectural policy state                                          |
 | **Core**           | ai-pipeline            | Staged generation pipeline orchestration                                                       |
@@ -185,7 +184,6 @@ Hexagen-Monaco is a modular monolith. Thirty-one bounded contexts live across fi
 | **Infrastructure** | messaging              | Cross-context event delivery                                                                   |
 | **Infrastructure** | external-integration   | Outbound adapters to external APIs                                                             |
 | **Infrastructure** | deployment             | Build and release artifacts                                                                    |
-| **Infrastructure** | runtime                | Process and worker lifecycle                                                                   |
 | **Shared-Kernel**  | core-domain            | Cross-plane domain primitives                                                                  |
 | **Shared-Kernel**  | shared                 | Type-only utilities permitted in any plane                                                     |
 
@@ -328,11 +326,11 @@ system: hexagen-monaco
 architecture: modular-monolith
 
 planes:
-  core: [project-configuration, wizard-orchestration, monaco-orchestration, ...]
+  core: [project-configuration, wizard-orchestration, ...]
   probabilistic:
     [agentic-interaction, mcp-server, local-llm, reconciliation-engine]
   projection: [web-driver, ui, visualization, model-settings]
-  infrastructure: [sync, persistence, messaging, deployment, runtime, ...]
+  infrastructure: [sync, persistence, messaging, deployment, ...]
   shared-kernel: [core-domain, shared]
 
 bounded_contexts:
@@ -376,8 +374,8 @@ yarn turbo run test --dry=json | jq -r '.tasks[] | select(.task=="test") | "\(.p
 ```
 
 Workspaces printing `<NONEXISTENT>` have no `test` script and are contributing nothing. As of
-2026-08-16 that is 3 of 38 — `@hexagen/shared`, `@hexagen/model-settings` and
-`@hexagen/runtime`. Closing that gap is remediation item **8.11**.
+2026-12-23 that is 2 of 36 — `@hexagen/deployment` and
+`@hexagen/persistence`. Closing that gap is remediation item **8.11**.
 
 **There is no coverage tooling wired in this repo**: no provider is installed and no Vitest
 coverage config exists anywhere. That is a recorded, deliberate deferral with a re-open

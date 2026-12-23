@@ -35,6 +35,7 @@ export type AuditAction =
   | "org.member.role_change"
   | "org.invite"
   | "org.invite.accept"
+  | "org.invite.cancel"
   | "share.grant"
   | "share.revoke"
   | "document.precondition_failed";

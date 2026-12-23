@@ -8,7 +8,6 @@ kernel_packages:
   - "@hexagen/transaction-system"
   - "@hexagen/prompt-compiler"
   - "@hexagen/reconciliation-engine"
-  - "@hexagen/runtime"
   - "@hexagen/ui-projection-compiler"
   - "@hexagen/mcp-server"
   - "@hexagen/local-llm"

@@ -18,6 +18,18 @@ export const MAX_PROJECT_NAME_CHARS = 100;
 export const SCAN_TIMEOUT_MS = 45_000;
 
 export const MAX_SCAN_ZIP_ENTRIES = 20_000;
+/**
+ * Records in the zip's own listing, with the ones that are left out later
+ * (`node_modules`, `.git`). Checked before the listing is parsed.
+ */
+export const MAX_SCAN_ZIP_RECORDS = 60_000;
+/** Folders the entries stand for, with parents that have no entry of their own. */
+export const MAX_SCAN_ZIP_FOLDERS = 20_000;
+/** Folder levels of one entry, and the length of its name. */
+export const MAX_SCAN_ZIP_DEPTH = 64;
+export const MAX_SCAN_ZIP_NAME_CHARS = 1_024;
+/** Time for writing the entries to disk. */
+export const MAX_SCAN_UNPACK_MS = 30_000;
 export const MAX_SCAN_ENTRY_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 export const MAX_SCAN_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
 
@@ -42,5 +54,7 @@ export const MAX_SCAN_FINDING_TEXT_CHARS = 2_048;
 
 /** Tier-A unpack limits for small, trusted uploads (distinct from 256 MiB scan profile) */
 export const TIER_A_MAX_ZIP_ENTRIES = 8;
+export const TIER_A_MAX_ZIP_RECORDS = 1_000;
+export const TIER_A_MAX_ZIP_FOLDERS = 64;
 export const TIER_A_MAX_ENTRY_UNCOMPRESSED_BYTES = 1024 * 1024; // 1 MiB
 export const TIER_A_MAX_UNCOMPRESSED_BYTES = 4 * 1024 * 1024; // 4 MiB

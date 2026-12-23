@@ -63,6 +63,3 @@ export const EDGE_DIRECTIONALITY: Record<EdgeKind, EdgeDirectionality> = {
   [EdgeKind.AdapterImplementation]: "directed",
   [EdgeKind.UseCaseRealization]: "directed",
 };
-
-// Runtime type guards moved to @hexagen/runtime
-// Use isEdgeKind() and getEdgeDirectionality() from @hexagen/runtime instead

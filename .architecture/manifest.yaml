@@ -28,7 +28,6 @@ planes:
     - external-integration
     - deployment
     - sync
-    - runtime
     - template-engine
   shared-kernel:
     - shared
@@ -59,11 +58,6 @@ bounded_contexts:
     plane: core
     status: active
     file: contexts/core/wizard-orchestration/context.yaml
-  - name: monaco-orchestration
-    type: core
-    plane: core
-    status: active
-    file: contexts/core/monaco-orchestration/context.yaml
   - name: ontology
     type: core
     plane: core
@@ -160,11 +154,6 @@ bounded_contexts:
     plane: core
     status: active
     file: contexts/core/report-governance/context.yaml
-  - name: runtime
-    type: shared-kernel
-    plane: infrastructure
-    status: active
-    file: contexts/infrastructure/runtime/context.yaml
   - name: byok
     type: core
     plane: core

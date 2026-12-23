@@ -54,8 +54,6 @@ export default [
                 "@hexagen/prompt-compiler/*",
                 "@hexagen/ui-projection-compiler",
                 "@hexagen/ui-projection-compiler/*",
-                "@hexagen/runtime",
-                "@hexagen/runtime/*",
                 "@hexagen/mcp-server",
                 "@hexagen/mcp-server/*",
               ],

@@ -7,9 +7,7 @@ import type {
   PipelineGenerationRequest,
   PipelineGenerationResponse,
 } from "../../application/ports/out/manifest-generation-orchestration.port.js";
-import type { ManifestWritePort } from "../../application/ports/out/manifest-write.port.js";
 import type { EventBusPort } from "@hexagen/messaging";
-import type { BoundedContextType } from "@hexagen/shared";
 import {
   ManifestTopologyDraftSchema,
   normalizeDraft,
@@ -74,7 +72,6 @@ async function callLLM(
 export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrchestrationPort {
   constructor(
     private readonly config: LLMApiConfig,
-    private readonly manifestWritePort?: ManifestWritePort,
     private readonly eventBusPort?: EventBusPort,
   ) {}
 
@@ -210,6 +207,11 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
       0,
     );
 
+    const contexts = normalized.boundedContexts.map((ctx) => ({
+      name: ctx.name,
+      type: ctx.type as string | undefined,
+    }));
+
     const diagnostics = validation.diagnostics.map((d) => ({
       code: d.code,
       message: d.message,
@@ -224,16 +226,14 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
         totalPorts,
         totalAdapters,
         diagnostics,
-        registeredInManifest: false,
+        contexts,
       };
     }
 
-    // GOVERNANCE GATE — validation must gate the write, not just annotate it.
     // With diagnostics present the generated draft failed structural
-    // validation; registering its contexts anyway would put an invalid
-    // architecture into the manifest with the diagnostics as a footnote.
-    // The YAML + diagnostics are still returned so the caller can repair
-    // the draft and re-run (or use dryRun to iterate).
+    // validation and nothing is proposed from it. The YAML + diagnostics are
+    // still returned so the caller can repair the draft and re-run (or use
+    // dryRun to iterate). This adapter never writes the manifest.
     if (diagnostics.length > 0) {
       return {
         dryRun: false,
@@ -242,26 +242,13 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
         totalPorts,
         totalAdapters,
         diagnostics,
-        registeredInManifest: false,
+        contexts,
       };
-    }
-
-    let allRegistered = false;
-    if (this.manifestWritePort) {
-      const registerResults = await Promise.all(
-        normalized.boundedContexts.map((ctx) =>
-          this.manifestWritePort!.registerBoundedContext({
-            name: ctx.name,
-            type: ctx.type as BoundedContextType | undefined,
-          }),
-        ),
-      );
-      allRegistered = registerResults.every((r) => r.success);
     }
 
     if (this.eventBusPort) {
       this.eventBusPort.publish({
-        type: "ManifestGenerated",
+        type: "ManifestProposed",
         payload: {
           description: request.description,
           contextCount: normalized.boundedContexts.length,
@@ -280,7 +267,7 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
       totalPorts,
       totalAdapters,
       diagnostics,
-      registeredInManifest: allRegistered,
+      contexts,
     };
   }
 

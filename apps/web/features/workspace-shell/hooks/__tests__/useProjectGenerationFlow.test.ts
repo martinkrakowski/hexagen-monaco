@@ -45,13 +45,19 @@ const config: ProjectConfig = {
   addOnsAnswers: {},
 } as unknown as ProjectConfig;
 
+// These runs have no open project, so the record read and update stay unused.
+const noOpenProject = {
+  readProjectNow: vi.fn<FlowOptions["readProjectNow"]>(),
+  updateProjectNow: vi.fn<FlowOptions["updateProjectNow"]>(),
+};
+
 function mockGenerateOk() {
   globalThis.fetch = vi.fn(
     async () =>
       new Response(
         JSON.stringify({
           success: true,
-          files: { "manifest.yaml": "system: x\n" },
+          files: { ".architecture/manifest.yaml": "system: x\n" },
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       ),
@@ -81,6 +87,7 @@ describe("useProjectGenerationFlow", () => {
 
     const { result } = renderHook(() =>
       useProjectGenerationFlow({
+        ...noOpenProject,
         saveProject,
         setActiveWorkspace,
         setEditorSessionId: vi.fn(),
@@ -104,6 +111,7 @@ describe("useProjectGenerationFlow", () => {
 
     const { result } = renderHook(() =>
       useProjectGenerationFlow({
+        ...noOpenProject,
         saveProject,
         setActiveWorkspace,
         setEditorSessionId: vi.fn(),
@@ -139,6 +147,7 @@ describe("useProjectGenerationFlow", () => {
 
     const { result } = renderHook(() =>
       useProjectGenerationFlow({
+        ...noOpenProject,
         saveProject: vi.fn(async () => "proj-1"),
         setActiveWorkspace: vi.fn(),
         setEditorSessionId: vi.fn(),
@@ -185,6 +194,7 @@ describe("useProjectGenerationFlow", () => {
 
     const { result } = renderHook(() =>
       useProjectGenerationFlow({
+        ...noOpenProject,
         saveProject,
         setActiveWorkspace,
         setEditorSessionId: vi.fn(),
@@ -218,6 +228,7 @@ describe("useProjectGenerationFlow", () => {
 
     const { result } = renderHook(() =>
       useProjectGenerationFlow({
+        ...noOpenProject,
         saveProject,
         setActiveWorkspace: vi.fn(),
         setEditorSessionId: vi.fn(),
@@ -242,6 +253,7 @@ describe("useProjectGenerationFlow", () => {
 
     const { result } = renderHook(() =>
       useProjectGenerationFlow({
+        ...noOpenProject,
         saveProject: vi.fn(async () => "proj-1"),
         setActiveWorkspace: vi.fn(),
         setEditorSessionId: vi.fn(),
@@ -278,6 +290,7 @@ describe("useProjectGenerationFlow", () => {
 
     const { result } = renderHook(() =>
       useProjectGenerationFlow({
+        ...noOpenProject,
         saveProject,
         setActiveWorkspace,
         setEditorSessionId: vi.fn(),

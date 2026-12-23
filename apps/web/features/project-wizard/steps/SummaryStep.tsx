@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFormContext } from "react-hook-form";
 import type {
   ProjectConfig,
@@ -11,6 +11,7 @@ import { useZipExport } from "@/contexts/ZipExportContext";
 import { useGithubPublish } from "@/contexts/GithubPublishContext";
 import { useProjectExportRecord } from "@/contexts/ProjectExportRecordContext";
 import type { ViewMode } from "@/types/view-mode";
+import type { GenerationOutcome } from "../../workspace-shell/hooks/useProjectGenerationFlow";
 import { StepHeader } from "./StepHeader";
 import { WizardFooter } from "../WizardFooter";
 import {
@@ -25,10 +26,18 @@ import {
 
 interface SummaryStepProps {
   onBack: () => void;
-  onGenerate: () => void;
+  onGenerate: () => Promise<GenerationOutcome>;
   canProceed: boolean;
   isGenerating: boolean;
+  /** Toggles the view, so it is only called when not already on the code view. */
   onViewModeChange: (mode: ViewMode) => void;
+  viewMode?: ViewMode;
+  /** Why the last generation did not complete. */
+  errorMessage?: string | null;
+  /** Name of the saved project that generating will update. */
+  openProjectName?: string;
+  /** Files of that project edited in the code view. */
+  editedFilePaths?: readonly string[];
   currentStep?: number;
   totalSteps?: number;
   title?: string;
@@ -47,6 +56,10 @@ export function SummaryStep({
   canProceed,
   isGenerating,
   onViewModeChange,
+  viewMode,
+  errorMessage,
+  openProjectName,
+  editedFilePaths,
   currentStep = 6,
   totalSteps = 6,
   title,
@@ -84,10 +97,23 @@ export function SummaryStep({
     0,
   );
 
-  const handleConfirm = () => {
+  // Read after the generation, when the props from the click are out of date.
+  const viewRef = useRef({ viewMode, onViewModeChange });
+  viewRef.current = { viewMode, onViewModeChange };
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleConfirm = async () => {
     setConfirmOpen(false);
-    onGenerate();
-    onViewModeChange("code");
+    const outcome = await onGenerate();
+    if (outcome.kind !== "success" || !outcome.shown) return;
+    if (!mountedRef.current || viewRef.current.viewMode === "code") return;
+    viewRef.current.onViewModeChange("code");
   };
 
   return (
@@ -111,6 +137,19 @@ export function SummaryStep({
           )}
           <WorkspaceTemplateSummary workspaceTemplate={workspaceTemplate} />
           <AddOnsSummary />
+          {isGenerating && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Generating the project…
+            </p>
+          )}
+          {!isGenerating && errorMessage && (
+            <p
+              role="alert"
+              className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {errorMessage}
+            </p>
+          )}
           {canExport && (
             <ExportActions
               isAuthenticated={isAuthenticated}
@@ -140,7 +179,9 @@ export function SummaryStep({
         peerMappingCount={peerMappings.length}
         totalPorts={totalPorts}
         workspaceName={governance?.workspaceName}
-        onConfirm={handleConfirm}
+        openProjectName={openProjectName}
+        editedFilePaths={editedFilePaths}
+        onConfirm={() => void handleConfirm()}
         onCancel={() => setConfirmOpen(false)}
       />
     </div>

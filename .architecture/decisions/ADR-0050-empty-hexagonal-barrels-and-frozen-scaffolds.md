@@ -85,3 +85,7 @@ That premise is false on the tree. The workspaces Node executes directly are:
 **Decision 4 is therefore narrowed.** After a package deletion, drop that package's `tsconfig.base.json` reference (the HEX-035 half). Do **not** "align" Node-executed workspaces to bundler. The NodeNext hold-outs above are the documented exceptions, not drift. A later change to tui or arch-linter resolution is its own decision; it is not implied here.
 
 ADR-0068's older problem-statement table that listed `sync (CLI) \| NodeNext` is a leftover of Approach 1 and is footnoted there; Approach 2 and AGENTS.md are the governing text.
+
+## Amendment — 2026-12-23: Decision 3 no longer covers `runtime`
+
+The `runtime` package had no importers and was removed under ADR-0058. Decision 3 now applies to `core-domain` only. Decision 2, which retains `transaction-system`, is unchanged.

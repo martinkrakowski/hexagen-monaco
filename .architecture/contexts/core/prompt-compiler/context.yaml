@@ -7,32 +7,16 @@ layers:
       - PromptTemplate
       - PromptVariable
       - PromptContext
-      - SystemInstruction
-      - StructuredOutputSchema
-      - PromptCacheKey
       - GovernanceQuestionTemplates
       - WizardContextSerializer
   application:
-    use_cases:
-      - CompilePromptUseCase
-      - RenderPromptUseCase
-      - CachePromptUseCase
+    use_cases: []
     ports:
       in:
         - PromptCompilerPort
-        - BuildSystemInstructionPort
-        - GenerateZodSchemaPort
-        - CachePromptPort
-      out:
-        - PromptCachePort
+      out: []
   infrastructure:
-    adapters:
-      - DefaultPromptCompilerAdapter
-      - GroundedPromptAdapter
-      - RRPSystemInstructionBuilderAdapter
-      - RRPZodSchemaGeneratorAdapter
-      - InMemoryPromptCacheAdapter
-      - WizardContextSerializerAdapter
+    adapters: []
 depends_on:
   - core-domain
   - shared

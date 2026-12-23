@@ -25,8 +25,7 @@ const AUTHORISATION: Readonly<Record<string, string>> = {
   hexagen_remove_dependency: "accept",
   hexagen_remove_context: "accept",
   hexagen_create_context: "accept",
-  // The manifest generation pipeline.
-  hexagen_generate_manifest_pipeline: "pipeline",
+  hexagen_generate_manifest_pipeline: "accept",
   // Writes no file.
   hexagen_audit_boundaries: "read",
   hexagen_diff_manifest: "read",

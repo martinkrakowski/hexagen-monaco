@@ -6,8 +6,8 @@ import type { PipelineGenerationResponse } from "../out/manifest-generation-orch
  *
  * The driven collaborator is `ManifestGenerationOrchestrationPort` — constructor-injected
  * into the use case and implemented by the OpenAI adapter. That contract stays
- * outbound and is not re-declared here. The output type aliases the outbound
- * response because this tool forwards it 1:1; the input is declared on this
+ * outbound and is not re-declared here. The output extends the outbound
+ * response with the proposed transactions; the input is declared on this
  * side so the inbound contract does not extend the outbound request.
  */
 export interface GenerateManifestPipelineInput {
@@ -17,7 +17,18 @@ export interface GenerateManifestPipelineInput {
   signal?: AbortSignal;
 }
 
-export type GenerateManifestPipelineOutput = PipelineGenerationResponse;
+/**
+ * The draft and its diagnostics, plus one proposed transaction per new
+ * context. Nothing is written until each transaction is accepted with a Grant.
+ */
+export interface GenerateManifestPipelineOutput extends Omit<
+  PipelineGenerationResponse,
+  "contexts"
+> {
+  transactions: Array<{ id: string; context: string }>;
+  notProposed: Array<{ context: string; reason: string }>;
+  message: string;
+}
 
 export interface GenerateManifestPipelineToolPort {
   execute(
