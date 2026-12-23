@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { SyncConfig } from "../config.js";
 import { safeWriteFileAtomic, isInScope } from "../fs-utils.js";
+import { mkdirInside } from "../path-containment.js";
 import {
   createEmptyResult,
   recordWriteStatus,
@@ -26,6 +27,7 @@ import { DEFAULT_TEMPLATES, DEFAULT_NAMING } from "./stubs/stub-templates.js";
 import type { StubKind } from "./stubs/stub-templates.js";
 import { buildEmissionPlan } from "../domain/services/emission-plan-builder.js";
 import {
+  isSafeLayerFolder,
   resolveEmissionDir,
   type LayersConfig,
 } from "../domain/services/layer-dir-resolver.js";
@@ -51,6 +53,26 @@ function resolveNaming(
   return (
     contextNaming?.[kind] ?? manifestNaming?.[kind] ?? DEFAULT_NAMING[kind]
   );
+}
+
+/** Render a stub's file name; it may add subfolders but not leave its folder. */
+function renderStubFilename(
+  kind: StubKind,
+  namingTemplate: string,
+  name: string,
+  interpolation: StubInterpolationContext,
+): string {
+  const label = `stubs.naming.${kind}`;
+  const filename = interpolateWithLog(
+    namingTemplate,
+    name,
+    label,
+    interpolation,
+  );
+  if (!isSafeLayerFolder(filename)) {
+    throw new Error(`${label} is not a file name: ${namingTemplate}`);
+  }
+  return filename;
 }
 
 async function writeStubFile(
@@ -93,7 +115,7 @@ async function writeStubFile(
   // runs keep it even though safeWriteFileAtomic mkdirs too — every mutation
   // site stays explicit for the B1 write-journal sweep.
   if (!config.dryRun) {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await mkdirInside(config.workspaceRoot, path.dirname(filePath));
   }
   return safeWriteFileAtomic(filePath, content, config, report, false);
 }
@@ -255,10 +277,10 @@ export async function generateStubs(
       // identifier) — see normalizeStubName. Fixes doubled extensions and invalid
       // identifiers for kebab/extensioned manifest names (#242).
       const name = normalizeStubName(rawName, namingTemplate);
-      const filename = interpolateWithLog(
+      const filename = renderStubFilename(
+        kind,
         namingTemplate,
         name,
-        `stubs.naming.${kind}`,
         interpolation,
       );
 
@@ -318,10 +340,10 @@ export async function generateStubs(
               context.layers?.application?.ports?.out ?? []
             ).map((p) => {
               const base = normalizeStubName(portName(p), outPortNaming);
-              const outFile = interpolateWithLog(
+              const outFile = renderStubFilename(
+                "outPort",
                 outPortNaming,
                 base,
-                "stubs.naming.outPort",
                 interpolation,
               );
               const outPortPath = path.join(outPortDir, outFile);

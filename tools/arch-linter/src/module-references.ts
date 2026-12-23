@@ -79,7 +79,7 @@ function isAmbient(declaration: Node): boolean {
 }
 
 /** The expression inside parentheses and type-only wrappers, which change no value. */
-function unwrap(node: ts.Expression): ts.Expression {
+export function unwrap(node: ts.Expression): ts.Expression {
   let inner = node;
   while (
     ts.isParenthesizedExpression(inner) ||

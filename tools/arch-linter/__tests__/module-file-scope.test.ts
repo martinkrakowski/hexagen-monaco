@@ -1,7 +1,11 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 
-import { isFileUnderModule } from "../src/module-file-scope.js";
+import { Project } from "ts-morph";
+import {
+  isFileUnderModule,
+  isProjectSource,
+} from "../src/module-file-scope.js";
 
 /**
  * These cases run identically on every host: the Windows-shaped inputs are
@@ -76,5 +80,46 @@ describe("isFileUnderModule", () => {
       ),
       false,
     );
+  });
+});
+
+describe("isProjectSource", () => {
+  // Real source files, created from paths as Windows spells them. ts-morph and
+  // the compiler below it hand every path back with forward slashes.
+  const source = (filePath: string) =>
+    new Project({ useInMemoryFileSystem: true }).createSourceFile(
+      filePath,
+      "export {};",
+    );
+
+  it("does not take a package's source for the project's, also on a backslash path", () => {
+    const inPackage = source("C:\\repo\\node_modules\\zod\\index.ts");
+    assert.equal(
+      inPackage.getFilePath(),
+      "C:/repo/node_modules/zod/index.ts",
+      "ts-morph no longer normalises separators",
+    );
+    assert.equal(isProjectSource(inPackage), false);
+    // Nor would it if ts-morph stopped doing so.
+    assert.equal(
+      isProjectSource({
+        getFilePath: () =>
+          "C:\\repo\\node_modules\\zod\\index.ts" as ReturnType<
+            typeof inPackage.getFilePath
+          >,
+        isDeclarationFile: () => false,
+      }),
+      false,
+    );
+  });
+
+  it("takes a source file of the project, not a declaration file or no file", () => {
+    assert.equal(
+      source("C:\\repo\\packages\\a\\src\\x.ts").getFilePath(),
+      "C:/repo/packages/a/src/x.ts",
+    );
+    assert.equal(isProjectSource(source("C:\\repo\\src\\x.ts")), true);
+    assert.equal(isProjectSource(source("/repo/src/x.d.ts")), false);
+    assert.equal(isProjectSource(undefined), false);
   });
 });
