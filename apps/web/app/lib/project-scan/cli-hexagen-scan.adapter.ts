@@ -133,15 +133,16 @@ const UNREADABLE_RESULT =
  * stdout to *begin* with `{` meant this never fired against the real CLI. Same
  * shape as parseLintJson, which reads `hexagen-lint --json` this way.
  *
- * `null` means that no such line was printed, as by an older CLI.
+ * The CLI prints this line on success and on failure, so a missing one is as
+ * unreadable as a broken one.
  */
-function readEnvelope(stdout: string): ScanEnvelope | "unreadable" | null {
+function readEnvelope(stdout: string): ScanEnvelope | "unreadable" {
   const line = stdout
     .split(/\r?\n/)
     .map((candidate) => candidate.trim())
     .filter((candidate) => candidate.startsWith("{"))
     .at(-1);
-  if (line === undefined) return null;
+  if (line === undefined) return "unreadable";
   try {
     const parsed = safeParseScanEnvelope(JSON.parse(line));
     return parsed.success ? parsed.data : "unreadable";

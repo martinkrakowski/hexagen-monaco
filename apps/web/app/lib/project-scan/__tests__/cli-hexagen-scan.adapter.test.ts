@@ -36,6 +36,8 @@ vi.mock("../scan-child", async (importOriginal) => {
 const ROOT = "/repo/root";
 const CLI = "/repo/packages/sync/dist/cli.js";
 const NODE = "/usr/bin/node";
+/** The smallest result line the CLI can print. */
+const RESULT_LINE = '{"schemaVersion":"1.0.0"}';
 
 async function zipBuffer(files: Record<string, string>): Promise<Buffer> {
   const zip = new JSZip();
@@ -76,7 +78,7 @@ describe("CliHexagenScanAdapter", () => {
     const zip = await zipBuffer({ "package.json": '{"name":"demo"}' });
     const inst = adapter(async (file, args, opts) => {
       seen = { file, args, cwd: opts.cwd };
-      return { stdout: "Files scanned: 1\n", stderr: "" };
+      return { stdout: `Files scanned: 1\n${RESULT_LINE}\n`, stderr: "" };
     });
 
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
@@ -156,7 +158,7 @@ describe("CliHexagenScanAdapter", () => {
         path.join(root, ".architecture", "layout.yaml"),
         "contexts:\n  demo:\n    root: packages/demo\n",
       );
-      return { stdout: "Files scanned: 4\n", stderr: "" };
+      return { stdout: `Files scanned: 4\n${RESULT_LINE}\n`, stderr: "" };
     });
 
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
@@ -171,7 +173,11 @@ describe("CliHexagenScanAdapter", () => {
   it("classifies exit 1 as violations", async () => {
     const zip = await zipBuffer({ "package.json": "{}" });
     const inst = adapter(async () => {
-      throw execFailure(1, "Layer Violation: domain imports infrastructure\n");
+      throw execFailure(
+        1,
+        "Layer Violation: domain imports infrastructure\n",
+        RESULT_LINE,
+      );
     });
 
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
@@ -290,7 +296,7 @@ describe("CliHexagenScanAdapter", () => {
         path.join(root, ".architecture", "HEXAGEN-SCAN-REPORT.md"),
         "R".repeat(MAX_SCAN_REPORT_CHARS + 4_000),
       );
-      return { stdout: "", stderr: "" };
+      return { stdout: RESULT_LINE, stderr: "" };
     });
 
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
@@ -487,6 +493,7 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
     ["a report that is no text", line({ reportMarkdown: ["# x"] })],
     ["an error that is no text", line({ error: { message: "x" } })],
     ["a cut-off line", line({}).slice(0, -10)],
+    ["no result line", "Architecture is compliant."],
   ];
   it.each(unreadable)(
     "never calls a result it cannot read a pass: %s",
@@ -514,8 +521,8 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
     assert.equal(result.errorMessage, "Files scanned: 7");
   });
 
-  it("still reads the files beside the output of a CLI that prints no result line", async () => {
-    const result = await scan("Architecture is compliant.\n");
+  it("reads the files beside a result line that leaves them out", async () => {
+    const result = await scan(`${RESULT_LINE}\n`);
     assert.equal(result.verdict, "pass");
     assert.equal(result.layoutExcerpt, "contexts: {}\n");
     assert.equal(result.reportMarkdown, "# From a file");
