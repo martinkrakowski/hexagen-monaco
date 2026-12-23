@@ -70,10 +70,17 @@ export type ScanFindings =
   | (ScanFindingBuckets & {
       readonly collected: true;
       readonly failureReason?: never;
+      readonly failureCode?: never;
     })
   | (ScanFindingBuckets & {
       readonly collected: false;
       readonly failureReason: string;
+      /**
+       * Set where the page needs different advice, not only another reason:
+       * "too-many" is a list that was read and is too long to review in a
+       * browser, so running the scan again would change nothing.
+       */
+      readonly failureCode?: "too-many";
     });
 
 export interface ProjectScanResponse {
@@ -81,6 +88,12 @@ export interface ProjectScanResponse {
   readonly exitCode: number | null;
   readonly projectName: string;
   readonly layoutExcerpt: string | null;
+  /**
+   * True when the layout was longer than the excerpt, so `layoutExcerpt` is a
+   * cut text that names no usable package list. Absent means "not cut" or a
+   * producer that does not say.
+   */
+  readonly layoutTooLarge?: boolean;
   readonly filesScanned: number | null;
   readonly reportMarkdown: string | null;
   readonly errorMessage: string | null;

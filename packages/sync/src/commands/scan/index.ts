@@ -2,7 +2,7 @@
 import { Command } from "commander";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { resolveArchLinterBin } from "../../arch-linter-bin.js";
+import { resolveToolLinterBin } from "../../arch-linter-bin.js";
 import { err, ok, type Result } from "../../domain/result.js";
 import { CURRENT_SCHEMA_VERSION } from "@hexagen/shared";
 import { readFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { runAdopt } from "../adopt/index.js";
 import { runBootstrap } from "../bootstrap/index.js";
 import { reportCommand } from "../report/index.js";
 import { parseLintJson } from "../report/lint-collect.js";
-import type { DriftSummary } from "../report/types.js";
+import type { DriftSummary, LintCollector } from "../report/types.js";
 import { detectWorkspaces } from "../shared/detect-workspaces.js";
 import { lstatExists } from "../shared/lstat-exists.js";
 
@@ -64,6 +64,7 @@ export interface ScanReportRunner {
     format?: "html" | "md" | "both";
     handoff?: boolean;
     handoffOut?: string;
+    lint?: LintCollector;
   }): Promise<{
     markdownPath: string;
     htmlPath: string;
@@ -91,6 +92,8 @@ export interface ScanOptions {
   handoffOut?: string;
   /** Test / composition seam. Defaults to spawning hexagen-lint --root. */
   lint?: ScanLintRunner;
+  /** Linter entry to run. Defaults to the one installed with this CLI. */
+  linterBin?: string | null;
   /** Test / composition seam. Defaults to reportCommand. */
   report?: ScanReportRunner;
 }
@@ -361,7 +364,7 @@ export function collectLintFindings(stdout: string): ScanFindings {
 const LINT_STDOUT_MAX_BYTES = 32 * 1024 * 1024;
 
 /**
- * Spawn the installed `hexagen-lint` bin against `root` and return both its
+ * Spawn the `hexagen-lint` installed with this CLI against `root` and return both its
  * exit code and its findings. Missing bin, spawn failure, signal-kill, timeout
  * and an over-long output are all "could not run" (exit 2) — never a silent
  * pass. Vacuous scans reuse the linter's own exit 2.
@@ -380,12 +383,13 @@ const LINT_STDOUT_MAX_BYTES = 32 * 1024 * 1024;
  * stdout, where a stray `{`-line would compete with the envelope the web
  * adapter reads as "the last line starting with `{`".
  *
- * Posix-only (no shell). A Windows `.cmd` shim is not launched; `shell: true`
- * would reintroduce the quoting bug other execFile call sites exist to avoid.
- * CI is Ubuntu — win32 is unsupported here rather than half-supported.
+ * No shell: the package's `.js` entry runs on the current Node on every
+ * platform.
  */
-export function invokeHexagenLint(root: string): ScanLintOutcome {
-  const bin = resolveArchLinterBin(root);
+export function invokeHexagenLint(
+  root: string,
+  bin: string | null = resolveToolLinterBin(),
+): ScanLintOutcome {
   if (bin === null) {
     console.error(
       "hexagen-lint not found — architecture was not checked (exit 2).",
@@ -397,22 +401,17 @@ export function invokeHexagenLint(root: string): ScanLintOutcome {
     };
   }
 
-  const useNode = /\.[cm]?js$/i.test(bin);
   // `--ratchet` is the documented public name for baseline mode (the linter
   // ratchets whenever a baseline exists), and mirrors createSpawnLintCollector's
   // argv so the repo's two callers of this contract stay identical.
   const lintArgs = ["--root", root, "--json", "--ratchet"];
-  const result = spawnSync(
-    useNode ? process.execPath : bin,
-    useNode ? [bin, ...lintArgs] : lintArgs,
-    {
-      cwd: root,
-      stdio: ["ignore", "pipe", "inherit"],
-      encoding: "utf8",
-      maxBuffer: LINT_STDOUT_MAX_BYTES,
-      timeout: resolveLinterTimeoutMs(),
-    },
-  );
+  const result = spawnSync(process.execPath, [bin, ...lintArgs], {
+    cwd: root,
+    stdio: ["ignore", "pipe", "inherit"],
+    encoding: "utf8",
+    maxBuffer: LINT_STDOUT_MAX_BYTES,
+    timeout: resolveLinterTimeoutMs(),
+  });
 
   if (result.error) {
     // Distinguish the failure modes rather than calling everything a start
@@ -614,7 +613,11 @@ export async function runScan(
     }
 
     const lintOutcome = toLintOutcome(
-      await Promise.resolve((options.lint ?? invokeHexagenLint)(root)),
+      await Promise.resolve(
+        options.lint
+          ? options.lint(root)
+          : invokeHexagenLint(root, options.linterBin),
+      ),
     );
     const lintExitCode = lintOutcome.exitCode;
     nextSteps.push(lintVerdict(lintExitCode));
@@ -648,6 +651,8 @@ export async function runScan(
             format: "both",
             handoff: options.handoff === true,
             handoffOut: options.handoffOut,
+            // The report shows this scan's findings; it starts no linter.
+            lint: { collect: () => lintOutcome.findings },
           });
           reportPaths.push(written.markdownPath, written.htmlPath);
           nextSteps.push(`Wrote ${written.markdownPath}`);
