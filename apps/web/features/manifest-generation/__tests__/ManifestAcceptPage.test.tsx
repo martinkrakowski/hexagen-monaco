@@ -67,6 +67,22 @@ vi.mock("@hexagen/manifest-generation", async (importOriginal) => ({
   parseYamlToViewData: () => mockViewData.current,
 }));
 
+// The global stub hands out a new `push` on every render; this one can be read.
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: routerPush,
+    replace: vi.fn(),
+    prefetch: vi.fn(),
+    back: vi.fn(),
+    forward: vi.fn(),
+    refresh: vi.fn(),
+  }),
+  usePathname: () => "/",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({}),
+}));
+
 const saveProject = vi.hoisted(() =>
   // Variadic so mock.calls[i][3] (the initialLayers argument) is indexable.
   vi.fn(async (...args: unknown[]) => {
@@ -106,11 +122,12 @@ describe("ManifestAcceptPage — provenance capture at accept-save", () => {
   beforeEach(() => {
     cleanup();
     saveProject.mockClear();
+    routerPush.mockClear();
     usePendingManifest.getState().clear();
     mockViewData.current = mockViewData.defaults();
   });
 
-  it("a finished save is not reported as failed when session storage is refused", async () => {
+  it("a finished save still opens the wizard when session storage is refused", async () => {
     const denied = vi.fn(() => {
       throw new DOMException("denied", "SecurityError");
     });
@@ -127,9 +144,12 @@ describe("ManifestAcceptPage — provenance capture at accept-save", () => {
       approve();
 
       // The clean-up is the last step before leaving the page.
-      await waitFor(() => assert.ok(denied.mock.calls.length > 0));
-      await waitFor(() => assert.strictEqual(saveProject.mock.calls.length, 1));
-      assert.strictEqual(screen.queryByText(/Unexpected error saving/), null);
+      await waitFor(() =>
+        assert.deepStrictEqual(routerPush.mock.calls, [
+          ["/wizard/1?project=project-1"],
+        ]),
+      );
+      assert.ok(denied.mock.calls.length > 0);
     } finally {
       vi.stubGlobal("sessionStorage", originalSessionStorage);
     }
