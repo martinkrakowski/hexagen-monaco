@@ -56,10 +56,8 @@ describe("documentIdOfThread", () => {
 });
 
 describe("fromDocumentPayload", () => {
-  it("reads back what was written, without fields it does not know", () => {
-    const payload = toDocumentPayload("k", [
-      { ...entry("a"), extra: 1 } as GovernanceEntry,
-    ]);
+  it("reads back what was written", () => {
+    const payload = toDocumentPayload("k", [entry("a")]);
     expect(fromDocumentPayload(payload, "k")).toEqual([entry("a")]);
   });
 
@@ -86,6 +84,14 @@ describe("fromDocumentPayload", () => {
         contextKey: "k",
         entries: [{ ...entry("a"), answer: 1 }],
       },
+    ],
+    [
+      "an unknown field",
+      { schemaVersion: 1, contextKey: "k", entries: [], x: 1 },
+    ],
+    [
+      "an entry with an unknown field",
+      { schemaVersion: 1, contextKey: "k", entries: [{ ...entry("a"), x: 1 }] },
     ],
     ["another context key", { schemaVersion: 1, contextKey: "j", entries: [] }],
   ])("refuses %s", (_name, payload) => {

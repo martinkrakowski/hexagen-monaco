@@ -86,9 +86,13 @@ export function toDocumentPayload(
   return { schemaVersion: DOCUMENT_VERSION, contextKey, entries };
 }
 
+const hasOnlyKeys = (value: unknown, keys: string[]): boolean =>
+  isRecord(value) && Object.keys(value).every((key) => keys.includes(key));
+
 /**
  * The entries in a server payload, or null when it is not this thread's. The
- * payload names its context key, so a hashed id is checked too.
+ * payload names its context key, so a hashed id is checked too. One with a field
+ * this version does not know is not read either: saving it again would drop it.
  */
 export function fromDocumentPayload(
   payload: unknown,
@@ -96,8 +100,13 @@ export function fromDocumentPayload(
 ): GovernanceEntry[] | null {
   if (
     !isRecord(payload) ||
+    !hasOnlyKeys(payload, ["schemaVersion", "contextKey", "entries"]) ||
     payload.schemaVersion !== DOCUMENT_VERSION ||
-    payload.contextKey !== contextKey
+    payload.contextKey !== contextKey ||
+    !Array.isArray(payload.entries) ||
+    !payload.entries.every((entry) =>
+      hasOnlyKeys(entry, ["id", "questionLabel", "answer"]),
+    )
   ) {
     return null;
   }

@@ -25,18 +25,22 @@ export interface GovernanceStampStore {
   change(apply: (stamps: Map<string, GovernanceStamp>) => void): Promise<void>;
 }
 
-function isStamp(value: unknown): value is GovernanceStamp {
-  if (typeof value !== "object" || value === null) return false;
-  const stamp = value as Record<string, unknown>;
-  return (
-    typeof stamp.ownerId === "string" &&
-    stamp.ownerId !== "" &&
-    (stamp.rev === null ||
-      (Number.isSafeInteger(stamp.rev) && Number(stamp.rev) >= 0)) &&
-    Array.isArray(stamp.unsent) &&
-    stamp.unsent.every((id) => typeof id === "string") &&
-    (stamp.discarded === undefined || stamp.discarded === true)
-  );
+/** The value as a stamp, with the known fields only; null when it is none. */
+function asStamp(value: unknown): GovernanceStamp | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { ownerId, rev, unsent, discarded } = value as Record<string, unknown>;
+  if (
+    typeof ownerId !== "string" ||
+    ownerId === "" ||
+    !(rev === null || (typeof rev === "number" && rev >= 0)) ||
+    !(rev === null || Number.isSafeInteger(rev)) ||
+    !Array.isArray(unsent) ||
+    !unsent.every((id) => typeof id === "string") ||
+    !(discarded === undefined || discarded === true)
+  ) {
+    return null;
+  }
+  return { ownerId, rev, unsent, ...(discarded ? { discarded } : {}) };
 }
 
 /** Drops what is not a stamp: a thread without one is merged, never replaced. */
@@ -44,7 +48,8 @@ function readStamps(stored: unknown): Map<string, GovernanceStamp> {
   const stamps = new Map<string, GovernanceStamp>();
   if (!(stored instanceof Map)) return stamps;
   for (const [key, value] of stored as Map<unknown, unknown>) {
-    if (typeof key === "string" && isStamp(value)) stamps.set(key, value);
+    const stamp = asStamp(value);
+    if (typeof key === "string" && stamp !== null) stamps.set(key, stamp);
   }
   return stamps;
 }
