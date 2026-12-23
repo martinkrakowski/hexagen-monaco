@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   archLinterCommand,
   resolveArchLinterBin,
+  resolveToolLinterBin,
 } from "../src/arch-linter-bin.js";
 
 const BIN = process.platform === "win32" ? "hexagen-lint.cmd" : "hexagen-lint";
@@ -170,5 +171,24 @@ describe("archLinterCommand", () => {
       archLinterCommand("/my dir/dist/index.mjs", "/my node/node"),
       '"/my node/node" "/my dir/dist/index.mjs"',
     );
+  });
+});
+
+describe("resolveToolLinterBin", () => {
+  it("returns the package's entry found above the tool's folder, not a .bin shim", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "arch-bin-"));
+    try {
+      const binDir = path.join(root, "node_modules", ".bin");
+      await fs.mkdir(binDir, { recursive: true });
+      await fs.writeFile(path.join(binDir, BIN), "");
+      const entry = await installPackage(root, "@hexagen-monaco/arch-linter", {
+        built: true,
+      });
+      const toolDir = path.join(root, "node_modules", "tool", "dist");
+
+      assert.equal(resolveToolLinterBin(toolDir), entry);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

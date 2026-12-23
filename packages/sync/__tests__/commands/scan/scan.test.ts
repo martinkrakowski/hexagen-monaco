@@ -270,6 +270,7 @@ process.exit(2);
         root,
         yes: true,
         noReport: true,
+        linterBin: bin,
       });
       assert.equal(
         result.success,
@@ -281,6 +282,48 @@ process.exit(2);
         const text = result.value.nextSteps.join("\n");
         assert.doesNotMatch(text, /check passed|compliant/i);
         assert.match(text, /exit 2|zero files|could not run/i);
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("runs the CLI's linter for a folder with its own install", async () => {
+    const root = await makeRepo();
+    try {
+      await fs.writeFile(
+        path.join(root, "tsconfig.json"),
+        JSON.stringify({ include: ["packages/*/src/**/*.ts"] }),
+      );
+      const marker = path.join(root, "ran");
+      const script = `#!/usr/bin/env node
+require("node:fs").appendFileSync(${JSON.stringify(marker)}, "x");
+`;
+      const modules = path.join(root, "node_modules");
+      await fs.mkdir(path.join(modules, ".bin"), { recursive: true });
+      await fs.writeFile(path.join(modules, ".bin", "hexagen-lint"), script, {
+        mode: 0o755,
+      });
+      for (const scope of ["@hexagen", "@hexagen-monaco"]) {
+        const pkg = path.join(modules, scope, "arch-linter");
+        await fs.mkdir(pkg, { recursive: true });
+        await fs.writeFile(
+          path.join(pkg, "package.json"),
+          JSON.stringify({ bin: { "hexagen-lint": "cli.js" } }),
+        );
+        await fs.writeFile(path.join(pkg, "cli.js"), script);
+      }
+
+      const result = await runScan({ root, yes: true });
+
+      assert.equal(
+        result.success,
+        true,
+        result.success ? "" : result.error.message,
+      );
+      await assert.rejects(fs.stat(marker));
+      if (result.success) {
+        assert.equal(result.value.envelope.findings.collected, true);
       }
     } finally {
       await fs.rm(root, { recursive: true, force: true });
