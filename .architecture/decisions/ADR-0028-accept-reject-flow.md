@@ -238,14 +238,13 @@ The text above stays as the record of the first decision. This amendment replace
 ### Kept
 
 - Two steps: propose, then accept or reject. Nothing changes the project until the user accepts.
-- The proposal is streamed as server-sent events with the same event names as above.
+- The proposal is streamed as server-sent events; the event names are new (see Addresses).
 
 ### Replaced
 
 - **Target.** A change applies to the signed-in user's saved project, not to a manifest file. `manifestPath` and `lineage` leave the request; the project is named by `projectId` in the address.
 - **Proposals.** A proposal is a list of commands taken from a fixed list. A command outside the list is refused. Each proposal is stored in the database with the version of the project it was made against.
 - **Undo.** Undo restores the stored earlier project. It does not use git, and `restoreFromGit` has no part in it.
-- **Lint.** Accept checks the project after the commands are applied; if the check fails, nothing is saved and the change stays `proposed`.
 
 ### Addresses
 
@@ -258,7 +257,9 @@ The text above stays as the record of the first decision. This amendment replace
 
 The same four exist below `/api/tenants/[ownerId]/projects/[projectId]/` for a project owned by another account the caller may act for.
 
-The request body of the propose step holds `intent` only. Accept, reject and undo take no body except an optional `reason` on reject. The propose stream ends with `pipeline_complete` carrying `changeId`, the project `version` and the `commands`.
+The request body of the propose step holds `intent` only. Accept, reject and undo take only the ids from the address; a body carrying commands is refused. The propose stream uses the events `started`, `proposal`, `question` and `failed`; the old event names are dropped. A closed connection cancels the model call.
+
+One open proposal exists per user and project: a new proposal ends the earlier open one.
 
 ### States
 
@@ -268,15 +269,15 @@ proposed → rejected
 proposed → expired
 ```
 
-| State      | Meaning                                                                   |
-| ---------- | ------------------------------------------------------------------------- |
-| `proposed` | Commands stored, project unchanged, awaiting the user                     |
-| `accepted` | Commands applied to the saved project; the earlier project is kept        |
-| `undone`   | The earlier project is restored; final                                    |
-| `rejected` | The user declined; the project is unchanged; final                        |
-| `expired`  | Not decided in time, or the project moved to a newer version first; final |
+| State      | Meaning                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `proposed` | Commands stored, project unchanged, awaiting the user                                         |
+| `accepted` | Commands applied to the saved project; the earlier project is kept                            |
+| `undone`   | The earlier project is restored; final                                                        |
+| `rejected` | The user declined; the project is unchanged; final                                            |
+| `expired`  | Not decided within 24 hours, or ended by a newer proposal of the same user and project; final |
 
-Accept answers `409` unless the change is `proposed` and its stored version still equals the project's version. Undo answers `409` unless the change is `accepted` and is the latest accepted change of the project. Other errors keep the codes above: `404` for an unknown change or a project the caller may not see, `400` for a malformed request.
+Accept answers `409` ("The project changed. Ask again.") unless the change is `proposed`, not expired, and its stored version (`base_rev`) still equals the project's `rev`. The change stays as it was. Undo is allowed only while the project's `rev` equals the change's `result_rev` and within 24 hours; otherwise it answers `409`. The earlier project is kept for those 24 hours only. Other errors keep the codes above: `404` for an unknown change or a project the caller may not see, `400` for a malformed request.
 
 ### Old addresses
 
@@ -285,4 +286,4 @@ Accept answers `409` unless the change is `proposed` and its stored version stil
 ### Consequences
 
 - Transaction states `speculative`, `committed` and `rolled_back` are not used by the new flow.
-- The expiry of a hanging proposal, named under Negative consequences above, is now a state.
+- The expiry of a hanging proposal, named under Negative consequences above, is now a state, set after 24 hours.
