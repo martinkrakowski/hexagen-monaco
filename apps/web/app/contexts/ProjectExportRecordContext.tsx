@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -45,6 +46,25 @@ export interface ProjectExportRecordValue {
   persistPublishPrefs: (prefs: GitHubPublishPrefs) => Promise<void>;
 }
 
+/** The publish-relevant fields of one saved record, with the id they belong to. */
+interface HeldRecord {
+  projectId: string;
+  githubLink: GithubLinkData | null;
+  publishPrefs: GitHubPublishPrefs | null;
+  savedFormState: Record<string, unknown> | null;
+  savedManifestYaml: string | null;
+}
+
+function emptyRecord(projectId: string): HeldRecord {
+  return {
+    projectId,
+    githubLink: null,
+    publishPrefs: null,
+    savedFormState: null,
+    savedManifestYaml: null,
+  };
+}
+
 const ProjectExportRecordContext =
   createContext<ProjectExportRecordValue | null>(null);
 
@@ -66,42 +86,45 @@ export function ProjectExportRecordProvider({
   projectId: string | undefined;
   children: ReactNode;
 }) {
-  const [githubLink, setGithubLink] = useState<GithubLinkData | null>(null);
-  const [publishPrefs, setPublishPrefs] = useState<GitHubPublishPrefs | null>(
-    null,
-  );
-  const [savedFormState, setSavedFormState] = useState<Record<
-    string,
-    unknown
-  > | null>(null);
-  const [savedManifestYaml, setSavedManifestYaml] = useState<string | null>(
-    null,
-  );
+  // Everything read from the saved record is held together with the id it
+  // belongs to, so a value of another project is never handed out: not while
+  // the next load is pending, and not after it fails.
+  const [held, setHeld] = useState<HeldRecord | null>(null);
+  const record = held && held.projectId === projectId ? held : null;
+  const githubLink = record?.githubLink ?? null;
+  const publishPrefs = record?.publishPrefs ?? null;
+  const savedFormState = record?.savedFormState ?? null;
+  const savedManifestYaml = record?.savedManifestYaml ?? null;
+
+  // The project on screen, for writes that finish after a switch.
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+
+  const adopt = useCallback((id: string, patch: Partial<HeldRecord>) => {
+    if (projectIdRef.current !== id) return;
+    setHeld((prev) => ({
+      ...(prev?.projectId === id ? prev : emptyRecord(id)),
+      ...patch,
+    }));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    if (!projectId) {
-      setGithubLink(null);
-      setPublishPrefs(null);
-      setSavedFormState(null);
-      setSavedManifestYaml(null);
-      return;
-    }
-    // Clear the PREVIOUS project's manifest before the async load: during the
-    // window between a project switch and loadProjects resolving, an export
-    // would otherwise pair the NEW project's wizardData with the OLD project's
-    // manifest. Nulling it makes the imported-manifest resolution fail closed
-    // (blocking error) instead of exporting the wrong manifest.
-    setSavedManifestYaml(null);
+    // Dropped on every change, so returning to a project reads it afresh.
+    setHeld(null);
+    if (!projectId) return;
     void (async () => {
       const persistence = getSavedProjectsPersistence();
       const res = await persistence.loadProjects();
       if (cancelled || !res.success) return;
       const project = res.value.find((p) => p.id === projectId);
-      setGithubLink(project?.githubLink ?? null);
-      setPublishPrefs(project?.githubPublishPrefs ?? null);
-      setSavedFormState(project?.formState ?? null);
-      setSavedManifestYaml(project?.manifestYaml ?? null);
+      setHeld({
+        projectId,
+        githubLink: project?.githubLink ?? null,
+        publishPrefs: project?.githubPublishPrefs ?? null,
+        savedFormState: project?.formState ?? null,
+        savedManifestYaml: project?.manifestYaml ?? null,
+      });
     })();
     return () => {
       cancelled = true;
@@ -119,8 +142,8 @@ export function ProjectExportRecordProvider({
       // Adopt the caller's link FIRST — it comes from the authoritative server
       // response, and the IDB write is best-effort, so `connectedRepo` must not
       // depend on persistence succeeding.
-      setGithubLink(link);
       if (!projectId) return;
+      adopt(projectId, { githubLink: link });
       try {
         const persistence = getSavedProjectsPersistence();
         const res = await persistence.updateProjectRecord(projectId, (p) => ({
@@ -142,7 +165,7 @@ export function ProjectExportRecordProvider({
         );
       }
     },
-    [projectId],
+    [projectId, adopt],
   );
 
   // Record-level for the same reason as persistGithubLink. NotFound → warn +
@@ -157,7 +180,7 @@ export function ProjectExportRecordProvider({
           githubPublishPrefs: prefs,
           updatedAt: Date.now(),
         }));
-        if (res.success) setPublishPrefs(prefs);
+        if (res.success) adopt(projectId, { publishPrefs: prefs });
         else {
           getLogger().warn(
             res.error.kind === "NotFound"
@@ -169,7 +192,7 @@ export function ProjectExportRecordProvider({
         getLogger().errorWithException(e, "Failed to persist publish prefs");
       }
     },
-    [projectId],
+    [projectId, adopt],
   );
 
   const connectedRepo = useMemo(
