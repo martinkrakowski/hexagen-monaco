@@ -88,8 +88,11 @@ export function deriveOutboundPortsFromConfig(
       Array.isArray(vo.values) &&
       vo.values.length > 0;
     if (!isChannelLike) continue;
-    for (const channel of vo.values!) {
-      const pascal = channel
+    for (const channel of vo.values! as unknown[]) {
+      // An unquoted YAML value may be a number or a boolean; an entry that is
+      // not a plain value names no channel.
+      if (channel === null || typeof channel === "object") continue;
+      const pascal = String(channel)
         .split(/[_\s-]+/)
         .filter(Boolean)
         .map((s) => s.charAt(0).toUpperCase() + s.slice(1))

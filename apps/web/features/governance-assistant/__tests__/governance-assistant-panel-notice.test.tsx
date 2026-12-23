@@ -1,6 +1,13 @@
 import React from "react";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { STEP_QUESTIONS } from "@hexagen/prompt-compiler";
 import type { Violation, AISuggestion } from "@hexagen/prompt-compiler";
 
 vi.mock("@/lib/local-llm-context", () => ({
@@ -40,8 +47,10 @@ vi.mock("@/lib/vault-context", () => ({
   ),
 }));
 
+// A plain browser store by default; one test replaces it.
+const persistence = vi.hoisted(() => ({ port: {} as object }));
 vi.mock("@/lib/wire", () => ({
-  getChatPersistence: () => ({}),
+  getChatPersistence: () => persistence.port,
   hasServerLLMAccessKey: () => true,
 }));
 
@@ -136,6 +145,58 @@ describe("GovernanceAssistantPanel — stored chat history notice", () => {
 
     expect(download).toHaveBeenCalledTimes(1);
     expect(discard).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so while the open conversation is kept on this device only", async () => {
+    offerMock.mockReturnValue(null);
+    const listeners = new Set<() => void>();
+    let kept = true;
+    const asked: string[] = [];
+    persistence.port = {
+      loadGovernanceThread: async () => ({
+        success: true,
+        value: [{ id: "e1", questionLabel: "q", answer: "a" }],
+      }),
+      saveGovernanceThread: async () => ({ success: true, value: undefined }),
+      isKeptOnThisDeviceOnly: (contextKey: string) => {
+        asked.push(contextKey);
+        return kept;
+      },
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const title = "This conversation was changed on another device";
+    const question = STEP_QUESTIONS.workspace_governance?.[0]?.label ?? "";
+
+    const { container, unmount } = render(
+      <GovernanceAssistantPanel
+        wizardData={wizardData}
+        currentStepIndex={0}
+        violations={[]}
+        suggestions={[]}
+        onRefresh={() => {}}
+        isLoading={false}
+      />,
+    );
+    // population-guard: no conversation is open yet, so nothing is said.
+    expect(container.textContent).toContain(question);
+    expect(container.textContent).not.toContain(title);
+
+    fireEvent.click(screen.getByText(question));
+    await waitFor(() => expect(container.textContent).toContain(title));
+    expect(asked[0]).toMatch(/^unsaved-step:workspace_governance:q:/);
+
+    act(() => {
+      kept = false;
+      for (const listener of listeners) listener();
+    });
+    expect(container.textContent).not.toContain(title);
+
+    unmount();
+    expect(listeners.size).toBe(0);
+    persistence.port = {};
   });
 
   it("wrapper has h-full flex flex-col, and the Q&A container has flex-1 min-h-0 (layout structural stand-in)", async () => {

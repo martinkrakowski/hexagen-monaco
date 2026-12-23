@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { GitHubExporterAdapter } from "../../infrastructure/adapters/github-exporter.adapter.js";
 import type { ExportConfig } from "@hexagen/project-generation";
+import { InMemoryGitForge } from "../doubles/in-memory-git-forge.double.js";
 
 interface RecordedCall {
   method: string;
@@ -204,7 +205,7 @@ describe("GitHubExporterAdapter", () => {
     assert.deepStrictEqual(patch?.body, { sha: "commit2", force: false });
   });
 
-  it("pushes non-destructively when the target repo already exists with history", async () => {
+  it("builds on the existing files and creates a new branch when the repo already exists", async () => {
     const mock = installFetchMock([
       route("GET", "/user", 200, { login: "octocat" }),
       route("POST", "/user/repos", 422, {
@@ -217,13 +218,16 @@ describe("GitHubExporterAdapter", () => {
       }),
       route("POST", "/git/blobs", 201, { sha: "blob1" }),
       route("POST", "/git/blobs", 201, { sha: "blob2" }),
-      route("POST", "/git/trees", 201, { sha: "tree1" }),
       route("GET", "/git/ref/heads/main", 200, {
         ref: "refs/heads/main",
         object: { sha: "prior-head" },
       }),
+      route("GET", "/git/commits/prior-head", 200, {
+        tree: { sha: "prior-tree" },
+      }),
+      route("POST", "/git/trees", 201, { sha: "tree1" }),
       route("POST", "/git/commits", 201, { sha: "commit3" }),
-      route("PATCH", "/git/refs/heads/main", 200, { ref: "refs/heads/main" }),
+      route("POST", "/git/refs", 201, {}),
     ]);
     restore = mock.restore;
 
@@ -237,8 +241,17 @@ describe("GitHubExporterAdapter", () => {
     assert.deepStrictEqual((commit!.body as { parents?: string[] }).parents, [
       "prior-head",
     ]);
-    const patch = mock.calls.find((c) => c.method === "PATCH");
-    assert.strictEqual((patch?.body as { force?: boolean }).force, false);
+    const tree = mock.calls.find((c) => c.path.endsWith("/git/trees"));
+    assert.strictEqual(
+      (tree!.body as { base_tree?: string }).base_tree,
+      "prior-tree",
+    );
+    const createRef = mock.calls.find((c) => c.path.endsWith("/git/refs"));
+    assert.deepStrictEqual(createRef?.body, {
+      ref: "refs/heads/hexagen-publish-commit3",
+      sha: "commit3",
+    });
+    assert.ok(!mock.calls.some((c) => c.method === "PATCH"));
   });
 
   it("surfaces a conflict (no force) when the branch is created during a race", async () => {
@@ -366,6 +379,85 @@ describe("GitHubExporterAdapter", () => {
       !mock.calls.some((c) => c.path.includes("/heads/main")),
       "must not touch a 'main' ref when the default branch is trunk",
     );
+  });
+
+  it("leaves the default branch of an existing repo as it was and publishes to a new branch", async () => {
+    const forge = new InMemoryGitForge();
+    const head = forge.seed({ "README.md": "mine", "notes.txt": "keep" });
+    const original = globalThis.fetch;
+    globalThis.fetch = forge.fetch;
+    restore = () => {
+      globalThis.fetch = original;
+    };
+
+    const result = await new GitHubExporterAdapter().export(
+      sourceDir,
+      githubConfig(),
+    );
+
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(forge.branches.get("main"), head);
+    assert.deepStrictEqual(forge.filesOn("main"), {
+      "README.md": "mine",
+      "notes.txt": "keep",
+    });
+    const published = result.defaultBranch!;
+    assert.match(published, /^hexagen-publish-/);
+    assert.deepStrictEqual(forge.filesOn(published), {
+      "README.md": "# Hello",
+      "notes.txt": "keep",
+      "src/index.ts": "export {};",
+    });
+    assert.strictEqual(
+      result.destinationUrl,
+      `https://github.com/octocat/hexagen-app/tree/${published}`,
+    );
+    assert.match(result.warnings?.[0] ?? "", new RegExp(published));
+  });
+
+  it("creates no tree, commit or ref when the files of an existing repo cannot be read", async () => {
+    const mock = installFetchMock([
+      route("GET", "/user", 200, { login: "octocat" }),
+      route("POST", "/user/repos", 422, {
+        errors: [{ message: "name already exists on this account" }],
+      }),
+      route("GET", "/repos/octocat/hexagen-app", 200, {
+        default_branch: "main",
+      }),
+      route("POST", "/git/blobs", 201, { sha: "blob1" }),
+      route("POST", "/git/blobs", 201, { sha: "blob2" }),
+      route("GET", "/git/ref/heads/main", 200, {
+        object: { sha: "prior-head" },
+      }),
+      route("GET", "/git/commits/prior-head", 200, {}),
+    ]);
+    restore = mock.restore;
+
+    const result = await new GitHubExporterAdapter().export(
+      sourceDir,
+      githubConfig(),
+    );
+
+    assert.strictEqual(result.success, false);
+    assert.match(result.error ?? "", /Could not read the files/);
+  });
+
+  it("publishes a repo it has just created to the default branch", async () => {
+    const forge = new InMemoryGitForge();
+    const original = globalThis.fetch;
+    globalThis.fetch = forge.fetch;
+    restore = () => {
+      globalThis.fetch = original;
+    };
+
+    const result = await new GitHubExporterAdapter().export(
+      sourceDir,
+      githubConfig(),
+    );
+
+    assert.strictEqual(result.defaultBranch, "main");
+    assert.strictEqual(forge.filesOn("main")["README.md"], "# Hello");
+    assert.strictEqual(forge.branches.size, 1);
   });
 
   it("rejects a config without GitHub settings", async () => {

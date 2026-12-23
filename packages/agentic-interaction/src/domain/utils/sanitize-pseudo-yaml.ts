@@ -17,6 +17,17 @@ function singleQuoteScalar(s: string): string {
 }
 
 /**
+ * The text between the first `(` and the first `)` after it, or null. Same
+ * result as matching `/\(([^)]*)\)/`, in one pass over the line.
+ */
+function firstArguments(value: string): string | null {
+  const open = value.indexOf("(");
+  if (open === -1) return null;
+  const close = value.indexOf(")", open + 1);
+  return close === -1 ? null : value.slice(open + 1, close);
+}
+
+/**
  * Best-effort recovery for "pseudo-YAML" specs that embed TypeScript syntax the
  * YAML parser can't handle — most often method signatures under `methods:`
  * (`- execute(brief: ContentBrief): Promise<Result>`) and quoted union types
@@ -49,8 +60,8 @@ export function sanitizePseudoYaml(raw: string): string {
       const seq = line.match(/^(\s*-\s+)(\S.*)$/);
       if (seq) {
         const value = seq[2].trimEnd();
-        const args = value.match(/\(([^)]*)\)/);
-        if (!/^["']/.test(value) && args !== null && args[1].includes(":")) {
+        const args = firstArguments(value);
+        if (!/^["']/.test(value) && args !== null && args.includes(":")) {
           return `${seq[1]}${doubleQuoteScalar(value)}`;
         }
         return line;
@@ -76,8 +87,8 @@ export function sanitizePseudoYaml(raw: string): string {
       const sig = line.match(/^(\s*[\w-]+:\s+)([^"'#\s].*\S)\s*$/);
       if (sig && !/\s#/.test(sig[2])) {
         const value = sig[2];
-        const args = value.match(/\(([^)]*)\)/);
-        if ((args !== null && args[1].includes(":")) || value.includes("=>")) {
+        const args = firstArguments(value);
+        if ((args !== null && args.includes(":")) || value.includes("=>")) {
           return `${sig[1]}${doubleQuoteScalar(value)}`;
         }
       }

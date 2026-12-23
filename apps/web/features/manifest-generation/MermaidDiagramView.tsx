@@ -10,7 +10,11 @@ interface MermaidDiagramViewProps {
 declare global {
   interface Window {
     mermaid: {
-      initialize: (config: { startOnLoad: boolean; theme: string }) => void;
+      initialize: (config: {
+        startOnLoad: boolean;
+        theme: string;
+        securityLevel: "strict";
+      }) => void;
       render: (id: string, code: string) => Promise<{ svg: string }>;
     };
   }
@@ -30,6 +34,8 @@ export function MermaidDiagramView({ mermaidCode }: MermaidDiagramViewProps) {
         window.mermaid.initialize({
           startOnLoad: false,
           theme: "dark",
+          // Set explicitly so it does not depend on the library default.
+          securityLevel: "strict",
         });
         const id = `mermaid-${Date.now()}`;
         const { svg } = await window.mermaid.render(id, mermaidCode);

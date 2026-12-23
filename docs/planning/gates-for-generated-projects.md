@@ -2,7 +2,7 @@
 
 **Date:** 2026-09-17
 **Author:** orchestrator (from the reference project, the second downstream feed after the findings store)
-**Status:** draft — for the owner's review. Nothing built.
+**Status:** PARTLY SHIPPED (checked 2026-12-23 at 0.20.0): #684 (G3, a Prettier config beside the `format` script), #683 (G1 settled: applications are not lint units) and #990 (the linter reports a context whose root is missing). Left: G2 (`quality-gate`), G4 (`pr-reviewers`) and G5 (their findings). Correction: §0 quotes finding 0001 as `open`; its record, `tools/arch-linter/findings/0001-layer-rules-skip-apps.md`, now says `wontfix`. Earlier status: draft — for the owner's review. Nothing built.
 **Verified against:** `main` at `5fc27a50`, and the reference project `main` after its 2026-09-16 wave (19 merges)
 **Scope:** what a generated project gets _to defend itself with_ — the gate, the formatter, the
 coverage floor, the reviewers, and the layer rules over `apps/`. Not the generator's own CI.

@@ -1,5 +1,7 @@
 # Plan: `@hexagen/ontology`, one domain ontology compiled to several targets
 
+**Status:** PARTLY SHIPPED (checked 2026-12-23 at 0.20.0): HXO1 to HXO29, HXO31 and HXO33 to HXO35 are merged (first #931, last #981; HXO12, HXO14, HXO20 and HXO24 are documents), in `packages/ontology`, with HXO22 (#967) and HXO27 (#978) in `packages/sync`. Left: HXO30 (deferred until its trigger, D13) and HXO32 (not on `main`). The package is a library: no other workspace imports it yet. The Summary's "Not built yet: HXO17–HXO22" is out of date.
+
 _Revised 2026-11-29 to match the code on `main`. Owner decisions D1–D4 were taken on 2026-11-28 and D5–D8 on 2026-11-29._
 
 ## Summary

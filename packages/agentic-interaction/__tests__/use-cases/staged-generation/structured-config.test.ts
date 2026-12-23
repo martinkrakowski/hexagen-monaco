@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  MAX_STRUCTURED_CONFIG_CHARS,
   parseStructuredConfig,
   StructuredConfigShapeError,
   buildDomainAnalysisFromConfig,
@@ -232,7 +233,11 @@ test("parseStructuredConfig: large input scales linearly", () => {
   // checked FIRST: a quadratic parser is slow in wall time too and fails
   // here fast, never reaching the growth measurement. (B) is the growth
   // law: the least-squares slope of log(CPU-time minimum) against
-  // log(size) over five sizes (400k -> 6.4M, a 16x span). Shown on this
+  // log(size) over five sizes (a 16x span). The parser refuses input over
+  // MAX_STRUCTURED_CONFIG_CHARS, so the largest size is that limit and each
+  // timed sample parses its input REPEATS times: the same number of
+  // characters per sample as one parse of 400k -> 6.4M, the sizes the
+  // measurements below were made with. Shown on this
   // machine, minimum of 7 samples per size: the parser is linear — CPU
   // slopes of 0.966-1.060 over five runs with all 8 cores loaded by
   // background spinners, and 0.972-1.166 over three unloaded runs.
@@ -247,9 +252,10 @@ test("parseStructuredConfig: large input scales linearly", () => {
   // If this test fails, its message carries BOTH clocks per size: a curve
   // that bends in wall time only is the machine, one that bends in CPU
   // time is the parser (or the collector).
-  const ABS_SMALL = 400_000;
+  const REPEATS = 32;
+  const ABS_SMALL = MAX_STRUCTURED_CONFIG_CHARS / 16;
   const CAP_SMALL_MS = 500;
-  const SIZES = [400_000, 800_000, 1_600_000, 3_200_000, 6_400_000]; // 16x span
+  const SIZES = [1, 2, 4, 8, 16].map((n) => n * ABS_SMALL); // 16x span
   // (B) bound, chosen from the measured CPU slopes: 1.35 sits clearly
   // above the highest slope the linear parser showed (1.166, unloaded)
   // and clearly below 1.5, where an n^1.5 term with a sizeable constant
@@ -260,7 +266,11 @@ test("parseStructuredConfig: large input scales linearly", () => {
   const SAMPLES = 7;
   // One seam so a mutant check can re-point every warm-up and timed parse
   // at a wrapped parser without touching the measurement below.
-  const measureParse = (input: string) => parseStructuredConfig(input);
+  const measureParse = (input: string) => {
+    let config = parseStructuredConfig(input);
+    for (let i = 1; i < REPEATS; i++) config = parseStructuredConfig(input);
+    return config;
+  };
   const sample = (chars: number, stopAboveMs: number) => {
     const input = makeYaml(chars); // built ONCE outside the timed region
     measureParse(input); // warm-up, not measured
@@ -292,8 +302,8 @@ test("parseStructuredConfig: large input scales linearly", () => {
   );
   // (B) the growth law: per size the MINIMUM of 7 CPU-time samples, no
   // early stop — one slow sample on a loaded machine must not become the
-  // minimum. 400k is NOT sampled twice: (A)'s run is reused, and its CPU
-  // minimum is (B)'s 400k value. Every size parses for at least several
+  // minimum. ABS_SMALL is NOT sampled twice: (A)'s run is reused, and its CPU
+  // minimum is (B)'s first value. Every size parses for at least several
   // milliseconds, so the coarse resolution of process.cpuUsage() cannot
   // dominate the fit.
   const cpuMins = [small.cpu];
@@ -320,13 +330,13 @@ test("parseStructuredConfig: large input scales linearly", () => {
     slope < BOUND,
     `fitted exponent ${slope.toFixed(3)} >= ${BOUND} (sizes=${SIZES.join(",")} cpuMins=${cpuText}ms wallMins=${wallText}ms)`,
   );
-  // Correctness on the 3.2M input is preserved from the original assertion.
+  // Correctness on the largest input is preserved from the original assertion.
   assert.strictEqual(
-    measureParse(makeYaml(3_200_000)).bounded_contexts.length,
+    measureParse(makeYaml(MAX_STRUCTURED_CONFIG_CHARS)).bounded_contexts.length,
     1,
   );
   // What this GIVES UP: a term with a small constant (n log n, or a small
-  // n^1.5 term) passes; the largest input is now 6.4M characters; and it
+  // n^1.5 term) passes; the largest input is the length limit; and it
   // asserts no absolute time on the large input — only the small-input
   // cap (A) and the growth law (B).
 }, 30_000);

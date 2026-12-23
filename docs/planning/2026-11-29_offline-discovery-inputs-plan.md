@@ -1,6 +1,8 @@
 # Offline Discovery Inputs Plan (HXO14)
 
-Status: plan · Date: 2026-11-29 · Tier 0 slice of the ontology package plan
+**Status:** PARTLY SHIPPED (checked 2026-12-23 at 0.20.0): #942 and #949 (HXO15, link and entity proposals from schema snapshots) and #946 (HXO16). SQL DDL input came with #966. Left: there is no reader for CSV or NDJSON sample exports, or for documents and notes.
+
+Earlier status: plan · Date: 2026-11-29 · Tier 0 slice of the ontology package plan
 (`docs/planning/2026-11-28_ontology-package-plan.md`, slices `HXO14`–`HXO16`).
 
 ## Summary
