@@ -88,12 +88,12 @@ const HAPPY_STREAM = () => [
 let fetchMock: ReturnType<typeof vi.fn>;
 
 /** Probe answer (GET) plus the POST answer. */
-function stubFetch(post: () => Response, probeStatus = 405) {
-  fetchMock = vi.fn((_url: string, init?: RequestInit) =>
+function stubFetch(post: (url: string) => Response, probeStatus = 405) {
+  fetchMock = vi.fn((url: string, init?: RequestInit) =>
     Promise.resolve(
       (init?.method ?? "GET") === "GET"
         ? fakeResponse({ status: probeStatus })
-        : post(),
+        : post(url),
     ),
   );
   vi.stubGlobal("fetch", fetchMock);
@@ -366,23 +366,27 @@ describe("GithubScanPage — from the finished scan into ratification", () => {
   const FORM_LABEL = "Repository";
 
   /** A finished run whose layout names one usable package. */
+  function scanReply(
+    overrides: Record<string, unknown> = {},
+    context = "orders",
+  ) {
+    return fakeResponse({
+      body: streamOf([
+        frame({ type: "stage-start", stage: 0, label: "Clone" }),
+        frame({
+          type: "done",
+          result: {
+            ...DONE_RESULT,
+            layoutExcerpt: `contexts:\n  ${context}:\n    root: packages/${context}\n    layers:\n      domain: [src/domain]\n`,
+            ...overrides,
+          },
+        }),
+      ]),
+    });
+  }
+
   function stubScan(overrides: Record<string, unknown> = {}) {
-    stubFetch(() =>
-      fakeResponse({
-        body: streamOf([
-          frame({ type: "stage-start", stage: 0, label: "Clone" }),
-          frame({
-            type: "done",
-            result: {
-              ...DONE_RESULT,
-              layoutExcerpt:
-                "contexts:\n  orders:\n    root: packages/orders\n    layers:\n      domain: [src/domain]\n",
-              ...overrides,
-            },
-          }),
-        ]),
-      }),
-    );
+    stubFetch(() => scanReply(overrides));
   }
 
   async function finishScan(user: ReturnType<typeof userEvent.setup>) {
@@ -478,11 +482,21 @@ describe("GithubScanPage — from the finished scan into ratification", () => {
 
   it("creates the manifest from what was ratified, only when asked on the report", async () => {
     const user = userEvent.setup();
-    stubScan({
-      verdict: "pass",
-      exitCode: 0,
-      findings: { collected: true, ...NO_ENTRIES },
-    });
+    const yaml = "system: Acme Checkout\nscope: checkout\n";
+    stubFetch((url) =>
+      url === "/api/projects/bootstrap"
+        ? Response.json({
+            files: [
+              { path: ".architecture/manifest.yaml", contents: yaml },
+              { path: ".architecture/arch-lint-baseline.json", contents: "{}" },
+            ],
+          })
+        : scanReply({
+            verdict: "pass",
+            exitCode: 0,
+            findings: { collected: true, ...NO_ENTRIES },
+          }),
+    );
     await finishScan(user);
     await user.click(continueButton());
     await user.click(continueButton());
@@ -505,7 +519,76 @@ describe("GithubScanPage — from the finished scan into ratification", () => {
       system: "Acme Checkout",
       contexts: [{ name: "orders", include: true }],
     });
+    // The file from the reply, not the baseline beside it.
+    expect(
+      (await screen.findByLabelText("Contents of manifest.yaml")).textContent,
+    ).toBe(yaml);
+    expect(
+      screen.getByRole("button", { name: "Download manifest.yaml" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(routerPush).not.toHaveBeenCalled();
+  });
+
+  it("rebuilds the manifest contexts after Back and an edited layout", async () => {
+    const user = userEvent.setup();
+    stubScan();
+    await finishScan(user);
+    await user.click(continueButton());
+    await user.click(continueButton());
+    await user.type(
+      screen.getByLabelText("Description of orders"),
+      "Takes orders",
+    );
+
+    // Back without an edit: the typed answers are still there.
+    await user.click(
+      screen.getByRole("button", { name: "Back to the layout" }),
+    );
+    await user.click(continueButton());
+    expect(screen.getByDisplayValue("Takes orders")).toBeTruthy();
+
+    // Back with an edit: the list follows the layout just confirmed.
+    await user.click(
+      screen.getByRole("button", { name: "Back to the layout" }),
+    );
+    const name = screen.getByDisplayValue("orders");
+    await user.clear(name);
+    await user.type(name, "purchasing");
+    await user.click(continueButton());
+
+    expect(
+      (screen.getByLabelText("Name of context 1") as HTMLInputElement).value,
+    ).toBe("purchasing");
+    expect(screen.queryByDisplayValue("Takes orders")).toBeNull();
+  });
+
+  it("keeps a typed reason while another finding is edited", async () => {
+    const user = userEvent.setup();
+    const other = { ...FINDING, file: "packages/orders/src/domain/line.ts" };
+    stubScan({
+      findings: { collected: true, ...NO_ENTRIES, fresh: [FINDING, other] },
+    });
+    await finishScan(user);
+    await user.click(continueButton());
+    await user.click(continueButton());
+    await user.click(continueButton());
+
+    for (const [file, reason] of [
+      [FINDING.file, "predates adoption"],
+      [other.file, "vendor code"],
+    ]) {
+      await user.click(
+        screen.getByRole("checkbox", { name: new RegExp(file) }),
+      );
+      await user.type(
+        screen.getByRole("textbox", { name: new RegExp(`${file}`) }),
+        reason,
+      );
+    }
+
+    expect(screen.getByDisplayValue("predates adoption")).toBeTruthy();
+    expect(screen.getByDisplayValue("vendor code")).toBeTruthy();
   });
 
   it("skips the findings screen when the scan read the list and it is empty", async () => {
@@ -583,20 +666,40 @@ describe("GithubScanPage — from the finished scan into ratification", () => {
 
   it("carries nothing ratified from a discarded scan into the next one", async () => {
     const user = userEvent.setup();
-    stubScan();
+    const contexts = ["orders", "billing"];
+    stubFetch(() => scanReply({}, contexts.shift()));
     await finishScan(user);
+
+    // First scan: confirm a renamed layout, answer the manifest, then leave.
     await user.click(continueButton());
     const rename = screen.getByDisplayValue("orders");
     await user.clear(rename);
     await user.type(rename, "renamed");
+    await user.click(continueButton());
+    const system = screen.getByLabelText("System name");
+    await user.clear(system);
+    await user.type(system, "First System");
+    await user.click(
+      screen.getByRole("button", { name: "Back to the layout" }),
+    );
     await user.click(screen.getByRole("button", { name: "Back" }));
 
     fireEvent.submit(formElement());
     await screen.findByRole("button", { name: "Back to import options" });
     await user.click(continueButton());
 
-    expect(screen.getByDisplayValue("orders")).toBeTruthy();
+    // Second scan: its own package on the layout screen...
+    expect(screen.getByDisplayValue("billing")).toBeTruthy();
     expect(screen.queryByDisplayValue("renamed")).toBeNull();
+
+    // ...and its own answers once that layout is confirmed.
+    await user.click(continueButton());
+    expect(
+      (screen.getByLabelText("Name of context 1") as HTMLInputElement).value,
+    ).toBe("billing");
+    expect(
+      (screen.getByLabelText("System name") as HTMLInputElement).value,
+    ).toBe("checkout");
     expect(postCalls()).toHaveLength(2);
   });
 });

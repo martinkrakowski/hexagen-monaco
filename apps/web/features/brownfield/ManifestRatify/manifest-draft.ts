@@ -140,6 +140,38 @@ export function createManifestDraft(
   };
 }
 
+/**
+ * True when `layout` still names the contexts `manifest` was seeded from.
+ *
+ * `seededFrom` is the layout that was confirmed when the seed was made. Only
+ * what {@link createManifestDraft} reads counts, plus the package each name
+ * stands for: moving a layer directory changes no manifest answer, and throwing
+ * the typed ones away for it would be a loss with no reason behind it.
+ *
+ * `null` means nobody remembers that layout: a run resumed on the layout step.
+ * The names are compared with the manifest's own instead, so a context the user
+ * renamed on the manifest screen reads as a difference. That errs towards
+ * asking again, never towards a list that does not match the layout.
+ */
+export function manifestMatchesLayout(
+  manifest: BrownfieldManifestDraft,
+  seededFrom: BrownfieldLayoutDraft | null,
+  layout: BrownfieldLayoutDraft,
+): boolean {
+  const same = (before: readonly unknown[], after: readonly unknown[]) =>
+    JSON.stringify(before) === JSON.stringify(after);
+
+  if (seededFrom === null) {
+    return same(
+      manifest.contexts.map((context) => context.name),
+      layout.contexts.map((context) => context.contextName),
+    );
+  }
+  const identity = (draft: BrownfieldLayoutDraft) =>
+    draft.contexts.map((context) => [context.packageRoot, context.contextName]);
+  return same(identity(seededFrom), identity(layout));
+}
+
 /** Which control a problem belongs to, so the screen can put it next to it. */
 export type ManifestDraftFieldId =
   | "system"
@@ -219,6 +251,21 @@ export function dependencyOptionsFor(
     .filter((name) => name.length > 0 && name !== self);
 
   return [...new Set(names)];
+}
+
+/**
+ * Edges of the row at `index` that {@link dependencyOptionsFor} does not offer:
+ * the target was renamed or excluded after it was ticked, or this row took its
+ * name. `validateManifestDraft` refuses them, so the screen has to show them;
+ * an edge that blocks Continue and has no control is a dead end.
+ */
+export function staleDependenciesOf(
+  draft: BrownfieldManifestDraft,
+  index: number,
+): readonly string[] {
+  const options = new Set(dependencyOptionsFor(draft, index));
+  const dependsOn = draft.contexts[index]?.dependsOn ?? [];
+  return [...new Set(dependsOn)].filter((name) => !options.has(name));
 }
 
 /**

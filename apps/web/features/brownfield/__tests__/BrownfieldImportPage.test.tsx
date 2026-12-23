@@ -798,6 +798,36 @@ describe("BrownfieldImportPage", () => {
       expect(button.disabled).toBe(true);
     });
 
+    it("rebuilds the manifest contexts after Back and an edited layout", async () => {
+      const user = userEvent.setup();
+      await ingest(user);
+      await user.click(screen.getByRole("button", { name: /Continue/ }));
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+      await user.type(
+        screen.getByLabelText("Description of orders"),
+        "Takes orders",
+      );
+
+      await user.click(
+        screen.getByRole("button", { name: "Back to the layout" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+      expect(screen.getByDisplayValue("Takes orders")).toBeTruthy();
+
+      await user.click(
+        screen.getByRole("button", { name: "Back to the layout" }),
+      );
+      const name = screen.getByDisplayValue("orders");
+      await user.clear(name);
+      await user.type(name, "purchasing");
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+
+      expect(
+        (screen.getByLabelText("Name of context 1") as HTMLInputElement).value,
+      ).toBe("purchasing");
+      expect(screen.queryByDisplayValue("Takes orders")).toBeNull();
+    });
+
     it("walks back from the manifest screen to the layout screen", async () => {
       const user = userEvent.setup();
       await ingest(user);
