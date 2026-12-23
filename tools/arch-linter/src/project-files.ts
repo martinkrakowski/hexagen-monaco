@@ -2,6 +2,7 @@
  * How the linter reads the files of the project it checks: regular files only,
  * up to a size limit, and with `--contained` only files inside the project.
  */
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Project, type FileSystemHost } from "ts-morph";
@@ -104,10 +105,10 @@ export function createCompilerFileSystem(
   const allowed = contained ? containment(rootDir) : () => true;
 
   const readFileSync = (filePath: string): string => {
-    if (!allowed(filePath)) {
-      throw Object.assign(new Error(`File not found: ${filePath}`), {
-        code: "ENOENT",
-      });
+    // The compiler goes on only after ts-morph's own "not found" error, which
+    // it does not export. A name that cannot exist makes `real` throw it.
+    if (!allowed(filePath) || !real.fileExistsSync(filePath)) {
+      return real.readFileSync(path.join(rootDir, randomUUID()));
     }
     return readRegularFile(filePath);
   };

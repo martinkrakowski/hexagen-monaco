@@ -27,8 +27,7 @@ export async function readCappedBytes(
   const reader = request.body?.getReader();
   if (!reader) return { kind: "ok", bytes: null };
 
-  // Copied on arrival into one buffer that grows: a kept chunk would cost far
-  // more than its bytes when the body comes in very small ones.
+  // One buffer that grows: the memory used follows the bytes, not the chunks.
   let body = Buffer.alloc(Math.min(FIRST_BUFFER_BYTES, maxBytes));
   let total = 0;
   for (;;) {

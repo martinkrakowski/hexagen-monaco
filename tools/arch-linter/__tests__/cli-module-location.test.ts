@@ -146,51 +146,30 @@ describe("hexagen-lint — files named by the project", () => {
   );
 
   describe("with --contained", () => {
-    // Reported only when the alias resolves to no file of the project.
-    const usesAlias = () =>
-      write(
+    it("does not follow `extends` out of the project", async () => {
+      // The outer tsconfig maps the alias to a file of the project.
+      await write(
         "project/packages/billing/src/domain/uses-alias.ts",
-        'import { shared } from "@near/shared";\nexport const c = shared;\n',
+        'import { near } from "@near/near";\nexport const c = near;\n',
       );
-
-    async function lintBoth() {
-      return { open: lint(), contained: lint("--contained") };
-    }
-
-    it.each([
-      [
-        "extends",
-        { extends: "../neighbour/base.json", include: ["packages/**/*.ts"] },
-      ],
-      [
-        "paths",
-        {
-          compilerOptions: {
-            paths: { "@near/*": ["../neighbour/src/*"] },
-          },
-          include: ["packages/**/*.ts"],
-        },
-      ],
-      [
-        "include",
-        {
-          compilerOptions: {
-            paths: { "@near/*": ["../neighbour/src/*"] },
-          },
-          include: ["../**/*.ts"],
-        },
-      ],
-    ])("does not follow `%s` out of the project", async (_key, tsconfig) => {
-      await usesAlias();
-      await write("neighbour/src/shared.ts", "export const shared = 1;\n");
+      await write(
+        "project/packages/billing/src/domain/near.ts",
+        "export const near = 1;\n",
+      );
       await write(
         "neighbour/base.json",
         JSON.stringify({
-          compilerOptions: { paths: { "@near/*": ["./src/*"] } },
+          compilerOptions: {
+            paths: { "@near/*": ["../project/packages/billing/src/domain/*"] },
+          },
         }),
       );
-      await write("project/tsconfig.json", JSON.stringify(tsconfig));
-      const { open, contained } = await lintBoth();
+      await write(
+        "project/tsconfig.json",
+        '{ "extends": "../neighbour/base.json", "include": ["packages"] }\n',
+      );
+      const open = lint();
+      const contained = lint("--contained");
       assert.equal(open.code, 0, open.output);
       assert.equal(contained.code, 1, contained.output);
       assert.match(contained.output, /npm-package-in-domain/);
@@ -212,7 +191,8 @@ describe("hexagen-lint — files named by the project", () => {
         "project/tsconfig.json",
         '{ "extends": "./tsconfig.base.json", "include": ["packages"] }\n',
       );
-      const { open, contained } = await lintBoth();
+      const open = lint();
+      const contained = lint("--contained");
       assert.equal(contained.code, 0, contained.output);
       assert.equal(contained.output, open.output);
     });

@@ -137,7 +137,7 @@ describe("mergeSplitManifest", () => {
     ] as const) {
       await writeFile(
         manifestPath,
-        `system: demo\nversion: "2.0"\nbounded_contexts:\n  - name: a\n    type: core\n    file: ${file}\n`,
+        `system: demo\ndescription: Demo\nversion: "2.0"\nbounded_contexts:\n  - name: a\n    type: core\n    file: ${file}\n`,
       );
       await assert.rejects(mergeSplitManifest(dir, manifestPath), reason);
     }
