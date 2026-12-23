@@ -7,39 +7,11 @@ import { dirname, join } from "node:path";
 
 // Importing the real authOptions (not a mock) is safe here: GITHUB_ID and
 // GITHUB_SECRET default to "" in auth.ts, so no env is required at module
-// load. No other test pins the requested scope — this closes that gap.
+// load.
 import { authOptions, persistGithubLogin } from "./auth";
+import { PUBLISH_SCOPE, SIGN_IN_SCOPE } from "./github-scopes";
 
 describe("authOptions GitHub provider", () => {
-  it("requests both repo and workflow scopes", () => {
-    const provider = authOptions.providers[0];
-    assert.equal(provider.id, "github");
-    if (provider.type !== "oauth") {
-      assert.fail("expected the GitHub provider to be an OAuth provider");
-    }
-
-    // NextAuth v4 provider factories return their built-in defaults at the
-    // top level and stash the user-supplied config under `options`, merging
-    // the two at runtime — so the requested scope lives at
-    // provider.options.authorization.params.scope, NOT provider.authorization
-    // (which holds the default "read:user user:email").
-    const authorization = provider.options?.authorization;
-    if (typeof authorization !== "object" || authorization === null) {
-      assert.fail("expected an authorization object with explicit params");
-    }
-    const scope = authorization.params?.scope;
-    assert.equal(typeof scope, "string");
-
-    // Exact-token membership (not substring matching) so e.g. a hypothetical
-    // "workflows" scope could not satisfy the "workflow" assertion.
-    const scopes = String(scope).split(/\s+/);
-    assert.ok(scopes.includes("repo"), `scope "${scope}" is missing "repo"`);
-    assert.ok(
-      scopes.includes("workflow"),
-      `scope "${scope}" is missing "workflow" — published trees may contain .github/workflows/*`,
-    );
-  });
-
   it("keeps JWT sessions and a dedicated sign-in page", () => {
     assert.equal(authOptions.session?.strategy, "jwt");
     // Changed 2026-08-25 with the in-shell login screen (P-U2,
@@ -119,6 +91,104 @@ describe("authOptions GitHub provider issuer (RFC 9207)", () => {
       { state: "st" },
     );
     assert.equal(tokens.access_token, "gho_test");
+  });
+});
+
+// The requested scope is read from the URL next-auth itself builds for the
+// sign-in redirect, so the provider default, the override by the client's
+// `authorizationParams` and next-auth's merge of the two are all covered.
+describe("requested GitHub scopes", () => {
+  async function requestedScopes(query: Record<string, string>) {
+    const parseProviders = nodeRequire(
+      join(nextAuthDir, "core/lib/providers"),
+    ).default;
+    const getAuthorizationUrl = nodeRequire(
+      join(nextAuthDir, "core/lib/oauth/authorization-url"),
+    ).default;
+    const { provider } = parseProviders({
+      providers: authOptions.providers,
+      url: new URL("http://localhost:3000/api/auth"),
+      providerId: "github",
+    });
+    const { redirect } = await getAuthorizationUrl({
+      options: {
+        provider: {
+          ...provider,
+          clientId: "test-id",
+          clientSecret: "test-secret",
+          // The state cookie is not under test, and encoding it needs a secret.
+          checks: ["none"],
+        },
+        logger: { debug: () => {} },
+      },
+      query,
+    });
+    const url = new URL(redirect);
+    assert.equal(url.host, "github.com");
+    return (url.searchParams.get("scope") ?? "").split(" ").sort();
+  }
+
+  it("sign-in asks for identity only", async () => {
+    assert.deepEqual(await requestedScopes({}), ["read:user", "user:email"]);
+    assert.equal(SIGN_IN_SCOPE, "read:user user:email");
+  });
+
+  it("publishing asks for repository and workflow access on top", async () => {
+    assert.deepEqual(await requestedScopes({ scope: PUBLISH_SCOPE }), [
+      "read:user",
+      "repo",
+      "user:email",
+      "workflow",
+    ]);
+  });
+});
+
+describe("granted scopes on the token and the session", () => {
+  const { jwt, session } = authOptions.callbacks ?? {};
+  assert.ok(jwt && session);
+
+  async function signedInWith(scope: string | undefined) {
+    return jwt!({
+      token: {},
+      account: {
+        provider: "github",
+        type: "oauth",
+        providerAccountId: "1",
+        access_token: "gho_test",
+        scope,
+      },
+      // No login and no user id, so the callback touches no store.
+      profile: {},
+    } as never);
+  }
+  async function sessionFor(token: unknown) {
+    const result = await session!({
+      session: { user: { name: "Ada" }, expires: "" },
+      token,
+    } as never);
+    return result as { user: { canPublish?: boolean } };
+  }
+
+  it("records the scopes GitHub granted, and a sign-in grant cannot publish", async () => {
+    const token = await signedInWith("read:user,user:email");
+    assert.equal(token.githubScope, "read:user,user:email");
+    assert.equal((await sessionFor(token)).user.canPublish, false);
+  });
+
+  it("a publish grant can publish", async () => {
+    const token = await signedInWith("read:user,repo,user:email,workflow");
+    assert.equal((await sessionFor(token)).user.canPublish, true);
+  });
+
+  it("a session from before the scopes were recorded keeps publishing", async () => {
+    const result = await sessionFor({ accessToken: "gho_test" });
+    assert.equal(result.user.canPublish, true);
+  });
+
+  it("never puts the token or its scopes on the session", async () => {
+    const token = await signedInWith("read:user,repo,user:email,workflow");
+    const serialized = JSON.stringify(await sessionFor(token));
+    assert.doesNotMatch(serialized, /gho_test|workflow/);
   });
 });
 

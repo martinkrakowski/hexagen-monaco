@@ -9,8 +9,16 @@ import {
 } from "react";
 import { useSession, signIn as nextAuthSignIn } from "next-auth/react";
 
+import { PUBLISH_SCOPE } from "@/lib/github-scopes";
+
 export interface ExternalIntegrationContextValue {
   isAuthenticated: boolean;
+  /** Whether the session's GitHub authorization covers publishing. */
+  canPublish: boolean;
+  /**
+   * Authorizes GitHub PUBLISH: asks for repository access and returns to the
+   * current page. App sign-in is `signInToApp`, which asks for identity only.
+   */
   signIn: () => Promise<void>;
 }
 
@@ -31,15 +39,21 @@ export function ExternalIntegrationProvider({
   const status = sessionResult?.status ?? "unauthenticated";
 
   const isAuthenticated = status === "authenticated" && !!nextAuthSession?.user;
+  const canPublish =
+    isAuthenticated && nextAuthSession?.user?.canPublish !== false;
 
   const signIn = useCallback(async () => {
-    await nextAuthSignIn("github", { callbackUrl: window.location.href });
+    await nextAuthSignIn(
+      "github",
+      { callbackUrl: window.location.href },
+      { scope: PUBLISH_SCOPE },
+    );
   }, []);
 
   // Memoized so consumers only re-render when auth status actually changes.
   const value = useMemo<ExternalIntegrationContextValue>(
-    () => ({ isAuthenticated, signIn }),
-    [isAuthenticated, signIn],
+    () => ({ isAuthenticated, canPublish, signIn }),
+    [isAuthenticated, canPublish, signIn],
   );
 
   return (

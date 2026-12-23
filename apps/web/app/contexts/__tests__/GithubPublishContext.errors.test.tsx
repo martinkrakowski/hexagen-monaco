@@ -59,7 +59,8 @@ const harness = vi.hoisted(() => {
   // Held in the harness (not created inside the mock factory) so every render
   // sees the SAME spy — reconnectGithub assertions need a stable reference.
   const signIn = vi.fn();
-  return { state, port, logger, postJson, signIn };
+  const grant = { canPublish: true };
+  return { state, port, logger, postJson, signIn, grant };
 });
 
 // Full factories: the provider reads exactly these named exports, and no
@@ -93,6 +94,7 @@ vi.mock("@/contexts/ActiveWorkspaceContext", () => ({
 vi.mock("@/contexts/ExternalIntegrationContext", () => ({
   useExternalIntegration: () => ({
     isAuthenticated: true,
+    canPublish: harness.grant.canPublish,
     signIn: harness.signIn,
   }),
 }));
@@ -167,6 +169,7 @@ describe("GithubPublishContext — GitHub publish/push error codes + degraded-pu
     harness.state.editorFiles = {};
     harness.postJson.mockReset();
     harness.signIn.mockReset();
+    harness.grant.canPublish = true;
   });
   afterEach(cleanup);
 
@@ -273,5 +276,28 @@ describe("GithubPublishContext — GitHub publish/push error codes + degraded-pu
     });
 
     assert.strictEqual(harness.signIn.mock.calls.length, 1);
+  });
+
+  it("requestGithubExport() asks for repository access first when the session has none", async () => {
+    harness.grant.canPublish = false;
+    await renderProvider();
+
+    await act(async () => {
+      await ctx.requestGithubExport();
+    });
+
+    assert.strictEqual(harness.signIn.mock.calls.length, 1);
+    assert.strictEqual(ctx.state.kind, "idle");
+  });
+
+  it("requestGithubExport() opens the dialog when publishing is authorized", async () => {
+    await renderProvider();
+
+    await act(async () => {
+      await ctx.requestGithubExport();
+    });
+
+    assert.strictEqual(harness.signIn.mock.calls.length, 0);
+    assert.strictEqual(ctx.state.kind, "dialog-open");
   });
 });
