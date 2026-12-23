@@ -117,6 +117,7 @@ describe("findUnknownLinterConfigKeys", () => {
         },
         import_forms: { enforce: true },
         context_declarations: { enforce: true },
+        domain_globals: { enforce: true },
         application_packages: { enforce: true },
         application_package_allowlist: [
           { package: "a", allowed_packages: ["x"] },
@@ -214,12 +215,13 @@ describe("collectAllowListEntries", () => {
 
 describe("collectRulesOff", () => {
   it("names every opt-in rule for an empty config, none for a full one", () => {
-    assert.equal(collectRulesOff({}).length, 6);
+    assert.equal(collectRulesOff({}).length, 7);
     assert.deepEqual(
       collectRulesOff({
         context_declarations: { enforce: true },
         import_forms: { enforce: true },
         application_packages: { enforce: true },
+        domain_globals: { enforce: true },
         subpath_conventions: { server: { require_marker: true }, client: {} },
       }),
       [],

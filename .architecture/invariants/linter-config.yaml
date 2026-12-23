@@ -145,6 +145,12 @@ application_package_allowlist:
       # the local-llm request they are built on carries one.
       - 'zod'
 
+# Turns on `dom-global-in-domain`: no `window`, `document`, `localStorage` or
+# other browser global used as a value in a `domain/` layer. There were none when
+# the rule was turned on.
+domain_globals:
+  enforce: true
+
 test_double_rules:
   allowed_cross_package_imports: true
 

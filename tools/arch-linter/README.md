@@ -341,6 +341,28 @@ type-only import counts, as it does in the domain. An alias from `tsconfig`
 on a re-export, a dynamic import or another [import form](#import-forms) is a
 warning unless `import_forms.enforce` is on too.
 
+### Browser globals in the domain
+
+`dom-global-in-domain` is **opt-in**:
+
+```yaml
+domain_globals:
+  enforce: true
+```
+
+It reports `window`, `document`, `localStorage`, `sessionStorage`, `navigator`,
+`indexedDB`, `XMLHttpRequest` and `location` used as a value in a `domain/` file,
+once per name and file. `typeof window === "undefined"`, `globalThis.document`,
+`globalThis["document"]` and destructuring from `globalThis` (`const { document } =
+globalThis`, a parameter default, an assignment) are uses. A name the
+file binds itself (a variable, a parameter, an import), a property called
+`location`, a type, a comment and a string are not; `declare const window` binds
+nothing. The project's `lib` setting makes no difference. `*.test.*` and `*.spec.*`
+files are exempt. There is no allow-list; existing uses go into the baseline.
+
+Not read: a global reached through another name for the global object, such as
+`self`, or a variable that holds `globalThis`.
+
 ### The ratchet baseline
 
 An existing project rarely starts clean, so the linter fails only on violations
@@ -379,8 +401,8 @@ reported "Architecture is compliant". An empty or comments-only file parses
 cleanly and is treated as a legitimate empty config, not an error.
 
 A `linter-config.yaml` larger than 1 MiB (1,048,576 bytes) is the same fatal error.
-So is a wrong type or an unknown key inside `application_packages` or
-`application_package_allowlist`. A key no rule reads elsewhere in the file is still
+So is a wrong type or an unknown key inside `application_packages`,
+`application_package_allowlist` or `domain_globals`. A key no rule reads elsewhere in the file is still
 only listed under `assumptions.unknownConfigKeys`.
 
 ---

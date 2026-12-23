@@ -388,6 +388,7 @@ function compareLinterConfig(base: RuleView, head: RuleView, report: Report) {
     ["context_declarations", "context-declaration-drift"],
     ["import_forms", "import rules on forms other than import declarations"],
     ["application_packages", "npm-package-in-application"],
+    ["domain_globals", "dom-global-in-domain"],
   ] as const) {
     if (enforced(base, key) && !enforced(head, key)) {
       report(
