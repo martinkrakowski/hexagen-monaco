@@ -67,8 +67,12 @@ export function buildPreDefinedPortMap(config: StructuredConfig): PortMap {
         // Prefer the author's declared description (dialect sidecar) — the
         // name-derived stub is a last resort and reads as trivial to R16.
         const declaredDesc = ctx.layers?.application?.port_descriptions ?? {};
-        const describe = (name: string) =>
-          declaredDesc[name] ?? name.replace(/Port$/, "");
+        const describe = (name: string) => {
+          const text: unknown = Object.hasOwn(declaredDesc, name)
+            ? declaredDesc[name]
+            : undefined;
+          return typeof text === "string" ? text : name.replace(/Port$/, "");
+        };
         return {
           contextName: ctx.name,
           in: names(ctx.layers?.application?.ports?.in).map((name) => ({
@@ -113,7 +117,9 @@ export function buildPreDefinedAdapterBindings(
         // carrying a dangling reference into the R04/R06 gates.
         const declared = ctx.layers?.infrastructure?.adapter_implements ?? {};
         const resolveDeclared = (adapterName: string): string | undefined => {
-          const target = declared[adapterName];
+          const target = Object.hasOwn(declared, adapterName)
+            ? declared[adapterName]
+            : undefined;
           if (!target) return undefined;
           const normalizedTarget = normalizePortName(target);
           return portNames.find(

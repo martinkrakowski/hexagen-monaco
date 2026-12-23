@@ -1,5 +1,6 @@
 import type { ContextMappingEntry } from "../../../../domain/value-objects/pipeline-state";
 import type { StructuredConfig } from "./types";
+import { toEntryArray } from "./sanitize";
 
 export function buildContextMappingsFromConfig(
   config: StructuredConfig,
@@ -12,7 +13,8 @@ export function buildContextMappingsFromConfig(
     pattern: cm.pattern ?? cm.relationship,
     mechanism: cm.mechanism ?? cm.via,
     notes: cm.notes,
-    events: cm.events,
+    // One event name is a list of one; any other non-list names no event.
+    events: cm.events && (toEntryArray(cm.events) as string[]),
   }));
 }
 
