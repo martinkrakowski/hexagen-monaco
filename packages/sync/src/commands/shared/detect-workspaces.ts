@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { isInside } from "../../path-containment.js";
 
 export interface DetectedPackage {
   name: string;
@@ -48,13 +49,6 @@ async function pathExists(p: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-function isInside(root: string, target: string): boolean {
-  const rel = path.relative(root, target);
-  return (
-    rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-  );
 }
 
 /**

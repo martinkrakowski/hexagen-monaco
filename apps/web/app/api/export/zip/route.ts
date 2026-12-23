@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { InitiateExportUseCase } from "@hexagen/project-generation";
+import {
+  ExportError,
+  InitiateExportUseCase,
+} from "@hexagen/project-generation";
 import { getGenerateProject } from "@/lib/wire.server";
 import { wizardToManifest } from "@hexagen/wizard-orchestration";
 import { readAddOnAnswers } from "@/lib/add-on-answers";
 import type { Manifest } from "@hexagen/sync";
+import { readGenerationBody } from "@/lib/generation-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +20,9 @@ interface ZipExportRequest {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as ZipExportRequest;
+    const read = await readGenerationBody<ZipExportRequest>(request);
+    if (!read.ok) return read.response;
+    const body = read.body;
 
     const manifest =
       body.manifest ??
@@ -56,7 +62,13 @@ export async function POST(request: NextRequest) {
     if (!result.success) {
       return NextResponse.json(
         { error: result.error.message },
-        { status: 500 },
+        {
+          status:
+            result.error instanceof ExportError &&
+            result.error.code === "manifest-invalid"
+              ? 400
+              : 500,
+        },
       );
     }
 

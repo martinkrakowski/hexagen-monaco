@@ -12,6 +12,7 @@ import {
   parseOAuthScopesHeader,
   WORKFLOW_SCOPE,
 } from "./github-git-data.client.js";
+import { describeInvalidTarget, isValidFilePath } from "./github-names.js";
 
 interface FileEntry {
   path: string;
@@ -26,7 +27,8 @@ interface FileEntry {
  *
  * A repository created by this export receives the scaffold on its default
  * branch. A repository that was already there receives it on a new branch that
- * starts from the default branch and keeps its files.
+ * starts from the default branch and keeps its files. With
+ * `existingRepository` set, a repository is never created.
  */
 export class GitHubExporterAdapter implements ProjectExporterPort {
   async export(
@@ -42,8 +44,18 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
         };
       }
 
-      const { token, owner, repoName, isPrivate, commitMessage } =
-        config.github;
+      const {
+        token,
+        owner,
+        repoName,
+        isPrivate,
+        commitMessage,
+        existingRepository,
+      } = config.github;
+      const problem = describeInvalidTarget({ owner, repo: repoName });
+      if (problem) {
+        throw new GitHubApiError(400, problem, "invalid-target");
+      }
       const client = new GitHubGitDataClient();
 
       // Resolve the authenticated user once; the same response carries the
@@ -62,15 +74,22 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
       // guaranteed to be "main"; targeting the wrong branch would push the
       // scaffold to an orphan "main" while the default branch shows only the
       // auto-init commit. createRepo throws on a real failure (caught below).
-      const { defaultBranch, created } = await this.createRepo(
-        token,
-        owner,
-        repoName,
-        isPrivate,
-        authedLogin,
-      );
-
+      // Read and check the files first, so a refused path leaves GitHub as it was.
       const allFiles = await this.readFiles(sourceDirectory);
+      if (!allFiles.every((f) => isValidFilePath(f.path))) {
+        throw new GitHubApiError(400, "Invalid file path", "invalid-target");
+      }
+
+      const { defaultBranch, created } = existingRepository
+        ? {
+            defaultBranch: await this.getLinkedDefaultBranch(
+              token,
+              owner,
+              repoName,
+            ),
+            created: false,
+          }
+        : await this.createRepo(token, owner, repoName, isPrivate, authedLogin);
 
       // Proactive degrade: when scopes are KNOWN to lack `workflow`, GitHub
       // would reject the whole tree over the injected CI workflow. The user's
@@ -258,6 +277,28 @@ export class GitHubExporterAdapter implements ProjectExporterPort {
       r.status,
       `GitHub API error (${r.status}): ${msg}`,
     );
+  }
+
+  /** The default branch of a repository that has to be there already. */
+  private async getLinkedDefaultBranch(
+    token: string,
+    owner: string,
+    repoName: string,
+  ): Promise<string> {
+    try {
+      return await this.getDefaultBranch(token, owner, repoName);
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.status === 404) {
+        throw new GitHubApiError(
+          404,
+          `${owner}/${repoName} was not found, so nothing was published. To ` +
+            "publish somewhere else, open the publish settings and choose a " +
+            "new repository.",
+          "repository-not-found",
+        );
+      }
+      throw err;
+    }
   }
 
   /** Read an existing repo's default branch. */

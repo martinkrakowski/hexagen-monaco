@@ -107,7 +107,7 @@ export async function POST(request: NextRequest) {
       }
       return NextResponse.json(
         { error: err.message, code: err.code },
-        { status: 500 },
+        { status: err.code === "invalid-target" ? 400 : 500 },
       );
     }
 

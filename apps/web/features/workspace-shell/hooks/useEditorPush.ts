@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { postJson } from "@/lib/fetch-json";
 import {
@@ -67,6 +67,11 @@ export function useEditorPush({
   const filesRef = useRef(files);
   filesRef.current = files;
 
+  // The project on screen. A push that finishes after a switch must not mark
+  // the next project as pushed or show it this one's failure.
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+
   const handlePush = useCallback(async () => {
     if (!projectId || !githubLink || isPushing) return;
     const currentFiles = filesRef.current;
@@ -84,7 +89,7 @@ export function useEditorPush({
       });
 
       if (result.kind === "success") {
-        onPushed();
+        if (projectIdRef.current === projectId) onPushed();
         // Best-effort and self-contained: persistGithubLink adopts the new sha
         // in memory first and contains both failed Results and a THROWING
         // port, so an escaped rejection can't reject the push flow here (which
@@ -101,12 +106,18 @@ export function useEditorPush({
       // Code-driven mapping now (was a raw status===401 check); the mapper
       // deliberately keeps the codeless-401 → session-expired fallback verbatim.
       const mapped = mapGithubPublishFailure(result, "push");
+      if (projectIdRef.current !== projectId) return;
       setPushError(mapped.message);
       setPushErrorCode(mapped.code);
     } finally {
       setIsPushing(false);
     }
   }, [projectId, githubLink, isPushing, onPushed, persistGithubLink]);
+
+  useEffect(() => {
+    setPushError(null);
+    setPushErrorCode(null);
+  }, [projectId]);
 
   const hasFiles = Object.keys(files).length > 0;
 

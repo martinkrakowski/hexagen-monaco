@@ -7,11 +7,15 @@ import {
 } from "@/lib/wire.server";
 import { createWebLogger } from "@/lib/wire.shared";
 import { guardMutation } from "@/lib/request-guards";
+import { architectureEditGate } from "@/lib/architecture-edit-gate";
 import { validateManifestPath } from "@/lib/manifest-path";
 import { AcceptTransactionUseCase } from "@hexagen/transaction-system";
 import { guardBrownfieldProject } from "../../../../../lib/platform/brownfield-guard";
 
 export async function POST(request: NextRequest) {
+  const off = architectureEditGate();
+  if (off) return off;
+
   // Same-origin + rate-limit gate (D1): commits speculative patches to the
   // on-disk manifest, so reject cross-origin callers and throttle bursts.
   const gate = guardMutation(request);

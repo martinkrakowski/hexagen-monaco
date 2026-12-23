@@ -11,6 +11,10 @@ import {
   getLogger,
   getMigrationReady,
 } from "@/lib/wire";
+import {
+  UNCONFIRMED_RETRY_MS,
+  isUnconfirmedOwner,
+} from "../../../app/lib/unconfirmed-owner";
 
 const DEBOUNCE_MS = 500;
 
@@ -96,6 +100,18 @@ export function useEditorWorkspace() {
   const writesSuspendedRef = useRef(false);
   const resumeWritesAtEpochRef = useRef<number | null>(null);
   const sessionGenerationRef = useRef(0);
+  // True while the stored copy could not be opened for want of a confirmed
+  // sign-in: no edit is taken, and the load is tried again.
+  const [unconfirmed, setUnconfirmedState] = useState(false);
+  const unconfirmedRef = useRef(false);
+  const [notSaving, setNotSaving] = useState(false);
+  const loadSeqRef = useRef(0);
+  const loadingRef = useRef(false);
+
+  const setUnconfirmed = useCallback((value: boolean) => {
+    unconfirmedRef.current = value;
+    setUnconfirmedState(value);
+  }, []);
 
   // An updater queued during a conflict reload runs when React flushes, not
   // when the update was called; resuming writes synchronously after
@@ -114,18 +130,50 @@ export function useEditorWorkspace() {
     }
   }, [reloadEpoch]);
 
-  const loadWorkspace = useCallback(async (sessionId: string) => {
-    const persistence = getEditorWorkspacePersistence();
-    const result = await persistence.loadWorkspace(sessionId);
-    if (!result.success || result.value === null) {
-      setState({ selectedFileId: null, files: new Map(), unpushed: false });
-      setIsLoaded(true);
-      return;
-    }
+  const loadWorkspace = useCallback(
+    async (sessionId: string) => {
+      const persistence = getEditorWorkspacePersistence();
+      const seq = ++loadSeqRef.current;
+      loadingRef.current = true;
+      let result: Awaited<ReturnType<typeof persistence.loadWorkspace>>;
+      try {
+        result = await persistence.loadWorkspace(sessionId);
+      } finally {
+        if (seq === loadSeqRef.current) loadingRef.current = false;
+      }
+      // A later load, or a discard, has taken over.
+      if (seq !== loadSeqRef.current) return;
+      const blocked = !result.success && isUnconfirmedOwner(result.error);
+      setUnconfirmed(blocked);
+      if (!result.success || result.value === null) {
+        setState({ selectedFileId: null, files: new Map(), unpushed: false });
+        setIsLoaded(!blocked);
+        return;
+      }
 
-    setState(stateFromLoaded(result.value));
-    setIsLoaded(true);
-  }, []);
+      setState(stateFromLoaded(result.value));
+      setIsLoaded(true);
+    },
+    [setUnconfirmed],
+  );
+
+  useEffect(() => {
+    if (!unconfirmed) return;
+    const retry = () => {
+      const sessionId = sessionIdRef.current;
+      if (!sessionId || loadingRef.current) return;
+      writesSuspendedRef.current = false;
+      void loadWorkspace(sessionId);
+    };
+    const timer = setInterval(retry, UNCONFIRMED_RETRY_MS);
+    window.addEventListener("online", retry);
+    window.addEventListener("focus", retry);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", retry);
+      window.removeEventListener("focus", retry);
+    };
+  }, [unconfirmed, loadWorkspace]);
 
   const flushToStorage = useCallback(
     async (sessionId: string, nextState: EditorWorkspaceState) => {
@@ -143,6 +191,7 @@ export function useEditorWorkspace() {
       };
       const persistence = getEditorWorkspacePersistence();
       const result = await persistence.saveWorkspace(sessionId, workspace);
+      if (sessionIdRef.current === sessionId) setNotSaving(!result.success);
       if (!result.success) {
         getLogger().warn(
           `Failed to persist workspace: ${result.error.message}`,
@@ -200,7 +249,13 @@ export function useEditorWorkspace() {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
       }
+      // Another session's files must not stay on screen, or be pushed, while
+      // this one loads.
+      if (sessionIdRef.current !== sessionId) {
+        setState({ selectedFileId: null, files: new Map(), unpushed: false });
+      }
       sessionIdRef.current = sessionId;
+      setNotSaving(false);
       await loadWorkspace(sessionId);
     },
     [loadWorkspace],
@@ -222,6 +277,11 @@ export function useEditorWorkspace() {
     // otherwise fire saveWorkspace after the discard and rewrite the cache).
     sessionIdRef.current = null;
 
+    loadSeqRef.current += 1;
+    loadingRef.current = false;
+    setUnconfirmed(false);
+    setNotSaving(false);
+
     const persistence = getEditorWorkspacePersistence();
     await persistence.clearWorkspace(sessionId);
     // If another session took over while the clear was in flight, this late
@@ -236,10 +296,11 @@ export function useEditorWorkspace() {
     }
     setState({ selectedFileId: null, files: new Map(), unpushed: false });
     setIsLoaded(true);
-  }, []);
+  }, [setUnconfirmed]);
 
   const updateFile = useCallback(
     (fileId: string, content: string, isNew = false) => {
+      if (unconfirmedRef.current) return;
       setState((prev) => {
         const existing = prev.files.get(fileId);
         const nextFiles = new Map(prev.files);
@@ -262,6 +323,7 @@ export function useEditorWorkspace() {
 
   const selectFile = useCallback(
     (fileId: string | null) => {
+      if (unconfirmedRef.current) return;
       setState((prev) => {
         const next = { ...prev, selectedFileId: fileId };
         // File selection is view state — it must work whether or not a
@@ -277,7 +339,7 @@ export function useEditorWorkspace() {
   const markFileSaved = useCallback(
     (fileId: string) => {
       const sessionId = sessionIdRef.current;
-      if (!sessionId) return;
+      if (!sessionId || unconfirmedRef.current) return;
 
       setState((prev) => {
         const existing = prev.files.get(fileId);
@@ -299,7 +361,7 @@ export function useEditorWorkspace() {
 
   const clearUnpushed = useCallback(() => {
     const sessionId = sessionIdRef.current;
-    if (!sessionId) return;
+    if (!sessionId || unconfirmedRef.current) return;
     setState((prev) => {
       const next = { ...prev, unpushed: false };
       scheduleWrite(sessionId, next);
@@ -338,7 +400,11 @@ export function useEditorWorkspace() {
       ) {
         return true;
       }
-      if (!result.success) return false;
+      if (!result.success) {
+        // Nothing may be edited in place of a copy that could not be opened.
+        if (isUnconfirmedOwner(result.error)) setUnconfirmed(true);
+        return false;
+      }
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
@@ -352,12 +418,14 @@ export function useEditorWorkspace() {
       });
       return true;
     },
-    [],
+    [setUnconfirmed],
   );
 
   return {
     state,
     isLoaded,
+    unconfirmed,
+    notSaving,
     setSessionId,
     clearSession,
     reloadAfterConflict,

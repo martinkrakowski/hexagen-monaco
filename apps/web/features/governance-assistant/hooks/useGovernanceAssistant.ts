@@ -158,5 +158,6 @@ export function useGovernanceAssistant(
     regenerateAnswer,
     threadLoaded: thread.threadLoaded,
     threadKeptOnDevice,
+    threadOwnerNotice: thread.ownerNotice,
   };
 }

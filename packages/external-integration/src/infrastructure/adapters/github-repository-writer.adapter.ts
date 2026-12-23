@@ -10,6 +10,7 @@ import {
   isWorkflowFilePath,
   WORKFLOW_SCOPE,
 } from "./github-git-data.client.js";
+import { describeInvalidTarget } from "./github-names.js";
 import type { Result } from "@hexagen/shared";
 
 /**
@@ -31,6 +32,19 @@ export class GitHubRepositoryWriterAdapter implements RepositoryWriterPort {
         return {
           success: false,
           error: { code: "unknown", message: "No files to commit" },
+        };
+      }
+
+      const problem = describeInvalidTarget({
+        owner,
+        repo,
+        branch,
+        paths: Object.keys(files),
+      });
+      if (problem) {
+        return {
+          success: false,
+          error: { code: "invalid-target", message: problem },
         };
       }
 

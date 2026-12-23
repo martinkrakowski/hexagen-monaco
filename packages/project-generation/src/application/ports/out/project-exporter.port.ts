@@ -7,6 +7,8 @@ export interface GitHubExportConfig {
   isPrivate: boolean;
   /** Optional custom commit message; the adapter falls back to a default. */
   commitMessage?: string;
+  /** Publish only into a repository that is already there; never create one. */
+  existingRepository?: boolean;
 }
 
 export interface ExportConfig {
@@ -21,8 +23,13 @@ export interface ExportConfig {
  * `workflow-scope-missing` = GitHub rejected the commit tree because it
  * contained `.github/workflows/*` files and the OAuth token lacks the
  * `workflow` scope.
+ * `manifest-invalid` = the submitted manifest cannot be generated.
  */
-export type ExportErrorCode = "workflow-scope-missing";
+export type ExportErrorCode =
+  | "workflow-scope-missing"
+  | "manifest-invalid"
+  | "invalid-target"
+  | "repository-not-found";
 
 export interface ExportResult {
   success: boolean;

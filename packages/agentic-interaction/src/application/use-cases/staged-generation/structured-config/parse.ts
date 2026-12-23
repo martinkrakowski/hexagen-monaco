@@ -12,6 +12,7 @@ import { normalizeDialect } from "./dialect";
 import {
   assertConfigLength,
   assertConfigWithinLimits,
+  assertContextCount,
   boundedLoadOptions,
 } from "./limits";
 
@@ -113,6 +114,8 @@ function parseStructuredConfigStrict(rawConfig: string): StructuredConfig {
     const mapped = mapManifestDialect(parsed) as StructuredConfig;
     validateStructuredConfigShape(mapped);
     const config = normalizeDialect(mapped);
+    // After normalising: entries without a name are dropped and never run.
+    assertContextCount(config.bounded_contexts.length);
     validateStructuredConfigEntries(config);
     if (config.use_cases !== undefined) config.use_cases = readUseCases(config);
     return config;

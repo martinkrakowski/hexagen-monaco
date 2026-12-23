@@ -310,6 +310,11 @@ describe("hexagen-lint --pr-diff — rules loosened", () => {
 
   it.each([
     [CONFIG, "global_whitelist: [\n", /linter-config\.yaml/],
+    [
+      CONFIG,
+      "application_packages: true\n",
+      /linter-config\.yaml: application_packages: /,
+    ],
     [LAYOUT, "ignroe: []\n", /layout\.yaml/],
     [
       ".architecture/contexts/billing.yaml",

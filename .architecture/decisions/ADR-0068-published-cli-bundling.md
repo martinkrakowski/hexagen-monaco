@@ -267,6 +267,16 @@ tooling devDependencies.
 
 ---
 
+## Amendment (2026-12-23 — source maps carry no source text)
+
+Maps carry no source text. Both published packages still ship `.map` files, built
+with `sourcesContent` off, so stack traces name a file and line. The maps list
+source file names, which the bundle shows too. This qualifies the "Source maps"
+entries above. `scripts/prepare-publish-package.js` refuses to stage a map that
+carries source text or an absolute path.
+
+---
+
 ## References
 
 - **AGENTS.md:** Section §Module Resolution (Appendix) — dual-resolution policy foundation
