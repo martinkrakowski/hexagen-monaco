@@ -29,3 +29,10 @@ export {
   buildPreDefinedPortMap,
   buildPreDefinedAdapterBindings,
 } from "./pre-defined-maps.js";
+export type { ManifestRepairSummary } from "./repair-gate.js";
+export {
+  evaluateRepairGate,
+  stripReconstructionArtifacts,
+} from "./repair-gate.js";
+export { structuralManifestErrors } from "./structural-errors.js";
+export { rekeyDomainAnalysisToManifest } from "./rekey.js";
