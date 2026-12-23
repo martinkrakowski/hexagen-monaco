@@ -102,7 +102,9 @@ export const authOptions: NextAuthOptions = {
       if (account?.provider === "github" && profile) {
         const githubProfile = profile as GitHubProfile;
         token.accessToken = account.access_token;
-        token.githubScope = account.scope;
+        // Always a string from here on: an absent `githubScope` marks a session
+        // from before the scopes were recorded, never a new sign-in.
+        token.githubScope = account.scope ?? "";
         token.login = githubProfile.login;
 
         // P-A1: persist the handle, then redeem invitations addressed to it

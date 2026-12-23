@@ -175,6 +175,12 @@ describe("granted scopes on the token and the session", () => {
     assert.equal((await sessionFor(token)).user.canPublish, false);
   });
 
+  it("a new sign-in without a reported scope cannot publish", async () => {
+    const token = await signedInWith(undefined);
+    assert.equal(token.githubScope, "");
+    assert.equal((await sessionFor(token)).user.canPublish, false);
+  });
+
   it("a publish grant can publish", async () => {
     const token = await signedInWith("read:user,repo,user:email,workflow");
     assert.equal((await sessionFor(token)).user.canPublish, true);

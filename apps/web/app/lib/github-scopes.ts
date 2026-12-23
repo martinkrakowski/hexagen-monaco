@@ -18,7 +18,11 @@ export const PUBLISH_SCOPE = `${SIGN_IN_SCOPE} repo workflow`;
  *
  * `undefined` means the session was created before the granted scopes were
  * recorded. Those sessions were authorized for publishing, so they pass here
- * and GitHub has the last word.
+ * and GitHub has the last word. A new sign-in always records a string.
+ *
+ * Only `repo` is required. A grant without `workflow` can still publish: the
+ * exporter leaves the workflow files out with a warning, and the push route
+ * refuses them with `workflow_scope_required` (ADR-0046, decision 1).
  *
  * GitHub answers with a comma-separated list, OAuth in general with spaces.
  */
