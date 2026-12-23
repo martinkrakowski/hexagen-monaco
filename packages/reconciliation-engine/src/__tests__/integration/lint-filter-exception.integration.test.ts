@@ -8,7 +8,7 @@ import type { ReconcileRequest } from "../../application/ports/in/reconcile.port
 import type {
   ProjectSpecLike,
   ArchitectureGraphLike,
-} from "@hexagen/prompt-compiler";
+} from "../../domain/llm-response.js";
 
 const makeRequest = (
   manifest: ProjectSpecLike,
