@@ -136,21 +136,30 @@ describe("HttpOwnerDocumentAdapter against the document routes", () => {
 });
 
 describe("HttpOwnerDocumentAdapter with bounded bodies", () => {
-  it("refuses a document longer than any the server stores", async () => {
-    const text = JSON.stringify({
-      payload: "x".repeat(MAX_PAYLOAD_LENGTH * 4),
-    });
-    const documents = new HttpOwnerDocumentAdapter(
+  const readBounded = (payload: unknown) =>
+    new HttpOwnerDocumentAdapter(
       "governance",
-      async () => new Response(text, { headers: { ETag: '"rev:1"' } }),
+      async () => Response.json({ payload }, { headers: { ETag: '"rev:1"' } }),
       undefined,
       true,
-    );
+    ).read("owner/1", "a");
 
-    const result = await documents.read("owner/1", "a");
+  it.each([
+    ["one character over the payload limit", MAX_PAYLOAD_LENGTH - 1],
+    ["longer than any answer can be", MAX_PAYLOAD_LENGTH * 4],
+  ])("refuses a document %s", async (_name, length) => {
+    const result = await readBounded("x".repeat(length));
 
     assert.ok(!result.ok);
     assert.equal(result.reason, "error");
     assert.match(result.message, /too large/);
+  });
+
+  it("reads a document at the payload limit, and refuses one without a payload", async () => {
+    // Two characters are the quotes of the JSON text.
+    const longest = "x".repeat(MAX_PAYLOAD_LENGTH - 2);
+    const result = await readBounded(longest);
+    assert.ok(result.ok && result.payload === longest);
+    assert.equal((await readBounded(undefined)).ok, false);
   });
 });

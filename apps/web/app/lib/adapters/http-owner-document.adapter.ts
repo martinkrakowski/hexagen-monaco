@@ -297,6 +297,12 @@ export class HttpOwnerDocumentAdapter {
         const body = (await (this.boundedBodies
           ? readBoundedJson(response)
           : response.json())) as { payload: unknown; updatedAt: number };
+        if (
+          this.boundedBodies &&
+          JSON.stringify(body.payload).length > MAX_PAYLOAD_LENGTH
+        ) {
+          throw new Error("payload too large");
+        }
         const etag = response.headers.get("ETag");
         const rev = revFromEtag(etag);
         if (rev === null) {

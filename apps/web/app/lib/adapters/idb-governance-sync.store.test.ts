@@ -48,11 +48,11 @@ describe("IDBGovernanceSyncStore", () => {
     expect((await new IDBGovernanceSyncStore().readAll()).size).toBe(0);
   });
 
-  it("leaves out entries that are not stamps", async () => {
+  it("leaves out entries that are not stamps, and fields it does not know", async () => {
     idb.store.set(
       KEY,
       new Map<unknown, unknown>([
-        ["good", stamp],
+        ["good", { ...stamp, unknown: 1 }],
         [1, stamp],
         ["null", null],
         ["no owner", { ...stamp, ownerId: "" }],
