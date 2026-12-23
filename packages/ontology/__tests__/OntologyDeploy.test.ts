@@ -2218,3 +2218,81 @@ describe("OntologyDeploy HXO34b", () => {
     assert.deepEqual(step.reverse.prior_enum_values, ["draft"]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Order of a table's two row-level policies
+// ---------------------------------------------------------------------------
+
+describe("ontology deploy — order of a table's row-level policies", () => {
+  const rlsIds = (plan: OntologyDeployPlan, change: string): string[] =>
+    plan.steps
+      .filter(
+        (step) =>
+          step.kind === "rls_policy" && step.forward.change_kind === change,
+      )
+      .map((step) => step.step_id);
+  const positionOf = (ids: string[], needle: string): number =>
+    ids.findIndex((id) => id.includes(`:${needle}:`));
+
+  it("plans the tenant policy before the read policy of every added table", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(twoEntityOntology()),
+        planOptions(),
+      ),
+    );
+    const ids = rlsIds(plan, "added");
+    for (const table of ["alpha", "beta"]) {
+      const tenant = positionOf(ids, `${table}_tenant_isolation`);
+      const role = positionOf(ids, `${table}_role_read`);
+      assert.ok(tenant >= 0 && role >= 0, `both policies of ${table} planned`);
+      assert.ok(tenant < role, `${table}: tenant policy before read policy`);
+    }
+  });
+
+  it("plans the read policy before the tenant policy of every removed table", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(twoEntityOntology()),
+        decodeDoc(baseOntology()),
+        planOptions(),
+      ),
+    );
+    const ids = rlsIds(plan, "removed");
+    for (const table of ["alpha", "beta"]) {
+      const tenant = positionOf(ids, `${table}_tenant_isolation`);
+      const role = positionOf(ids, `${table}_role_read`);
+      assert.ok(tenant >= 0 && role >= 0, `both policies of ${table} planned`);
+      assert.ok(role < tenant, `${table}: read policy before tenant policy`);
+    }
+  });
+
+  it("never rolls back a read policy after its table's tenant policy", () => {
+    const plan = expectOk<OntologyDeployPlan>(
+      planCall(
+        decodeDoc(baseOntology()),
+        decodeDoc(twoEntityOntology()),
+        planOptions(),
+      ),
+    );
+    const reversed = plan.steps.map((step) => step.step_id).reverse();
+    for (const table of ["alpha", "beta"]) {
+      const tenant = positionOf(reversed, `${table}_tenant_isolation`);
+      const role = positionOf(reversed, `${table}_role_read`);
+      assert.ok(role < tenant, `${table}: read policy reversed first`);
+    }
+  });
+
+  it("keeps the plan digest stable across runs", () => {
+    const run = (): string =>
+      expectOk<OntologyDeployPlan>(
+        planCall(
+          decodeDoc(baseOntology()),
+          decodeDoc(twoEntityOntology()),
+          planOptions(),
+        ),
+      ).plan_digest;
+    assert.equal(run(), run());
+  });
+});

@@ -1923,11 +1923,26 @@ function deploySnakeCase(name: string): string {
  * (entities, fields, enum values, links, then RLS policies and MCP tools).
  * Rollback walks the plan in reverse, so it recreates a table before the
  * policies that reference it.
+ *
+ * A table's two policies take separate phases so the restrictive tenant
+ * policy is never absent while the permissive read policy is in force: on
+ * add or modify the tenant policy is planned first (p50, then the read policy
+ * p51); on removal the read policy goes first (p20, then the tenant policy
+ * p21). Plain policy-name order would put the read policy first in both
+ * directions. Rollback walks the plan in reverse and keeps the same guarantee.
  */
-function deployPhase(kind: OntologyDeployStepKind, change: string): string {
+function deployPhase(
+  kind: OntologyDeployStepKind,
+  change: string,
+  policyName?: string,
+): string {
   const phase = (n: number): string => `p${String(n).padStart(2, "0")}`;
   if (kind === "mcp_tool") return phase(change === "removed" ? 10 : 60);
-  if (kind === "rls_policy") return phase(change === "removed" ? 20 : 50);
+  if (kind === "rls_policy") {
+    const tenant = policyName?.endsWith("_tenant_isolation") === true;
+    if (change === "removed") return phase(tenant ? 21 : 20);
+    return phase(tenant ? 50 : 51);
+  }
   switch (change) {
     case "drop_link":
       return phase(30);
@@ -2425,7 +2440,7 @@ export function planOntologyDeploy(
     if (!reverse.success) return reverse;
     const pushed = pushStep(
       "rls_policy",
-      `${deployPhase("rls_policy", policy.kind)}:rls_policy:${policy.policy_name}:${policy.table}:${policy.kind}`,
+      `${deployPhase("rls_policy", policy.kind, policy.policy_name)}:rls_policy:${policy.policy_name}:${policy.table}:${policy.kind}`,
       forward.value,
       reverse.value,
     );
