@@ -12,6 +12,7 @@ import {
   clearRuleGroupBaseline,
   describeBaselineConsequence,
   describeUnavailableFindings,
+  findingKey,
   groupRowsByRule,
   readScanFindings,
   setFindingBaselined,
@@ -150,6 +151,15 @@ export interface UseFindingsReviewResult {
   ratify: () => void;
 }
 
+/** The keys as one comparable value. Order carries no meaning. */
+function keySignature(
+  keys: readonly string[] | null | undefined,
+): string | null {
+  return keys === null || keys === undefined
+    ? null
+    : JSON.stringify([...new Set(keys)].sort());
+}
+
 export function useFindingsReview({
   findings,
   ratifiedKeys,
@@ -212,13 +222,21 @@ export function useFindingsReview({
    * silently discarded, which on this screen means silently re-enforcing debt
    * they already accepted.
    *
-   * Keyed on the array's own identity so it replays once per arrival and never
-   * re-applies over later edits. A null/absent value is not an arrival.
+   * Keyed on the CONTENT of the list, and only when that content is not what
+   * these rows already say. Every edit comes back through the host as a new
+   * array of the keys this hook just reported; rebuilding from that echo would
+   * empty every reason and expiry the user has typed, because the keys carry
+   * neither. A null/absent value is not an arrival.
    */
-  const [replayedKeys, setReplayedKeys] = useState(ratifiedKeys);
-  if (ratifiedKeys !== replayedKeys) {
-    setReplayedKeys(ratifiedKeys);
-    if (ratifiedKeys !== null && ratifiedKeys !== undefined) {
+  const ratifiedSignature = keySignature(ratifiedKeys);
+  const [replayedSignature, setReplayedSignature] = useState(ratifiedSignature);
+  if (ratifiedSignature !== replayedSignature) {
+    setReplayedSignature(ratifiedSignature);
+    if (
+      ratifiedSignature !== null &&
+      ratifiedSignature !==
+        keySignature(toBaselineDraft(rows).entries.map(findingKey))
+    ) {
       setRows(buildFindingsReviewRows(source, ratifiedKeys));
     }
   }

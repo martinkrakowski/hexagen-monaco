@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@hexagen/ui";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
@@ -23,6 +23,7 @@ import { LayoutRatify } from "../LayoutRatify/LayoutRatify";
 import { ManifestRatify } from "../ManifestRatify/ManifestRatify";
 import {
   createManifestDraft,
+  manifestMatchesLayout,
   toRatificationPayload,
 } from "../ManifestRatify/manifest-draft";
 import { Report } from "../Report/Report";
@@ -168,27 +169,44 @@ export function RatificationScreens({
   );
 
   /**
+   * The layout the manifest draft was seeded from.
+   *
+   * Remembered here because the flow state cannot say: every edit on S3 is
+   * written to `view.layoutDraft` straight away, so by the time Continue is
+   * pressed that field already equals the layout being confirmed. Past S3 the
+   * field does hold the confirmed layout, which is what a run resumed there
+   * starts from. Not persisted: `manifestMatchesLayout` covers a run resumed on
+   * S3 itself, where this is `null`.
+   */
+  const [confirmedLayout, setConfirmedLayout] =
+    useState<BrownfieldLayoutDraft | null>(() =>
+      view.state === "layout_ratify" ? null : (view.layoutDraft ?? null),
+    );
+
+  /**
    * Ratifying the layout also DROPS a manifest draft seeded from an older one.
    *
    * S4's contexts are seeded from S3's output, so walking back, changing which
    * packages are included and returning would otherwise show a context list
    * that no longer matches the layout the user just confirmed. The draft is
-   * only discarded when the ratified layout actually differs.
+   * only discarded when the contexts actually differ.
    */
   const handleRatifyLayout = useCallback(
     (layoutDraft: BrownfieldLayoutDraft) => {
-      const layoutChanged =
-        JSON.stringify(view.layoutDraft ?? null) !==
-        JSON.stringify(layoutDraft);
+      const manifest = view.manifestDraft ?? null;
+      const keep =
+        manifest !== null &&
+        manifestMatchesLayout(manifest, confirmedLayout, layoutDraft);
+      setConfirmedLayout(layoutDraft);
       dispatch(
         { type: "RATIFY_LAYOUT" },
         {
           layoutDraft,
-          manifestDraft: layoutChanged ? null : (view.manifestDraft ?? null),
+          manifestDraft: keep ? manifest : null,
         },
       );
     },
-    [dispatch, view.layoutDraft, view.manifestDraft],
+    [dispatch, view.manifestDraft, confirmedLayout],
   );
 
   const handleManifestDraftChange = useCallback(

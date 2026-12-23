@@ -17,6 +17,7 @@ import {
   MANIFEST_ARCHITECTURES,
   MANIFEST_CONTEXT_TYPES,
   createManifestDraft,
+  manifestMatchesLayout,
   dependencyOptionsFor,
   includedContexts,
   toRatificationPayload,
@@ -105,6 +106,47 @@ describe("createManifestDraft", () => {
     expect(validateManifestDraft(createManifestDraft(layout, "Acme"))).toEqual(
       [],
     );
+  });
+});
+
+describe("manifestMatchesLayout", () => {
+  const layoutOf = (...rows: [root: string, name: string, dir?: string][]) => ({
+    contexts: rows.map(([packageRoot, contextName, dir = "src/domain"]) => ({
+      packageRoot,
+      contextName,
+      layerDirectories: { domain: [dir] },
+    })),
+  });
+  const before = layoutOf(["packages/a", "a"], ["packages/b", "b"]);
+  const manifest = createManifestDraft(before, "Acme");
+
+  it.each([
+    ["the same layout", before, true],
+    [
+      "a moved layer directory",
+      layoutOf(["packages/a", "a", "lib"], ["packages/b", "b"]),
+      true,
+    ],
+    [
+      "a renamed context",
+      layoutOf(["packages/a", "x"], ["packages/b", "b"]),
+      false,
+    ],
+    ["an excluded package", layoutOf(["packages/a", "a"]), false],
+    [
+      "a name that now stands for another package",
+      layoutOf(["packages/a", "a"], ["packages/c", "b"]),
+      false,
+    ],
+  ])("%s", (_, after, expected) => {
+    expect(manifestMatchesLayout(manifest, before, after)).toBe(expected);
+  });
+
+  it("compares names when the seeding layout is not known", () => {
+    expect(manifestMatchesLayout(manifest, null, before)).toBe(true);
+    expect(
+      manifestMatchesLayout(manifest, null, layoutOf(["packages/a", "x"])),
+    ).toBe(false);
   });
 });
 

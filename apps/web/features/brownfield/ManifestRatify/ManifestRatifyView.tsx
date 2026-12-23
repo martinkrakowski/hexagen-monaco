@@ -24,6 +24,7 @@ import {
   MANIFEST_CONTEXT_TYPES,
   dependencyOptionsFor,
   includedContexts,
+  staleDependenciesOf,
   type ManifestArchitecture,
   type ManifestContextType,
   type ManifestDraftProblem,
@@ -264,8 +265,9 @@ export function ManifestRatifyView({
         <p className="text-muted-foreground max-w-xl mx-auto leading-relaxed">
           These are the values that get written to{" "}
           <code className="font-mono text-sm">.architecture/manifest.yaml</code>
-          . Nothing here was inferred from your code — change anything you
-          disagree with before you continue.
+          , replacing that file if your repository already has one. Nothing here
+          was inferred from your code — change anything you disagree with before
+          you continue.
         </p>
       </div>
 
@@ -392,8 +394,9 @@ export function ManifestRatifyView({
             }
             renderExpandedRow={(row) => {
               const options = dependencyOptionsFor(draft, row.index);
+              const stale = staleDependenciesOf(draft, row.index);
 
-              if (options.length === 0) {
+              if (options.length === 0 && stale.length === 0) {
                 return (
                   <p className="text-sm text-muted-foreground">
                     No other context is included yet, so there is nothing to
@@ -425,6 +428,26 @@ export function ManifestRatifyView({
                         </li>
                       );
                     })}
+                    {stale.map((target, position) => (
+                      // Positional: a stale name may be empty, and these rows
+                      // only ever disappear.
+                      <li
+                        key={`stale-${position}`}
+                        className="flex items-center gap-2"
+                      >
+                        <Checkbox
+                          checked
+                          aria-label={`${row.context.name || `Context ${row.index + 1}`} depends on ${target}, which is not an included context`}
+                          onCheckedChange={() =>
+                            onToggleDependency(row.index, target, false)
+                          }
+                        />
+                        <span className="font-mono text-sm">{target}</span>
+                        <span className="text-sm text-destructive">
+                          not an included context — untick to remove it
+                        </span>
+                      </li>
+                    ))}
                   </ul>
                 </div>
               );

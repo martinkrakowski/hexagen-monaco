@@ -5,8 +5,10 @@ import { fetchWithCsrf } from "@/lib/csrf-fetch";
 import { downloadBlob } from "@/lib/download-blob";
 import type { ManifestRatificationPayload } from "../ManifestRatify/manifest-draft";
 import {
+  BOOTSTRAP_CLIENT_TIMEOUT_MS,
   BOOTSTRAP_ENDPOINT,
   MANIFEST_FILE_NAME,
+  NO_ANSWER_FAILURE,
   UNEXPECTED_RESPONSE_FAILURE,
   UNREACHABLE_FAILURE,
   describeBootstrapFailure,
@@ -64,6 +66,11 @@ export function useManifestBootstrap(
     requestRef.current = controller;
     setSaveFailed(false);
     setState({ phase: "creating" });
+    // Covers the body as well as the headers: the signal ends both.
+    const timer = setTimeout(
+      () => controller.abort(),
+      BOOTSTRAP_CLIENT_TIMEOUT_MS,
+    );
 
     let next: ManifestBootstrapState;
     try {
@@ -76,6 +83,7 @@ export function useManifestBootstrap(
       // A body that is not JSON is the same as one without the file: the
       // status still picks the copy, and a 200 becomes "unexpected response".
       const body: unknown = await response.json().catch(() => null);
+      controller.signal.throwIfAborted();
       if (response.ok) {
         const manifestYaml = readManifestFile(body);
         next =
@@ -93,11 +101,18 @@ export function useManifestBootstrap(
         };
       }
     } catch {
-      next = { phase: "failed", failure: UNREACHABLE_FAILURE };
+      next = {
+        phase: "failed",
+        failure: controller.signal.aborted
+          ? NO_ANSWER_FAILURE
+          : UNREACHABLE_FAILURE,
+      };
+    } finally {
+      clearTimeout(timer);
     }
 
     // Unmounted while waiting: the screen this would update is gone.
-    if (controller.signal.aborted) return;
+    if (requestRef.current !== controller) return;
     requestRef.current = null;
     setState(next);
   }, [payload]);
