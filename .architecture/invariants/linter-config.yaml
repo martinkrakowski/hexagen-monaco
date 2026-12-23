@@ -205,10 +205,6 @@ package_rules:
       - '@hexagen/shared'
       - '@hexagen/core-domain'
 
-  - name: 'layout-engine'
-    allowed_imports: []
-
-
   - name: 'transaction-system'
     allowed_imports:
       - '@hexagen/shared'
