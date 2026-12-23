@@ -1,0 +1,110 @@
+import { describe, it, afterEach } from "vitest";
+import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { checkTypecheckTestCoverage } from "../../../scripts/lib/typecheck-test-coverage.mjs";
+
+const SCRIPT = "tsc -p tsconfig.test.json --noEmit";
+const roots: string[] = [];
+
+interface Fixture {
+  script?: string;
+  include?: string[];
+  testFile?: string;
+}
+
+async function repo(fixture: Fixture = {}): Promise<string> {
+  const {
+    script,
+    include = ["src/**/*.ts", "__tests__/**/*.ts"],
+    testFile = "__tests__/a.test.ts",
+  } = fixture;
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "tc-coverage-"));
+  roots.push(root);
+  const write = async (file: string, content: unknown) => {
+    const target = path.join(root, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(
+      target,
+      typeof content === "string" ? content : JSON.stringify(content),
+    );
+  };
+  await write("package.json", { workspaces: ["packages/*"] });
+  await write("packages/a/package.json", {
+    name: "a",
+    scripts: script === undefined ? {} : { "typecheck:test": script },
+  });
+  await write("packages/a/tsconfig.test.json", { include });
+  await write("packages/a/src/index.ts", "export {};\n");
+  await write(`packages/a/${testFile}`, "export {};\n");
+  return root;
+}
+
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map((r) => fs.rm(r, { recursive: true, force: true })),
+  );
+});
+
+describe("check-typecheck-test-coverage", () => {
+  it("passes when tsc's config reaches the tests", async () => {
+    for (const script of [SCRIPT, `yarn run -T ${SCRIPT}`]) {
+      const result = checkTypecheckTestCoverage(await repo({ script }));
+      assert.equal(result.code, 0, result.lines.join("\n"));
+    }
+  });
+
+  it("fails a workspace with tests and no script", async () => {
+    const result = checkTypecheckTestCoverage(await repo());
+    assert.equal(result.code, 1);
+    assert.match(result.lines.join("\n"), /a: no `typecheck:test`/);
+  });
+
+  it("fails a script that does not run tsc or swallows its failure", async () => {
+    for (const script of [
+      "echo ok",
+      "echo tsc",
+      "tsc --version",
+      `${SCRIPT} || true`,
+      `${SCRIPT}; exit 0`,
+    ]) {
+      const result = checkTypecheckTestCoverage(await repo({ script }));
+      assert.equal(result.code, 1, script);
+    }
+  });
+
+  it("fails a config that leaves the tests out", async () => {
+    for (const testFile of ["__tests__/a.test.ts", "src/b.test.ts"]) {
+      const root = await repo({
+        script: SCRIPT,
+        include: ["src/index.ts"],
+        testFile,
+      });
+      const result = checkTypecheckTestCoverage(root);
+      assert.equal(result.code, 1, testFile);
+      assert.match(result.lines.join("\n"), /leaves out 1 of 1/);
+    }
+  });
+
+  it("accepts a current exception and fails a stale one", async () => {
+    const missing = await repo();
+    assert.equal(checkTypecheckTestCoverage(missing, ["a"]).code, 0);
+
+    const covered = await repo({ script: SCRIPT });
+    const result = checkTypecheckTestCoverage(covered, ["a"]);
+    assert.equal(result.code, 1);
+    assert.match(result.lines.join("\n"), /needs no exception/);
+  });
+
+  it("refuses to report on zero workspaces", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "tc-coverage-"));
+    roots.push(root);
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ workspaces: ["packages/*"] }),
+    );
+    assert.equal(checkTypecheckTestCoverage(root).code, 2);
+  });
+});

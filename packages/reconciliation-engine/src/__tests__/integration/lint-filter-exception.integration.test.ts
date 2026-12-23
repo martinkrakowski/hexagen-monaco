@@ -40,7 +40,7 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
   describe("Successful Reconciliation Without Lint Errors", () => {
     it("should generate patches for valid changes", async () => {
       const manifest: ProjectSpecLike = {
-        boundedContexts: [{ id: "ctx-1", name: "Service1", roleBindings: [] }],
+        boundedContexts: [{ id: "ctx-1", name: "Service1" }],
       };
 
       const graph: ArchitectureGraphLike = {
@@ -61,9 +61,7 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
 
     it("should accept patches when lint report is clean", async () => {
       const manifest: ProjectSpecLike = {
-        boundedContexts: [
-          { id: "ctx-1", name: "PaymentService", roleBindings: [] },
-        ],
+        boundedContexts: [{ id: "ctx-1", name: "PaymentService" }],
       };
 
       const graph: ArchitectureGraphLike = {
@@ -85,9 +83,7 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
   describe("Patch Verdicts Generation", () => {
     it("should create verdicts for all generated patches", async () => {
       const manifest: ProjectSpecLike = {
-        boundedContexts: [
-          { id: "ctx-new", name: "NewService", roleBindings: [] },
-        ],
+        boundedContexts: [{ id: "ctx-new", name: "NewService" }],
       };
 
       const graph: ArchitectureGraphLike = {
@@ -108,8 +104,8 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
     it("should accept all verdicts when no lint violations exist", async () => {
       const manifest: ProjectSpecLike = {
         boundedContexts: [
-          { id: "ctx-1", name: "Service1", roleBindings: [] },
-          { id: "ctx-2", name: "Service2", roleBindings: [] },
+          { id: "ctx-1", name: "Service1" },
+          { id: "ctx-2", name: "Service2" },
         ],
       };
 
@@ -142,8 +138,8 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
     it("should resolve conflicting patches through comparator", async () => {
       const manifest: ProjectSpecLike = {
         boundedContexts: [
-          { id: "ctx-1", name: "Order", roleBindings: [] },
-          { id: "ctx-2", name: "Payment", roleBindings: [] },
+          { id: "ctx-1", name: "Order" },
+          { id: "ctx-2", name: "Payment" },
         ],
       };
 
@@ -167,9 +163,7 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
 
     it("should accept patches that pass conflict resolution", async () => {
       const manifest: ProjectSpecLike = {
-        boundedContexts: [
-          { id: "ctx-resolved", name: "ResolvedService", roleBindings: [] },
-        ],
+        boundedContexts: [{ id: "ctx-resolved", name: "ResolvedService" }],
       };
 
       const graph: ArchitectureGraphLike = {
@@ -204,7 +198,7 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
 
     it("should maintain result structure on all execution paths", async () => {
       const manifest: ProjectSpecLike = {
-        boundedContexts: [{ id: "test", name: "Test", roleBindings: [] }],
+        boundedContexts: [{ id: "test", name: "Test" }],
       };
 
       const graph: ArchitectureGraphLike = {
@@ -233,9 +227,9 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
     it("should reconcile successfully with multiple context additions", async () => {
       const manifest: ProjectSpecLike = {
         boundedContexts: [
-          { id: "ctx-1", name: "Service1", roleBindings: [] },
-          { id: "ctx-2", name: "Service2", roleBindings: [] },
-          { id: "ctx-3", name: "Service3", roleBindings: [] },
+          { id: "ctx-1", name: "Service1" },
+          { id: "ctx-2", name: "Service2" },
+          { id: "ctx-3", name: "Service3" },
         ],
       };
 
@@ -261,9 +255,9 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
     it("should reconcile successfully with complex graph topology", async () => {
       const manifest: ProjectSpecLike = {
         boundedContexts: [
-          { id: "order", name: "Order", roleBindings: [] },
-          { id: "payment", name: "Payment", roleBindings: [] },
-          { id: "notification", name: "Notification", roleBindings: [] },
+          { id: "order", name: "Order" },
+          { id: "payment", name: "Payment" },
+          { id: "notification", name: "Notification" },
         ],
       };
 
@@ -302,7 +296,7 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
   describe("Verdict Summary Generation", () => {
     it("should provide meaningful summary on completion", async () => {
       const manifest: ProjectSpecLike = {
-        boundedContexts: [{ id: "test", name: "Test", roleBindings: [] }],
+        boundedContexts: [{ id: "test", name: "Test" }],
       };
 
       const graph: ArchitectureGraphLike = {
@@ -324,7 +318,7 @@ describe("Lint Filter Exception Handling - Integration Tests", () => {
 
     it("should include patch count in summary", async () => {
       const manifest: ProjectSpecLike = {
-        boundedContexts: [{ id: "ctx-1", name: "Service1", roleBindings: [] }],
+        boundedContexts: [{ id: "ctx-1", name: "Service1" }],
       };
 
       const graph: ArchitectureGraphLike = {

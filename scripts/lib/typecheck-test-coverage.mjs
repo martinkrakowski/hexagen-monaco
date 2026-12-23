@@ -1,0 +1,142 @@
+/**
+ * The logic of `scripts/check-typecheck-test-coverage.mjs`.
+ *
+ * `turbo run typecheck:test` skips a workspace with no such script and still
+ * reports success, and a `tsc` run whose config leaves the tests out reports
+ * success while checking nothing. Both are checked here.
+ *
+ * No shebang on purpose: this module is imported by tests.
+ */
+import { readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import ts from "typescript";
+
+import { CheckCannotRun, discoverWorkspaces } from "./workspaces.mjs";
+
+const SKIPPED_DIRS = new Set(["node_modules", "dist", ".next", ".turbo"]);
+
+/**
+ * The `*.test.ts(x)` files of a workspace. A workspace whose `__tests__`
+ * folders hold TypeScript but no such file is judged on those files instead;
+ * beside real tests, the other files there are helpers or fixtures.
+ */
+function testFiles(dir) {
+  const tests = [];
+  const underTestsDir = [];
+  const walk = (current, inTestsDir) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) {
+        // A workspace's `templates/` holds the sources of generated projects.
+        const isTemplates = current === dir && entry.name === "templates";
+        if (!SKIPPED_DIRS.has(entry.name) && !isTemplates) {
+          walk(path, inTestsDir || entry.name === "__tests__");
+        }
+      } else if (/\.test\.tsx?$/.test(entry.name)) {
+        tests.push(resolve(path));
+      } else if (inTestsDir && /\.tsx?$/.test(entry.name)) {
+        underTestsDir.push(resolve(path));
+      }
+    }
+  };
+  walk(dir, false);
+  return tests.length > 0 ? tests : underTestsDir;
+}
+
+/**
+ * The config files the script's `tsc` commands check, or null when the script
+ * is not one whose failure fails the task. Only `&&` chains are accepted:
+ * `||`, `;` and pipes can all swallow a failing `tsc`.
+ */
+function checkedConfigs(script) {
+  if (
+    typeof script !== "string" ||
+    /\|\||;|\||(^|[^&])&([^&]|$)/.test(script)
+  ) {
+    return null;
+  }
+  const configs = [];
+  for (const command of script.split("&&")) {
+    const words = command.trim().split(/\s+/);
+    if (words[0] === "yarn") words.shift();
+    if (words[0] === "run") words.shift();
+    if (words[0] === "-T") words.shift();
+    if (words[0] !== "tsc") continue;
+    if (
+      words.some((w) =>
+        /^--(version|showConfig|listFilesOnly|noCheck|help|init)$/.test(w),
+      )
+    ) {
+      continue;
+    }
+    const flag = words.findIndex((w) => w === "-p" || w === "--project");
+    configs.push(flag === -1 ? "tsconfig.json" : words[flag + 1]);
+  }
+  return configs.length > 0 ? configs : null;
+}
+
+/** The files `tsc -p <config>` would check, by TypeScript's own reading. */
+function includedFiles(dir, config) {
+  const host = {
+    ...ts.sys,
+    onUnRecoverableConfigFileDiagnostic: () => {},
+  };
+  const parsed = ts.getParsedCommandLineOfConfigFile(
+    resolve(dir, config ?? ""),
+    {},
+    host,
+  );
+  return (parsed?.fileNames ?? []).map((file) => resolve(file));
+}
+
+/** Why a workspace's tests are not type-checked, or null when they are. */
+function problemWith({ dir, manifest }, tests) {
+  const configs = checkedConfigs(manifest.scripts?.["typecheck:test"]);
+  if (!configs) return "no `typecheck:test` script that runs tsc";
+  const included = new Set(configs.flatMap((c) => includedFiles(dir, c)));
+  const left = tests.filter((file) => !included.has(file));
+  if (left.length === 0) return null;
+  return `${configs.join(", ")} leaves out ${left.length} of ${tests.length} test files, e.g. ${left[0]}`;
+}
+
+/** Runs the check. `code`: 0 compliant · 1 drift · 2 the check could not run. */
+export function checkTypecheckTestCoverage(root, exceptions = []) {
+  let workspaces;
+  try {
+    workspaces = discoverWorkspaces(root);
+  } catch (error) {
+    if (!(error instanceof CheckCannotRun)) throw error;
+    return { code: 2, lines: [`❌ ${error.message}`] };
+  }
+
+  const covered = [];
+  const uncovered = new Map();
+  for (const workspace of workspaces) {
+    const tests = testFiles(workspace.dir);
+    if (tests.length === 0) continue;
+    const problem = problemWith(workspace, tests);
+    if (problem) uncovered.set(workspace.name, problem);
+    else covered.push(workspace.name);
+  }
+
+  const total = covered.length + uncovered.size;
+  const lines = [
+    `Test type-check coverage: ${covered.length}/${total} workspaces with tests.`,
+  ];
+  const unexpected = [...uncovered.keys()]
+    .filter((name) => !exceptions.includes(name))
+    .sort();
+  const stale = exceptions.filter((name) => !uncovered.has(name)).sort();
+
+  for (const name of unexpected) {
+    lines.push(`❌ ${name}: ${uncovered.get(name)}`);
+  }
+  for (const name of stale) {
+    lines.push(
+      `❌ ${name} is on the exception list but needs no exception — remove it.`,
+    );
+  }
+  const code = unexpected.length > 0 || stale.length > 0 ? 1 : 0;
+  if (code === 0) lines.push("✅ Every workspace's tests are type-checked.");
+  return { code, lines };
+}
