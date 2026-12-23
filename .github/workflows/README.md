@@ -55,13 +55,25 @@ reaches production. The old `deploy.yml` (SCP to the droplet) was removed on
 
 ## `publish.yml` — Package Publishing
 
-Publishes updated workspace packages to npm on release.
+Publishes `@hexagen-monaco/sync` and `@hexagen-monaco/arch-linter` to npm when a
+`v*` tag is pushed.
 
-**Known issue — `sleep 10`:**
+1. `build` checks that the tag matches both package versions and is in `main`,
+   then installs, builds, tests, stages and packs. It compares each tarball with
+   `scripts/ci/publish-files.json` and uploads the tarballs with `SHA256SUMS`.
+2. `publish` waits for approval in the `npm-publish` environment, checks the
+   hashes and publishes. A version already on npm with the same content is
+   skipped, so the run can be repeated after half a release. A version with a
+   `-` goes to the `next` dist-tag.
+3. `release` creates the GitHub Release if there is none, marked as a
+   pre-release when the version has a `-`.
 
-After publishing a package, the workflow sleeps 10 seconds before dependent packages attempt to resolve it from the registry. This is a timing hack to account for npm propagation delay. It works in practice but is fragile under registry latency spikes.
+A manual run (`workflow_dispatch`) runs `build` only.
 
-The correct fix is a retry loop against the npm API (`npm view <package>@<version>`) before proceeding. This is tracked as a P2 remediation item.
+**Changing what ships.** A new source file or template needs no edit: the
+allow-list follows the tracked files of `packages/sync/src` and
+`packages/template-engine/templates`. Any other new file in a tarball has to be
+added to `scripts/ci/publish-files.json` in the same pull request.
 
 ---
 

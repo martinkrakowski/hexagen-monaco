@@ -1,0 +1,28 @@
+{
+  "@hexagen-monaco/sync": {
+    "files": [
+      "LICENSE",
+      "README.md",
+      "package.json",
+      "dist/cli.js",
+      "dist/cli.js.map",
+      "dist/index.js",
+      "dist/index.js.map"
+    ],
+    "declarationsOf": "packages/sync/src",
+    "copiesOf": {
+      "dist/templates/": "packages/template-engine/templates"
+    }
+  },
+  "@hexagen-monaco/arch-linter": {
+    "files": [
+      "LICENSE",
+      "README.md",
+      "package.json",
+      "dist/cli.js",
+      "dist/cli.js.map",
+      "dist/index.js",
+      "dist/index.js.map"
+    ]
+  }
+}

@@ -4,12 +4,15 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 `@hexagen-monaco/arch-linter` packages (they share one version, tagged `vX.Y.Z`).
 
 **Release order:** merge the bump PR → tag the squash commit `vX.Y.Z` →
-`publish.yml` runs on the tag → then deploy. `deploy.yml` refuses to ship
+`publish.yml` runs on the tag → approve the publish job (npm publishing now waits
+for approval in the `npm-publish` environment) → then deploy. `deploy.yml` refuses to ship
 `main` while the version in `packages/sync/package.json` is absent from npm
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
 
 ## Unreleased
+
+Web app: a project can be saved as a copy.
 
 Web app: Generate now updates the open project. Errors are shown, and the view changes only after a successful save.
 
