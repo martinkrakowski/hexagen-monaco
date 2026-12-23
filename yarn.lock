@@ -1424,17 +1424,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@hexagen/runtime@workspace:packages/runtime":
-  version: 0.0.0-use.local
-  resolution: "@hexagen/runtime@workspace:packages/runtime"
-  dependencies:
-    "@hexagen/core-domain": "workspace:*"
-    eslint: "npm:^8.57.0"
-    typescript: "npm:^5.4.5"
-    vitest: "npm:^4.1.9"
-  languageName: unknown
-  linkType: soft
-
 "@hexagen/shared@workspace:*, @hexagen/shared@workspace:packages/shared":
   version: 0.0.0-use.local
   resolution: "@hexagen/shared@workspace:packages/shared"
