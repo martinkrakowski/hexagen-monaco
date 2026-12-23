@@ -144,7 +144,7 @@ describe("mkdirInside", () => {
     await fs.symlink(sibling, path.join(root, "packages"));
     await assert.rejects(
       mkdirInside(root, path.join(root, "packages", "a")),
-      /not inside .*packages\/a \(links to .*sibling\)/,
+      /not inside .*packages[\\/]a \(links to .*sibling\)/,
     );
     await assertOnlyWorkspaceChanged();
   });
