@@ -75,7 +75,9 @@ export async function createServerPathHider(
 }
 
 /** Drops the start of a folder name that the end of a cut text broke off. */
-function withoutCutPath(text: string, dirs: readonly string[]): string {
+function withoutCutPath(cut: string, dirs: readonly string[]): string {
+  // A cut inside one character leaves the sign for an unreadable one.
+  const text = cut.replace(/\uFFFD+$/, "");
   let drop = 0;
   for (const dir of dirs) {
     for (let length = dir.length; length > drop; length -= 1) {

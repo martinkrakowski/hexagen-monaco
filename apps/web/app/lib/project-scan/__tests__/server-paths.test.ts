@@ -84,6 +84,16 @@ describe("createServerPathHider", () => {
     expect(hide("see this", true)).toBe("see this");
   });
 
+  it("drops it as well when the cut falls inside a character", async () => {
+    const dir = "/srv/größe/日本";
+    const unicode = await createServerPathHider([dir], []);
+    const whole = Buffer.from(`see ${dir}`);
+    for (let length = 5; length < whole.length; length += 1) {
+      const text = whole.subarray(0, length).toString("utf8");
+      expect(unicode(text, true)).toBe("see ");
+    }
+  });
+
   it("does not treat the filesystem root as a folder to hide", async () => {
     const none = await createServerPathHider(["/"], ["/"]);
     expect(none("/usr/bin and /")).toBe("/usr/bin and /");
