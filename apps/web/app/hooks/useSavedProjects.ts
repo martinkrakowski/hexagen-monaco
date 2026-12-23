@@ -15,7 +15,7 @@ import {
   getSavedProjectsPersistence,
   getMigrationReady,
 } from "../lib/wire.client";
-import { subscribeActiveTenant } from "../lib/active-tenant";
+import { getActiveTenantId, subscribeActiveTenant } from "../lib/active-tenant";
 import { isUnauthenticatedPersistenceError } from "../lib/adapters/http-saved-projects.adapter";
 import { normalizeLoadedProjects } from "../lib/adapters/idb-saved-projects.adapter";
 
@@ -75,6 +75,24 @@ export type ProjectWriteResult =
   | { ok: true; project: SavedProject }
   | { ok: false; reason: ProjectWriteFailure };
 
+export type ProjectCopyResult =
+  | { ok: true; project: SavedProject }
+  /** "switched": another organisation was selected while copying. */
+  | { ok: false; reason: ProjectWriteFailure | "switched" };
+
+/** "<name> (copy)", then "<name> (copy 2)", and so on. */
+export function nextCopyName(
+  name: string,
+  taken: ReadonlyArray<string>,
+): string {
+  const base = name.replace(/ \(copy(?: \d+)?\)$/, "");
+  let candidate = `${base} (copy)`;
+  for (let n = 2; taken.includes(candidate); n += 1) {
+    candidate = `${base} (copy ${n})`;
+  }
+  return candidate;
+}
+
 /** The two stored values a generation replaces. */
 export type GeneratedProjectContent = Pick<
   SavedProject,
@@ -89,7 +107,7 @@ function writeFailure(error: PersistenceError): ProjectWriteFailure {
 }
 
 /** Equality of stored values; a store may hand keys back in another order. */
-function sameStoredValue(a: unknown, b: unknown): boolean {
+export function sameStoredValue(a: unknown, b: unknown): boolean {
   const canonical = (value: unknown) =>
     JSON.stringify(value, (_key, inner: unknown) =>
       inner && typeof inner === "object" && !Array.isArray(inner)
@@ -363,6 +381,59 @@ export function useSavedProjects() {
 
   const clearError = useCallback(() => setPersistError(null), []);
 
+  // Adds one new record: in the list at once, dropped again if the write fails.
+  const createRecord = useCallback(
+    async (newProject: SavedProject, reportError: boolean) => {
+      const { id } = newProject;
+      const seq = recordOps.begin(id);
+      const updated = [newProject, ...projectsRef.current];
+      projectsRef.current = updated;
+      setProjects(updated);
+      // Await the persistence write so callers can navigate only after the
+      // project is durably committed (the IndexedDB adapter is async).
+      // Returning the id before the write resolved caused approved projects to
+      // be "lost" when the next screen read storage before the write landed.
+      // The write is RECORD-level (createProjectRecord: fresh read at write
+      // time, duplicate-id reject, prepend) — a whole-array save from this
+      // instance's snapshot could revert records other writers just committed
+      // (ADR-0045's clobber class).
+      // The wired IDB adapter returns a failed Result rather than throwing, but
+      // treat a throwing port as a failed write too (mirrors commitRecordMutation):
+      // otherwise the optimistic project stays in state after ManifestAcceptPage
+      // catches the rejection and lets the user retry — the next save then
+      // persists the phantom project plus the retry, duplicating it.
+      let result: Awaited<ReturnType<typeof port.createProjectRecord>>;
+      try {
+        result = await port.createProjectRecord(toBase(newProject));
+      } catch (e) {
+        result = {
+          success: false,
+          error: {
+            kind: "Unknown",
+            message: "Unexpected error persisting the new project",
+            cause: e,
+          },
+        };
+      }
+      // Ownership is read BEFORE settling (settle clears the pending entry).
+      const owner = recordOps.owns(id, seq);
+      recordOps.settle(id);
+      if (!result.success && owner) {
+        // Per-record revert: drop ONLY the optimistic create from the
+        // CURRENT array. The old whole-snapshot restore would clobber other
+        // records' newer optimistic values — and the old global seq guard
+        // suppressed the revert entirely once ANY later mutation began,
+        // leaving the phantom project in state.
+        const next = projectsRef.current.filter((p) => p.id !== id);
+        projectsRef.current = next;
+        setProjects(next);
+        if (reportError) setPersistError(result.error);
+      }
+      return result;
+    },
+    [port, recordOps],
+  );
+
   const saveProject = useCallback(
     async (
       name: string,
@@ -394,56 +465,10 @@ export function useSavedProjects() {
           updatedAt: now,
         })),
       };
-      const seq = recordOps.begin(id);
-      const updated = [newProject, ...projectsRef.current];
-      projectsRef.current = updated;
-      setProjects(updated); // optimistic; the record is dropped below if the write fails
-      // Await the persistence write so callers can navigate only after the
-      // project is durably committed (the IndexedDB adapter is async).
-      // Returning the id before the write resolved caused approved projects to
-      // be "lost" when the next screen read storage before the write landed.
-      // The write is RECORD-level (createProjectRecord: fresh read at write
-      // time, duplicate-id reject, prepend) — a whole-array save from this
-      // instance's snapshot could revert records other writers just committed
-      // (ADR-0045's clobber class).
-      // The wired IDB adapter returns a failed Result rather than throwing, but
-      // treat a throwing port as a failed write too (mirrors commitRecordMutation):
-      // otherwise the optimistic project stays in state after ManifestAcceptPage
-      // catches the rejection and lets the user retry — the next save then
-      // persists the phantom project plus the retry, duplicating it.
-      let result: Awaited<ReturnType<typeof port.createProjectRecord>>;
-      try {
-        result = await port.createProjectRecord(toBase(newProject));
-      } catch (e) {
-        result = {
-          success: false,
-          error: {
-            kind: "Unknown",
-            message: "Unexpected error persisting the new project",
-            cause: e,
-          },
-        };
-      }
-      // Ownership is read BEFORE settling (settle clears the pending entry).
-      const owner = recordOps.owns(id, seq);
-      recordOps.settle(id);
-      if (!result.success) {
-        if (owner) {
-          // Per-record revert: drop ONLY the optimistic create from the
-          // CURRENT array. The old whole-snapshot restore would clobber other
-          // records' newer optimistic values — and the old global seq guard
-          // suppressed the revert entirely once ANY later mutation began,
-          // leaving the phantom project in state.
-          const next = projectsRef.current.filter((p) => p.id !== id);
-          projectsRef.current = next;
-          setProjects(next);
-          setPersistError(result.error);
-        }
-        return null;
-      }
-      return id;
+      const result = await createRecord(newProject, true);
+      return result.success ? id : null;
     },
-    [port, recordOps],
+    [createRecord],
   );
 
   const loadProject = useCallback(
@@ -820,6 +845,50 @@ export function useSavedProjects() {
     [writeRecord],
   );
 
+  // Saves `formState` as a new project, with the layers of `sourceId` as they
+  // are stored. Nothing that ties the source to a place outside the record
+  // (GitHub link, publish choice) goes along. A null `manifestYaml` keeps the
+  // source's stored text.
+  const saveCopy = useCallback(
+    async (
+      sourceId: string | null,
+      formState: ProjectConfig,
+      manifestYaml: string | null,
+      name: string,
+    ): Promise<ProjectCopyResult> => {
+      const tenantId = getActiveTenantId();
+      let source: SavedProject | null = null;
+      if (sourceId !== null) {
+        const read = await readProjectNow(sourceId);
+        if (!read.ok) return read;
+        source = read.project;
+      }
+      const manifest = manifestYaml ?? source?.manifestYaml;
+      if (manifest === undefined) return { ok: false, reason: "not-found" };
+      // The stores address the organisation selected at call time.
+      if (getActiveTenantId() !== tenantId) {
+        return { ok: false, reason: "switched" };
+      }
+      const now = Date.now();
+      const copy: SavedProject = {
+        id: crypto.randomUUID(),
+        name,
+        schemaVersion: SAVED_PROJECT_SCHEMA_VERSION,
+        createdAt: now,
+        updatedAt: now,
+        formState: structuredClone(formState),
+        manifestYaml: manifest,
+        ...(source?.mode ? { mode: source.mode } : {}),
+        layers: structuredClone(source?.layers ?? []),
+      };
+      const result = await createRecord(copy, false);
+      return result.success
+        ? { ok: true, project: copy }
+        : { ok: false, reason: writeFailure(result.error) };
+    },
+    [readProjectNow, createRecord],
+  );
+
   // Apply only defined keys: TS lets a caller pass `{ title: undefined }`
   // through Partial<>, and a bare `...patch` spread would overwrite a
   // required field with undefined (then persist it).
@@ -934,6 +1003,10 @@ export function useSavedProjects() {
       isLoading: true,
       projects: [] as SavedProject[],
       saveProject: async () => null,
+      saveCopy: async (): Promise<ProjectCopyResult> => ({
+        ok: false,
+        reason: "failed",
+      }),
       loadProject: () => undefined,
       deleteProject: () => {},
       renameProject: () => {},
@@ -961,6 +1034,7 @@ export function useSavedProjects() {
     isLoading,
     projects,
     saveProject,
+    saveCopy,
     loadProject,
     deleteProject,
     renameProject,

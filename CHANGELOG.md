@@ -11,6 +11,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Web app: a project can be saved as a copy.
+
 Web app: Generate now updates the open project. Errors are shown, and the view changes only after a successful save.
 
 Generated SQL now covers the link tables of many-to-many links.
