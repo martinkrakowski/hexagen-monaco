@@ -61,8 +61,13 @@ export interface ChatPersistencePort {
    * - Workspace state
    *
    * @param projectId - Unique identifier of the project to purge
+   * @param options - `keepWorkspace` leaves the workspace state in place; the
+   *   caller decides that before the purge, so the key is never touched
    * @returns Result indicating success or failure
    * @see ADR-0029: AI Governance Panel Storage Lifecycle
    */
-  purgeProjectData(projectId: string): Promise<Result<void>>;
+  purgeProjectData(
+    projectId: string,
+    options?: { keepWorkspace?: boolean },
+  ): Promise<Result<void>>;
 }
