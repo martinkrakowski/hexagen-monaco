@@ -1378,14 +1378,17 @@ describe("OntologyMigration — row-level security of added entity tables", () =
     expect(result.success).toBe(true);
     if (!result.success) return;
     const sql = result.value.files[0]!.content;
-    expect(sql).toContain('ALTER TABLE "invoice" ENABLE ROW LEVEL SECURITY;');
     expect(sql).toContain('ALTER TABLE "invoice" FORCE ROW LEVEL SECURITY;');
-    expect(sql).toContain("invoice_tenant_isolation");
     expect(sql).toContain("AS RESTRICTIVE");
-    expect(sql).toContain("invoice_role_read");
-    expect(sql.indexOf('CREATE TABLE "invoice"')).toBeLessThan(
-      sql.indexOf('ALTER TABLE "invoice" ENABLE ROW LEVEL SECURITY;'),
-    );
+    const at = [
+      'CREATE TABLE "invoice"',
+      'ALTER TABLE "invoice" ENABLE ROW LEVEL SECURITY;',
+      'ALTER TABLE "invoice" FORCE ROW LEVEL SECURITY;',
+      'CREATE POLICY "invoice_tenant_isolation"',
+      'CREATE POLICY "invoice_role_read"',
+    ].map((needle) => sql.indexOf(needle));
+    for (const index of at) expect(index).toBeGreaterThanOrEqual(0);
+    expect([...at].sort((x, y) => x - y)).toEqual(at);
   });
 
   it("an unchanged entity emits no row security statements", () => {
@@ -1434,10 +1437,12 @@ describe("OntologyMigration — row-level security of added entity tables", () =
     expect(result.success).toBe(true);
     if (!result.success) return;
     const sql = result.value.files[0]!.content;
-    expect(
-      sql.indexOf('ALTER TABLE "item" ENABLE ROW LEVEL SECURITY;'),
-    ).toBeLessThan(
-      sql.indexOf('ALTER TABLE "project" ENABLE ROW LEVEL SECURITY;'),
+    const item = sql.indexOf('ALTER TABLE "item" ENABLE ROW LEVEL SECURITY;');
+    const project = sql.indexOf(
+      'ALTER TABLE "project" ENABLE ROW LEVEL SECURITY;',
     );
+    expect(item).toBeGreaterThanOrEqual(0);
+    expect(project).toBeGreaterThanOrEqual(0);
+    expect(item).toBeLessThan(project);
   });
 });
