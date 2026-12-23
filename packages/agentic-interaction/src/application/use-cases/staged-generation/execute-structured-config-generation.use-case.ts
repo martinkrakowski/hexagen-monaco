@@ -6,18 +6,10 @@ import type {
   ValidationReport,
   NormalizedPrompt,
   ContextMappingEntry,
-  AggregateRoot,
-  DomainEntity,
-  DomainEvent,
-  DomainValueObject,
   AcceptedContext,
-  InboundPortType,
-  OutboundPortType,
   PortMap,
   ContextPorts,
-  PortDefinition,
   AdapterBindings,
-  AdapterBinding,
 } from "../../../domain/value-objects/pipeline-state";
 import { normalizeContextName, normalizePortName } from "../../../domain/index";
 import { synthesizeMissingRepositoryPorts } from "../../../domain/manifest/synthesize-repository-ports";
@@ -69,12 +61,25 @@ import {
   applyManifestOps,
   type ManifestObject,
 } from "../../../domain/manifest/apply-repair-ops";
-import type {
-  StructuredConfigUseCase,
-  StructuredConfigContext,
-  StructuredConfig,
-} from "./structured-config/types";
+import type { StructuredConfig } from "./structured-config/types";
 import { parseStructuredConfig } from "./structured-config/parse";
+import { buildNormalizedPromptFromConfig } from "./structured-config/normalized-prompt";
+import { buildDomainAnalysisFromConfig } from "./structured-config/domain-analysis";
+import { buildClassificationFromConfig } from "./structured-config/classification";
+import { buildContextMappingsFromConfig } from "./structured-config/context-mappings";
+import {
+  ctxHasPreDefinedPorts,
+  ctxHasPreDefinedAdapters,
+  ctxIsSharedKernel,
+  lookupUseCases,
+} from "./structured-config/context-predicates";
+import {
+  inferInboundPortType,
+  inferOutboundPortType,
+  deriveOutboundPortsFromConfig,
+  inferAdapterType,
+  inferAdapterImplements,
+} from "./structured-config/port-inference";
 export type {
   StructuredConfigContext,
   StructuredConfig,
@@ -82,6 +87,19 @@ export type {
 export { parseStructuredConfig } from "./structured-config/parse";
 export { StructuredConfigShapeError } from "./structured-config/shape";
 export { normalizeDialect } from "./structured-config/dialect";
+export { buildNormalizedPromptFromConfig } from "./structured-config/normalized-prompt";
+export { buildDomainAnalysisFromConfig } from "./structured-config/domain-analysis";
+export {
+  inferContextTypeWithConfidence,
+  inferContextType,
+  buildClassificationFromConfig,
+} from "./structured-config/classification";
+export { buildContextMappingsFromConfig } from "./structured-config/context-mappings";
+export {
+  inferInboundPortType,
+  inferOutboundPortType,
+  deriveOutboundPortsFromConfig,
+} from "./structured-config/port-inference";
 
 export interface StructuredConfigGenerationCallbacks {
   onProgress?: (stage: number, durationMs: number) => void;
@@ -101,518 +119,6 @@ export type StructuredConfigInput = {
   rawConfig: string;
   options: Record<string, unknown>;
 };
-
-export function buildNormalizedPromptFromConfig(
-  config: StructuredConfig,
-): NormalizedPrompt {
-  // Gather technology hints from app responsibilities and deployment targets
-  const techHints = (config.apps ?? []).flatMap(
-    (app) => app.responsibilities ?? [],
-  );
-  const deploymentTargets = (config.apps ?? [])
-    .filter((app) => Boolean(app.deployment))
-    .map((app) => app.deployment as string);
-  const frameworks = (config.apps ?? [])
-    .filter((app) => Boolean(app.framework))
-    .map((app) => `${app.framework}${app.version ? ` ${app.version}` : ""}`);
-  const authSystems = (config.apps ?? [])
-    .filter((app) => Boolean(app.auth))
-    .map((app) => app.auth as string);
-
-  const platformTech = [...new Set([...frameworks, ...authSystems])].filter(
-    Boolean,
-  );
-
-  const runtimeConcerns = [
-    ...new Set([...techHints, ...deploymentTargets]),
-  ].filter(Boolean);
-
-  // Build intent from context responsibilities
-  const intentParts = config.bounded_contexts
-    .slice(0, 5)
-    .map((ctx) => ctx.responsibility ?? ctx.name);
-  const intent = config.project
-    ? `${config.project}: ${intentParts.join("; ")}`
-    : intentParts.join("; ");
-
-  return {
-    intent,
-    projectName: config.project,
-    explicitTechnologies: platformTech,
-    runtimeConcerns,
-    explicitPatterns: [],
-    ambiguities: [],
-    isStructuredConfig: true,
-  };
-}
-
-export function buildDomainAnalysisFromConfig(
-  config: StructuredConfig,
-): DomainAnalysis {
-  const aggregateRoots: AggregateRoot[] = [];
-  const entities: DomainEntity[] = [];
-  const valueObjects: DomainValueObject[] = [];
-  const domainEvents: DomainEvent[] = [];
-  const useCases: DomainAnalysis["useCases"] = [];
-
-  for (const ctx of config.bounded_contexts) {
-    const subdomain = ctx.name;
-
-    // Aggregates
-    for (const agg of ctx.aggregates ?? []) {
-      if (agg.root !== false) {
-        // root: true or root: undefined → treat as aggregate root
-        aggregateRoots.push({
-          name: agg.name,
-          subdomain,
-          identityFields: (agg.fields ?? [])
-            .filter((f) => f.key === true)
-            .map((f) => f.name),
-        });
-      } else {
-        // root: false → child entity
-        entities.push({
-          name: agg.name,
-          subdomain,
-          parentAggregate: agg.parent ?? subdomain,
-        });
-      }
-    }
-
-    // Value objects
-    for (const vo of ctx.value_objects ?? []) {
-      const rules: string[] = [];
-      if (vo.immutable) rules.push("immutable");
-      if (vo.generated) rules.push("system-generated");
-      if (vo.underlying === "enum" && vo.values) {
-        rules.push(`values: [${vo.values.join(", ")}]`);
-      }
-      if (vo.rules) rules.push(...vo.rules);
-      valueObjects.push({
-        name: vo.name,
-        subdomain,
-        rules: rules.join("; ") || undefined,
-      });
-    }
-
-    // Domain events published
-    for (const event of ctx.events_published ?? []) {
-      domainEvents.push({
-        name: event,
-        emitter: subdomain,
-        trigger: undefined,
-      });
-    }
-  }
-
-  // Use cases from the top-level use_cases map
-  const useCasesMap = config.use_cases ?? {};
-  for (const [contextName, ucs] of Object.entries(useCasesMap)) {
-    // Handle both single use case object and array of use cases
-    const ucArray = Array.isArray(ucs) ? ucs : [ucs];
-    for (const uc of ucArray) {
-      const actor = Array.isArray(uc.actor)
-        ? uc.actor.join(", ")
-        : (uc.actor ?? "system");
-      useCases.push({
-        name: uc.name,
-        subdomain: contextName,
-        actor,
-        commandName: uc.command,
-      });
-    }
-  }
-
-  return {
-    // Legacy fields for backward compat
-    verbs: useCases.map((uc) => uc.name),
-    nouns: config.bounded_contexts.map((ctx) => ctx.name),
-    subdomains: config.bounded_contexts.map((ctx) => ctx.name),
-    // New DDD fields
-    aggregateRoots,
-    entities,
-    valueObjects,
-    domainEvents,
-    useCases,
-  };
-}
-
-/**
- * Infer context type from the config.
- * Uses explicit type field if present, then name/responsibility heuristics.
- */
-const SUPPORTING_KEYWORDS = [
-  "notification",
-  "delivery",
-  "document",
-  "vault",
-  "storage",
-  "audit",
-  "logging",
-  "reporting",
-  "analytics",
-  "monitoring",
-];
-
-// Listed as "generic" DDD categories but mapped to `supporting` because
-// identity/auth/payment built in-house is a supporting capability, not
-// truly generic (off-the-shelf) for this codebase.
-const GENERIC_TO_SUPPORTING_KEYWORDS = [
-  "identity",
-  "auth",
-  "authentication",
-  "authorization",
-  "iam",
-  "payment",
-  "billing-gateway",
-  "email",
-];
-
-const SHARED_KERNEL_KEYWORDS = [
-  "shared kernel",
-  "shared-kernel",
-  "shared_kernel",
-  "cross-cutting",
-];
-
-export function inferContextTypeWithConfidence(ctx: StructuredConfigContext): {
-  type: AcceptedContext["type"];
-  confidence: number;
-} {
-  if ("type" in ctx && ctx.type) {
-    const declared = String(ctx.type).toLowerCase();
-    if (declared === "core") return { type: "core", confidence: 1.0 };
-    if (declared === "supporting")
-      return { type: "supporting", confidence: 1.0 };
-    if (declared === "generic") return { type: "generic", confidence: 1.0 };
-    if (declared === "shared-kernel" || declared === "shared_kernel")
-      return { type: "shared-kernel", confidence: 1.0 };
-  }
-
-  const resp = (ctx.responsibility ?? ctx.name).toLowerCase();
-  const name = ctx.name.toLowerCase();
-  const matches = (kws: string[]) =>
-    kws.some((kw) => name.includes(kw) || resp.includes(kw));
-
-  if (matches(SHARED_KERNEL_KEYWORDS)) {
-    return { type: "shared-kernel", confidence: 0.9 };
-  }
-  if (matches(GENERIC_TO_SUPPORTING_KEYWORDS)) {
-    return { type: "supporting", confidence: 0.7 };
-  }
-  if (matches(SUPPORTING_KEYWORDS)) {
-    return { type: "supporting", confidence: 0.8 };
-  }
-  return { type: "core", confidence: 0.4 };
-}
-
-export function inferContextType(
-  ctx: StructuredConfigContext,
-): AcceptedContext["type"] {
-  return inferContextTypeWithConfidence(ctx).type;
-}
-
-export function buildClassificationFromConfig(
-  config: StructuredConfig,
-  domainAnalysis: DomainAnalysis,
-): ClassificationResult {
-  const accepted: AcceptedContext[] = config.bounded_contexts.map((ctx) => {
-    const contextName = ctx.name;
-
-    // Aggregate roots belonging to this context
-    const normalCtxName = normalizeContextName(contextName);
-    const ctxAggregateRoots = (domainAnalysis.aggregateRoots ?? [])
-      .filter((ar) => normalizeContextName(ar.subdomain) === normalCtxName)
-      .map((ar) => ar.name);
-
-    // Use case names belonging to this context
-    const ctxUseCaseNames = (domainAnalysis.useCases ?? [])
-      .filter((uc) => normalizeContextName(uc.subdomain) === normalCtxName)
-      .map((uc) => uc.name);
-
-    // Events published by this context
-    const ctxEventsPublished = ctx.events_published ?? [];
-
-    // App-level adapter hints for this context
-    const ctxApp = config.apps?.find((a) => a.name === ctx.app);
-    const adapterHints = ctxApp?.responsibilities
-      ? `App responsibilities: ${ctxApp.responsibilities.join(", ")}`
-      : undefined;
-
-    const { type, confidence } = inferContextTypeWithConfidence(ctx);
-
-    return {
-      name: contextName,
-      type,
-      responsibility: ctx.responsibility ?? ctx.description ?? ctx.name,
-      reasoning:
-        ctx.responsibility ?? ctx.description ?? `Context: ${ctx.name}`,
-      aggregateRoots: ctxAggregateRoots,
-      useCaseNames: ctxUseCaseNames,
-      eventsPublished: ctxEventsPublished,
-      promotedFromUncertain: false,
-      needsTypeReview: confidence < 0.6,
-      // Non-standard underscore-prefixed field carried through for Stage 3/4 prompt enrichment
-      ...(adapterHints ? { _adapterHints: adapterHints } : {}),
-    } as AcceptedContext;
-  });
-
-  return { accepted, rejected: [], uncertain: [] };
-}
-
-export function buildContextMappingsFromConfig(
-  config: StructuredConfig,
-): ContextMappingEntry[] {
-  return (config.context_mappings ?? []).map((cm) => ({
-    upstream: cm.upstream,
-    downstream: cm.downstream,
-    // Accept the dialect aliases so relationship/port detail survives (and keeps
-    // same-pair mappings distinct instead of collapsing to duplicates).
-    pattern: cm.pattern ?? cm.relationship,
-    mechanism: cm.mechanism ?? cm.via,
-    notes: cm.notes,
-    events: cm.events,
-  }));
-}
-
-// ── Pre-defined port/adapter helpers (manifest-format import path) ──────────
-
-function ctxHasPreDefinedPorts(ctx: StructuredConfigContext): boolean {
-  const ports = ctx.layers?.application?.ports;
-  return !!(
-    (ports?.in && ports.in.length > 0) ||
-    (ports?.out && ports.out.length > 0)
-  );
-}
-
-function ctxHasPreDefinedAdapters(ctx: StructuredConfigContext): boolean {
-  return !!ctx.layers?.infrastructure?.adapters?.length;
-}
-
-/**
- * Shared-kernel contexts are type-only contracts; R09 forbids them owning ports
- * or adapters. Stage 3 already skips them, but an *imported* manifest can carry
- * pre-defined ports/adapters on a shared-kernel — those must not flow through
- * the manifest-format merge, or the assembled manifest contradicts its own
- * recognition (a "type-only" context that still owns SceneTypesCommandPort + a
- * repository adapter). Tolerant of the `shared_kernel` dialect spelling.
- */
-function ctxIsSharedKernel(ctx: StructuredConfigContext): boolean {
-  // `ctx.type` is import/LLM-derived and only typed `string` — guard the runtime
-  // shape so a malformed manifest (non-string type) can't throw on `.trim()` and
-  // abort generation. (coerceContextType isn't used here: it has the same
-  // unguarded `.trim()` and would miss the `shared_kernel` dialect spelling.)
-  return (
-    typeof ctx.type === "string" &&
-    ctx.type.trim().toLowerCase().replace(/_/g, "-") === "shared-kernel"
-  );
-}
-
-function lookupUseCases(
-  config: StructuredConfig,
-  contextName: string,
-): StructuredConfigUseCase[] {
-  if (!config.use_cases) return [];
-  if (config.use_cases[contextName]) return config.use_cases[contextName];
-
-  // Resolve all name aliases for this context (name + short field)
-  const normalTarget = normalizeContextName(contextName);
-  const ctxEntry = config.bounded_contexts.find(
-    (c) =>
-      normalizeContextName(c.name) === normalTarget ||
-      (c.short ? normalizeContextName(c.short) === normalTarget : false),
-  );
-
-  const nameCandidates = new Set<string>([contextName]);
-  if (ctxEntry) {
-    nameCandidates.add(ctxEntry.name);
-    if (ctxEntry.short) nameCandidates.add(ctxEntry.short);
-  }
-  const normalCandidates = new Set(
-    [...nameCandidates].map(normalizeContextName),
-  );
-
-  for (const [key, value] of Object.entries(config.use_cases)) {
-    if (
-      nameCandidates.has(key) ||
-      normalCandidates.has(normalizeContextName(key))
-    ) {
-      return value;
-    }
-  }
-  return [];
-}
-
-// Exported for direct unit testing: the Stage-7 manifest-repair re-validation
-// (B1a in docs/planning/stage7-repair-rca-and-remediation.md) rebuilds the port
-// map from a name-only manifest, so these name→type inferences become
-// load-bearing — an R03 "add a repository port" fix works only if a `…Repository`
-// name classifies as `repository` here.
-export function inferInboundPortType(name: string): InboundPortType {
-  const l = name.toLowerCase();
-  if (l.includes("event") || l.endsWith("eventport")) return "event";
-  if (
-    l.includes("query") ||
-    l.startsWith("get") ||
-    l.startsWith("find") ||
-    l.startsWith("list")
-  )
-    return "query";
-  return "command";
-}
-
-export function inferOutboundPortType(name: string): OutboundPortType {
-  const l = name.toLowerCase();
-  // "reposit" can't false-match "report"; the bare "repo" shorthand is matched
-  // only as a TRAILING token (…Repo / …RepoPort) so e.g. ReportPublisherPort
-  // classifies as a publisher, not a repository (PR #344 review).
-  if (l.includes("reposit") || /repo(port)?$/.test(l)) return "repository";
-  if (l.includes("publish")) return "publisher";
-  if (l.includes("notif")) return "notifier";
-  return "external-client";
-}
-
-/**
- * Deterministically derive outbound ports for a context from its source
- * config. Used when Stage 3 (LLM port mapping) fails for a context and the
- * fallback path takes over — without this, the context would be emitted
- * with no outbound ports at all (the empty array gets stripped by the YAML
- * serializer, leaving the architecture incomplete).
- *
- * Derivation rules:
- *   - Each aggregate root            → `{Root}RepositoryPort`
- *   - events_published (non-empty)   → `{FirstRootOrCtx}EventPublisherPort`
- *   - Channel-style enum value object (name contains "Channel", underlying
- *     is enum) → one `{Channel}NotifierPort` per enum value
- */
-export function deriveOutboundPortsFromConfig(
-  config: StructuredConfig,
-  contextName: string,
-): PortDefinition[] {
-  const ctx = config.bounded_contexts.find((c) => c.name === contextName);
-  if (!ctx) return [];
-
-  const ports: PortDefinition[] = [];
-
-  // 1. Repository ports — one per aggregate root.
-  const roots = (ctx.aggregates ?? []).filter((a) => a.root !== false);
-  for (const root of roots) {
-    ports.push({
-      name: `${root.name}RepositoryPort`,
-      type: "repository",
-      description: `Persistence for ${root.name} aggregate`,
-      forAggregate: root.name,
-    });
-  }
-
-  // 2. Publisher port — only if the context actually publishes events.
-  const publishedEvents = ctx.events_published ?? [];
-  if (publishedEvents.length > 0) {
-    const prefix = roots[0]?.name ?? contextName;
-    ports.push({
-      name: `${prefix}EventPublisherPort`,
-      type: "publisher",
-      description: `Publishes domain events: ${publishedEvents.join(", ")}`,
-    });
-  }
-
-  // 3. Channel notifier ports — for "delivery"-style contexts that declare
-  // a DeliveryChannel-like enum value object.
-  for (const vo of ctx.value_objects ?? []) {
-    const isChannelLike =
-      /channel/i.test(vo.name) &&
-      vo.underlying === "enum" &&
-      Array.isArray(vo.values) &&
-      vo.values.length > 0;
-    if (!isChannelLike) continue;
-    for (const channel of vo.values!) {
-      const pascal = channel
-        .split(/[_\s-]+/)
-        .filter(Boolean)
-        .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-        .join("");
-      ports.push({
-        name: `${pascal}NotifierPort`,
-        type: "notifier",
-        description: `${pascal} channel delivery`,
-      });
-    }
-  }
-
-  return ports;
-}
-
-function inferAdapterType(name: string): AdapterBinding["adapterType"] {
-  const l = name.toLowerCase();
-  if (l.includes("repo") || l.includes("reposit")) return "Repository";
-  if (l.includes("controller")) return "Controller";
-  if (l.includes("listener")) return "Listener";
-  if (l.includes("publisher")) return "Publisher";
-  if (l.includes("client")) return "HttpClient";
-  if (l.includes("notif")) return "Notifier";
-  return undefined;
-}
-
-function inferAdapterImplements(
-  adapterName: string,
-  portNames: string[],
-): string {
-  // Adapter names follow `{Tech?}{Context?}{PortConcept}{Controller|Listener?}Adapter`.
-  // The OUTBOUND type word (Repository/Publisher/Notifier/Client) is part of the
-  // PORT name too, so it must be KEPT; only a tech prefix, the inbound-only
-  // Controller/Listener qualifier, and the `Adapter` suffix are noise. Stripping
-  // the type word — as this once did — collapsed `AuditTrailNotifierAdapter` to
-  // "audittrail", which then greedily mis-matched `GetAuditTrailQueryPort`, and
-  // made `…RepositoryAdapter` stop matching `…RepositoryPort` once R12 prefixed a
-  // context name for uniqueness (phantom R04/R05 on adapters that are right there).
-  const core = adapterName
-    // Strip a leading infrastructure TECHNOLOGY that precedes the domain concept
-    // (`PostgresOrderRepositoryAdapter` → `OrderRepository`). NOT `Email` — it's a
-    // notification CHANNEL, so a bare `EmailNotifierAdapter` would collapse to
-    // "notifier" and tie across every `…NotifierPort` (order-dependent misbind);
-    // left intact it goes honestly unbound, while a real `EmailOrderNotifierAdapter`
-    // still binds `OrderNotifierPort` by containment below.
-    .replace(
-      /^(Postgres|Mysql|Redis|Rabbit(MQ)?|Mqtt|Express|Axios|Supabase|Stripe|Vercel|FlyIO)/i,
-      "",
-    )
-    .replace(/(Controller|Listener)?Adapter$/i, "")
-    .toLowerCase();
-  if (!core) return "";
-
-  // Longest-containment wins: the adapter core and a port's core (sans `Port`)
-  // must be one a substring of the other — this spans both the abbreviated shape
-  // (`StockAdapter` → `StockRepositoryPort`) and the R12-prefixed shape
-  // (`ReviewLifecycleMachineContextRepositoryAdapter` → `MachineContextRepositoryPort`).
-  // Among all matches we keep the LONGEST overlap, so a specific port beats an
-  // incidental short substring (e.g. `ExternalPipelineClientAdapter` binds
-  // `ExternalPipelineClientPort`, not the shorter inbound `PipelinePort`).
-  let best = "";
-  let bestOverlap = 0;
-  let bestExact = false;
-  for (const portName of portNames) {
-    const portCore = portName.replace(/Port$/i, "").toLowerCase();
-    if (!portCore) continue;
-    if (!core.includes(portCore) && !portCore.includes(core)) continue;
-    const overlap = Math.min(core.length, portCore.length);
-    const exact = portCore === core;
-    // Longer overlap wins; on a TIE, an exact match beats a longer *containing*
-    // port (e.g. `OrderRepositoryAdapter` → `OrderRepositoryPort`, not
-    // `OrderRepositoryExtendedPort`) so the pick isn't portNames-order-dependent.
-    if (
-      overlap > bestOverlap ||
-      (overlap === bestOverlap && exact && !bestExact)
-    ) {
-      best = portName;
-      bestOverlap = overlap;
-      bestExact = exact;
-    }
-  }
-  // No name match → leave UNBOUND ("") rather than misattributing: an empty
-  // implements is skipped by the R04/R05 count loop, so the unmatched port
-  // surfaces honestly as uncovered instead of hiding behind a wrong binding.
-  return best;
-}
 
 /** First line of an error, truncated — surfaces a previously-swallowed reason. */
 function summarizeError(e: unknown): string {
