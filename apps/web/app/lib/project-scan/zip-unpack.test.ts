@@ -343,8 +343,9 @@ describe("unpackZipToDir folder and listing limits", () => {
 
   it("counts the records of the listing before parsing it", async () => {
     const files = { "node_modules/a": "x", "node_modules/b": "x", c: "1" };
-    assertRefused(await unpackWith(files, { maxRecords: 2 }), "records");
-    const accepted = await unpackWith(files, { maxRecords: 3 });
+    // Four records: the zip also lists the folder `node_modules/`.
+    assertRefused(await unpackWith(files, { maxRecords: 3 }), "records");
+    const accepted = await unpackWith(files, { maxRecords: 4 });
     assert.equal(accepted.error, null);
   });
 

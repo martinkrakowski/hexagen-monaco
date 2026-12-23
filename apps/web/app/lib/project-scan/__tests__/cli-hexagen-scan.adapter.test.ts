@@ -378,7 +378,9 @@ describe("CliHexagenScanAdapter", () => {
       assert.equal(outcome.kind, "scanned");
       if (outcome.kind !== "scanned") throw new Error("not scanned");
       const sent = JSON.stringify(outcome.result);
-      assert.equal(sent.includes(path.basename(dir)), false, sent);
+      const workingFolder = path.basename(path.dirname(dir));
+      assert.match(workingFolder, /^hexagen-scan-/);
+      assert.equal(sent.includes(workingFolder), false, sent);
       assert.equal(sent.includes(scanWorkspaceBaseDir()), false, sent);
       assert.equal(sent.includes(ROOT), false, sent);
       return outcome.result;
