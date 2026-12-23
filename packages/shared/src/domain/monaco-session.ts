@@ -3,7 +3,7 @@
  * Holds runtime + persistable state for a single editing session.
  * Pure domain — no Monaco or framework references.
  *
- * Part of the shared kernel — imported by monaco-orchestration and web-driver.
+ * Part of the shared kernel — imported by web-driver.
  */
 export class MonacoSession {
   constructor(
