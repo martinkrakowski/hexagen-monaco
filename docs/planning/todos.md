@@ -44,7 +44,7 @@ What the plans checked on 2026-12-23 still leave open. A stamped plan's status l
 
 - [ ] [findings-store.md](./findings-store.md) — G5 (`hexagen findings`), G6 (MCP reader), G6b (web generation), G7 (`hexagen findings new`).
 - [ ] [gates-for-generated-projects.md](./gates-for-generated-projects.md) — G2 (`quality-gate`), G4 (`pr-reviewers`), G5 (their findings).
-- [ ] [pr-agent-review-replication.md](./pr-agent-review-replication.md) — R1 has not started: `.pr_agent.toml` sets no `patch_extra_lines_*` key. Gates G4 waits on R1 to R3.
+- [ ] [pr-agent-review-replication.md](./pr-agent-review-replication.md) — R1 is partly done: #1016 set the `patch_extra_lines_*` keys in `.pr_agent.toml` (10 before and after; the plan proposed 40 and 20). The plan records no replay of merged PRs. Gates G4 waits on R1 to R3.
 - [ ] [2026-11-28_ontology-package-plan.md](./2026-11-28_ontology-package-plan.md) — HXO30 (deferred until its trigger) and HXO32.
 - [ ] [2026-11-29_offline-discovery-inputs-plan.md](./2026-11-29_offline-discovery-inputs-plan.md) — readers for sample exports, documents and notes.
 - [ ] [2026-10-07_indexeddb-to-postgres-migration-plan.md](./2026-10-07_indexeddb-to-postgres-migration-plan.md) — governance threads on the server (step 4), and a decision on the legacy migration steps that #824 kept (step 7).
