@@ -3,6 +3,7 @@ import { guardMutation, readJsonBody } from "../../../../lib/request-guards";
 import { getPlatformStore } from "../../../../../lib/platform";
 import {
   AlreadyMemberError,
+  isOrgRole,
   type OrgRole,
 } from "../../../../../lib/platform/orgs-store";
 import {
@@ -127,16 +128,16 @@ export async function POST(
     );
   }
 
-  // H1.3/D-A2: exactly two roles. An unrecognised value is rejected here
+  // An unrecognised value is rejected here
   // rather than defaulted, because defaulting an unknown role to `member`
   // would silently under-grant and defaulting it to `owner` would silently
   // over-grant.
   const role = typeof body.role === "string" ? body.role : "";
-  if (role !== "owner" && role !== "member") {
+  if (!isOrgRole(role)) {
     return NextResponse.json(
       {
         error: "validation",
-        message: "role must be 'owner' or 'member'.",
+        message: "role must be 'owner', 'workspace_admin' or 'member'.",
         statusCode: 400,
       },
       { status: 400 },

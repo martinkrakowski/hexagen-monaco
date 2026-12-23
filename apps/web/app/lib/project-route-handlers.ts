@@ -205,7 +205,7 @@ export async function handleProjectCreate(
   const store = getPlatformStore();
   const created = await store
     .projectsFor(tenant.tenantId)
-    .createProjectRecord(parsedProject.project);
+    .createProjectRecord(parsedProject.project, tenant.userId);
   if (!created.success) {
     const status = created.error.kind === "Conflict" ? 409 : 500;
     return NextResponse.json(
@@ -348,7 +348,10 @@ export async function handleProjectPut(
         { status: 404 },
       );
     }
-    const created = await port.createProjectRecord(parsedProject.project);
+    const created = await port.createProjectRecord(
+      parsedProject.project,
+      access.actorUserId,
+    );
     if (!created.success) {
       return persistenceError(created.error.kind, created.error.message);
     }
