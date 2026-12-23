@@ -2,7 +2,7 @@
 /// <reference types='node' />
 import * as fsPromises from "fs/promises";
 import * as fs from "fs";
-import { Project } from "ts-morph";
+import { Project, type SourceFile } from "ts-morph";
 import path from "node:path";
 import { createConsoleLogger } from "./logger.js";
 import {
@@ -67,6 +67,7 @@ import { loadOptionalYamlConfig } from "./optional-yaml-config.js";
 import {
   checkCrossLayerRelativeImport,
   checkNodeBuiltinInLayer,
+  checkNpmPackageInApplication,
   checkNpmPackageInDomain,
   DEFAULT_LAYER_NAMES,
   resolveFileHexagonalLayer,
@@ -463,6 +464,10 @@ const ENFORCE_CONTEXT_DECLARATIONS = contextDeclarationsEnforced(linterConfig);
 /** Opt-in, same shape: see `import_forms` in LinterConfig. */
 const ENFORCE_IMPORT_FORMS = linterConfig.import_forms?.enforce === true;
 
+/** Opt-in, same shape: see `application_packages` in LinterConfig. */
+const ENFORCE_APPLICATION_PACKAGES =
+  linterConfig.application_packages?.enforce === true;
+
 const layoutLoad = await loadLayoutConfig(LAYOUT_PATH, readUtf8);
 let layout: LayoutConfig | undefined;
 switch (layoutLoad.kind) {
@@ -619,14 +624,14 @@ function countsAsContextExportSource(filePath: string): boolean {
  * A co-located test file — `thing.test.ts` / `thing.spec.ts` (or `.tsx`) —
  * sitting NEXT TO the code it tests, rather than under `__tests__/`.
  *
- * `node-builtin-in-layer` and `npm-package-in-domain` do not apply to such a
+ * `node-builtin-in-layer` and the two npm-package rules do not apply to such a
  * file: a unit test's `import { it } from "vitest"` and `import assert from
  * "node:assert/strict"` are the harness, not a domain dependency on I/O or a
- * third-party package. Since 0.11.0 the two rules flagged every one of them,
+ * third-party package. Since 0.11.0 the first two rules flagged every one of them,
  * so a project that keeps tests beside the code collected a finding per test
  * file — a verdict no changelog line, ADR or test ever asked for.
  *
- * The exemption is deliberately EXACTLY those two rules, and it is NOT the
+ * The exemption is deliberately EXACTLY those rules, and it is NOT the
  * `isTestDoubleOrTest` skip: that one silences every import check in the
  * file, which would also drop cross-package, layer-import and subpath
  * findings from co-located tests. A test file is still held to those.
@@ -634,6 +639,19 @@ function countsAsContextExportSource(filePath: string): boolean {
 function isColocatedTestFile(filePath: string): boolean {
   const posix = filePath.split(path.sep).join("/");
   return /\.(test|spec)\.tsx?$/.test(posix);
+}
+
+/**
+ * A source file of this project, so a specifier that resolves to it (a
+ * `tsconfig` path alias such as `@/lib/x`) names no npm package. A declaration
+ * file may only describe a package, so it does not count.
+ */
+function isProjectSource(file: SourceFile | undefined): boolean {
+  return (
+    file !== undefined &&
+    !file.isDeclarationFile() &&
+    !file.getFilePath().includes("/node_modules/")
+  );
 }
 
 function isTestDoubleOrTest(filePath: string): boolean {
@@ -1128,9 +1146,10 @@ function checkArchitecturalIntegrity(): {
             return;
           }
 
-          // AUD-011 hole 2, application half. (Hole 3 — npm packages — is
-          // domain-only by ADR-0054 §2c: application is the composition seam.)
-          const builtin = isColocatedTestFile(filePath)
+          // AUD-011 hole 2, application half. Hole 3 — npm packages — is
+          // opt-in here: ADR-0054 §2c leaves them to the application layer.
+          const isColocatedTest = isColocatedTestFile(filePath);
+          const builtin = isColocatedTest
             ? undefined
             : checkNodeBuiltinInLayer("application", moduleSpecifier);
           if (builtin) {
@@ -1138,6 +1157,23 @@ function checkArchitecturalIntegrity(): {
           }
 
           const sourceFile = target();
+          if (
+            ENFORCE_APPLICATION_PACKAGES &&
+            !isColocatedTest &&
+            !scopedImport &&
+            !unscopedImport &&
+            !isProjectSource(sourceFile)
+          ) {
+            const npmPackage = checkNpmPackageInApplication({
+              moduleSpecifier,
+              contextName: moduleName,
+              scope: SCOPE,
+              allowlist: linterConfig.application_package_allowlist,
+            });
+            if (npmPackage) {
+              report(applicationFinding(npmPackage.detail, npmPackage.rule));
+            }
+          }
           if (sourceFile) {
             const importPath = sourceFile.getFilePath();
             const isAllowed =
@@ -1684,7 +1720,9 @@ async function reportAndExit(
   // Never claim a check that did not run (RCA #8). The declaration rule is
   // opt-in, so it is named only when linter-config.yaml turned it on.
   logger.info(
-    "Architecture is compliant. Checked: cross-context imports (manifest depends_on + shared-kernel types + linter-config), layer rules (incl. cross-layer relative imports, node builtins in domain/application, npm packages in domain), subpath conventions, server markers, required communication, in-port unknown check" +
+    "Architecture is compliant. Checked: cross-context imports (manifest depends_on + shared-kernel types + linter-config), layer rules (incl. cross-layer relative imports, node builtins in domain/application, npm packages in domain" +
+      (ENFORCE_APPLICATION_PACKAGES ? " and application" : "") +
+      "), subpath conventions, server markers, required communication, in-port unknown check" +
       (ENFORCE_CONTEXT_DECLARATIONS
         ? ", context-declaration accuracy (declared ports/adapters name an exported symbol)."
         : "."),

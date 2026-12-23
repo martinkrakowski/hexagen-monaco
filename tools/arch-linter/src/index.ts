@@ -57,6 +57,8 @@ export {
 export type {
   LayerPurityRule,
   LayerPurityViolation,
+  ApplicationPackageAllowlistEntry,
+  ApplicationPackageInput,
   DomainPackageAllowlistEntry,
   CrossLayerRelativeInput,
   DomainPackageInput,
@@ -66,6 +68,7 @@ export {
   DEFAULT_LAYER_NAMES,
   checkCrossLayerRelativeImport,
   checkNodeBuiltinInLayer,
+  checkNpmPackageInApplication,
   checkNpmPackageInDomain,
   detectLayer,
   resolveFileHexagonalLayer,

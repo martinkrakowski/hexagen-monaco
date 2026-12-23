@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import {
   checkCrossLayerRelativeImport,
   checkNodeBuiltinInLayer,
+  checkNpmPackageInApplication,
   checkNpmPackageInDomain,
   detectLayer,
   isDomainPackageAllowed,
@@ -319,6 +320,40 @@ describe("checkNpmPackageInDomain", () => {
         spec,
       );
     }
+  });
+});
+
+describe("checkNpmPackageInApplication", () => {
+  const base = { contextName: "billing", scope: SCOPE };
+
+  it("flags a package, and names the application layer's fix", () => {
+    const v = checkNpmPackageInApplication({
+      ...base,
+      moduleSpecifier: "@octokit/rest/dist/index.js",
+    });
+    assert.equal(v?.rule, "npm-package-in-application");
+    assert.match(v!.detail, /npm package '@octokit\/rest'/);
+    assert.match(v!.detail, /application\/ports\/out/);
+  });
+
+  it("skips granted packages, workspace packages, builtins and relative imports", () => {
+    const allowlist = [
+      { package: "billing", allowed_packages: ["js-yaml"] },
+      { package: "*", allowed_packages: ["zod"] },
+      { package: "shipping", allowed_packages: ["jsonrepair"] },
+    ];
+    const flagged = [
+      "js-yaml/dist/js-yaml.mjs",
+      "zod",
+      "@acme/shared/server",
+      "node:fs",
+      "fs",
+      "./x.js",
+      "jsonrepair",
+    ].filter((moduleSpecifier) =>
+      checkNpmPackageInApplication({ ...base, moduleSpecifier, allowlist }),
+    );
+    assert.deepEqual(flagged, ["jsonrepair"]);
   });
 });
 
