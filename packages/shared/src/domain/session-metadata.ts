@@ -2,7 +2,7 @@
  * Lightweight metadata for session listing / picker.
  * Does NOT include full editor model content.
  *
- * Part of the shared kernel — imported by monaco-orchestration and web-driver.
+ * Part of the shared kernel — imported by web-driver.
  */
 export interface SessionMetadata {
   sessionId: string;

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readCappedForm } from "@/lib/capped-body";
 import { guardMutation } from "@/lib/request-guards";
 import {
   openScanQuota,
@@ -48,104 +49,6 @@ function isUploadedFile(value: FormDataEntryValue | null): value is File {
   );
 }
 
-/**
- * Reject oversized bodies *before* `formData()` materializes the multipart
- * payload. Content-Length can be omitted (chunked); the per-part size checks
- * below still apply after parse. A present, non-numeric header is 400.
- */
-function rejectOversizedRequest(request: NextRequest): NextResponse | null {
-  const raw = request.headers.get("content-length");
-  if (raw === null) return null;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    return NextResponse.json(
-      { error: "Invalid Content-Length" },
-      { status: 400 },
-    );
-  }
-  if (Number(trimmed) > MAX_HANDOFF_REQUEST_BYTES) {
-    return NextResponse.json(
-      {
-        error: `Request body is too large (exceeds ${MAX_HANDOFF_REQUEST_BYTES.toLocaleString()} bytes)`,
-      },
-      { status: 413 },
-    );
-  }
-  return null;
-}
-
-/**
- * Read the request body, aborting once it exceeds MAX_HANDOFF_REQUEST_BYTES.
- *
- * Exists because Content-Length cannot be trusted as the size guard: it is
- * client-supplied, and a chunked request omits it altogether, in which case
- * `rejectOversizedRequest` above returns null and every downstream size check
- * happens only after `formData()` has already materialized the payload. A
- * Next.js route handler has no default body limit, so that was a
- * straightforward memory/CPU exhaustion path.
- *
- * Counts as it reads and stops at the cap, so peak memory is bounded by the
- * limit rather than by what the client claims or sends.
- */
-async function readCappedBody(
-  request: NextRequest,
-): Promise<
-  { ok: true; body: ArrayBuffer | null } | { ok: false; response: NextResponse }
-> {
-  const tooLarge = () => ({
-    ok: false as const,
-    response: NextResponse.json(
-      {
-        error: `Request body is too large (exceeds ${MAX_HANDOFF_REQUEST_BYTES.toLocaleString()} bytes)`,
-      },
-      { status: 413 },
-    ),
-  });
-
-  const stream = request.body;
-  // No readable stream means there is nothing to meter -- the runtime has
-  // already materialized the body (or there is none). Signal that by returning
-  // null so the caller falls back to request.formData() rather than
-  // reconstructing an empty body and turning every such request into a 400.
-  if (stream === null) return { ok: true, body: null };
-
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > MAX_HANDOFF_REQUEST_BYTES) {
-        await reader.cancel().catch(() => {});
-        return tooLarge();
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "Could not read the request body" },
-        { status: 400 },
-      ),
-    };
-  }
-
-  // Allocated as an ArrayBuffer so it is a valid BodyInit for the Response
-  // reconstruction at the call site.
-  const buffer = new ArrayBuffer(total);
-  const body = new Uint8Array(buffer);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, body: buffer };
-}
-
 function isZipFile(file: File): boolean {
   const name = file.name.toLowerCase();
   if (name.endsWith(".zip")) return true;
@@ -192,33 +95,30 @@ async function handleHandoffRequest(
   const exhausted = quota.precheck();
   if (exhausted) return exhausted;
 
-  const oversized = rejectOversizedRequest(request);
-  if (oversized) return oversized;
-
-  // Content-Length is a fast path, not the guard. It is client-supplied and
-  // omitted entirely under chunked transfer-encoding, so relying on it alone
-  // left `formData()` free to buffer an unbounded body -- the per-part checks
-  // further down only run AFTER the whole payload is already in memory.
-  // Reading through a byte counter bounds memory before any parsing happens.
-  const capped = await readCappedBody(request);
-  if (!capped.ok) return capped.response;
-
-  let form: FormData;
-  try {
-    form =
-      capped.body === null
-        ? await request.formData()
-        : await new Response(capped.body, {
-            headers: {
-              "content-type": request.headers.get("content-type") ?? "",
-            },
-          }).formData();
-  } catch {
+  // Content-Length is supplied by the client and may be absent, so the bytes are
+  // also counted while they are read. The per-part limits are checked below.
+  const read = await readCappedForm(request, MAX_HANDOFF_REQUEST_BYTES);
+  if (read.kind === "too-large") {
+    return NextResponse.json(
+      {
+        error: `Request body is too large (exceeds ${MAX_HANDOFF_REQUEST_BYTES.toLocaleString()} bytes)`,
+      },
+      { status: 413 },
+    );
+  }
+  if (read.kind === "unreadable") {
+    return NextResponse.json(
+      { error: "Could not read the request body" },
+      { status: 400 },
+    );
+  }
+  if (read.kind === "not-a-form") {
     return NextResponse.json(
       { error: "Request body must be multipart form data" },
       { status: 400 },
     );
   }
+  const form = read.form;
 
   const nameField = form.get("name");
   const projectName = typeof nameField === "string" ? nameField.trim() : "";

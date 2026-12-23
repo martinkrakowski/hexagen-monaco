@@ -32,7 +32,6 @@
     { "path": "./packages/mcp-server" },
     { "path": "./packages/messaging" },
     { "path": "./packages/model-settings" },
-    { "path": "./packages/monaco-orchestration" },
     { "path": "./packages/ontology" },
     { "path": "./packages/persistence" },
     { "path": "./packages/project-configuration" },

@@ -22,6 +22,21 @@ import { WorkspaceConfigSchema } from "../../domain/model/workspace-config/works
 
 export { isIndexManifest };
 
+/** Far above any real manifest or context file. */
+const MAX_MANIFEST_FILE_BYTES = 32 * 1024 * 1024;
+
+/** Reads a regular file up to the limit; a missing one fails with `ENOENT`. */
+async function readManifestFile(filePath: string): Promise<string> {
+  const info = await fs.stat(filePath);
+  if (!info.isFile()) throw new Error(`Not a regular file: ${filePath}`);
+  if (info.size > MAX_MANIFEST_FILE_BYTES) {
+    throw new Error(
+      `Larger than ${MAX_MANIFEST_FILE_BYTES} bytes: ${filePath}`,
+    );
+  }
+  return fs.readFile(filePath, "utf-8");
+}
+
 function assertPathWithinArchitecture(
   workspaceRoot: string,
   relativePath: string,
@@ -97,7 +112,7 @@ export async function mergeSplitManifest(
   workspaceRoot: string,
   manifestPath: string,
 ): Promise<Manifest> {
-  const content = await fs.readFile(manifestPath, "utf-8");
+  const content = await readManifestFile(manifestPath);
   const parsed = yaml.load(content);
 
   if (parsed == null) {
@@ -190,7 +205,7 @@ export async function mergeSplitManifest(
 
     let sideCarContent: string;
     try {
-      sideCarContent = await fs.readFile(sideCarPath, "utf-8");
+      sideCarContent = await readManifestFile(sideCarPath);
     } catch (err) {
       if (err instanceof Error && "code" in err && err.code === "ENOENT") {
         throw new Error(`Workspace config file not found: ${sideCarPath}`);
@@ -239,7 +254,7 @@ export async function mergeSplitManifest(
 
     let contextContent: string;
     try {
-      contextContent = await fs.readFile(contextFilePath, "utf-8");
+      contextContent = await readManifestFile(contextFilePath);
     } catch (err) {
       if (err instanceof Error && "code" in err && err.code === "ENOENT") {
         throw new Error(`Context file not found: ${contextFilePath}`);
@@ -299,7 +314,7 @@ export async function mergeSplitManifest(
 
     let appContent: string;
     try {
-      appContent = await fs.readFile(appFilePath, "utf-8");
+      appContent = await readManifestFile(appFilePath);
     } catch (err) {
       if (err instanceof Error && "code" in err && err.code === "ENOENT") {
         throw new Error(`App file not found: ${appFilePath}`);
