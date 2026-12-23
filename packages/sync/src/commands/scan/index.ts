@@ -404,7 +404,8 @@ export function invokeHexagenLint(
   // `--ratchet` is the documented public name for baseline mode (the linter
   // ratchets whenever a baseline exists), and mirrors createSpawnLintCollector's
   // argv so the repo's two callers of this contract stay identical.
-  const lintArgs = ["--root", root, "--json", "--ratchet"];
+  // `--contained`: the tree may be foreign, so only its own files are read.
+  const lintArgs = ["--root", root, "--json", "--ratchet", "--contained"];
   const result = spawnSync(process.execPath, [bin, ...lintArgs], {
     cwd: root,
     stdio: ["ignore", "pipe", "inherit"],
