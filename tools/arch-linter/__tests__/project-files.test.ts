@@ -47,7 +47,9 @@ async function loaded(
   });
   return project
     .getSourceFiles()
-    .map((file) => path.relative(base, file.getFilePath()))
+    .map((file) =>
+      path.relative(base, file.getFilePath()).split(path.sep).join("/"),
+    )
     .sort();
 }
 
