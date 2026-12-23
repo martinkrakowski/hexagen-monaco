@@ -6,3 +6,4 @@ export { WorkspaceTemplateSummary } from "./WorkspaceTemplateSummary";
 export { AddOnsSummary } from "./AddOnsSummary";
 export { ExportActions } from "./ExportActions";
 export { GenerateConfirmDialog } from "./GenerateConfirmDialog";
+export { SaveCopyDialog } from "./SaveCopyDialog";
