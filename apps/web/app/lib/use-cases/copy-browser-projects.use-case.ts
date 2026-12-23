@@ -18,10 +18,15 @@ export interface BrowserProjectsSource {
 /** The signed-in user's own list on the server, without a browser cache. */
 export interface AccountProjects extends Pick<
   SavedProjectsPersistencePort,
-  "loadProjects" | "createProjectRecord"
+  "loadProjects"
 > {
   currentOwnerId(): string | null;
 }
+
+/** Creates in the list of the named account, whoever is signed in by then. */
+export type ProjectsOfAccount = (
+  ownerId: string,
+) => Pick<SavedProjectsPersistencePort, "createProjectRecord">;
 
 export interface AccountWorkspaces {
   write(
@@ -52,6 +57,7 @@ export class CopyBrowserProjectsUseCase {
   constructor(
     private readonly browser: BrowserProjectsSource,
     private readonly account: AccountProjects,
+    private readonly projectsOf: ProjectsOfAccount,
     private readonly workspaces: AccountWorkspaces,
   ) {}
 
@@ -77,18 +83,20 @@ export class CopyBrowserProjectsUseCase {
     return projects.length > 0 ? { ownerId, projects } : null;
   }
 
-  /** Copies the offered projects; returns those that could not be copied. */
+  /**
+   * Copies the offered projects; returns those that could not be copied. Each
+   * stays noted as remaining until it and its workspace are copied, so a page
+   * that closes halfway offers the rest again.
+   */
   async copy(offer: BrowserProjectsOffer): Promise<readonly SavedProject[]> {
-    const failed: SavedProject[] = [];
+    let remaining = [...offer.projects];
+    this.saveRemaining(offer.ownerId, remaining);
     for (const project of offer.projects) {
-      if (!(await this.copyOne(offer.ownerId, project))) failed.push(project);
+      if (!(await this.copyOne(offer.ownerId, project))) continue;
+      remaining = remaining.filter((other) => other.id !== project.id);
+      this.saveRemaining(offer.ownerId, remaining);
     }
-    this.browser.saveAnswer({
-      ...this.browser.loadAnswer(),
-      copiedBy: offer.ownerId,
-      remaining: failed.map((project) => project.id),
-    });
-    return failed;
+    return remaining;
   }
 
   /** Remembers, for this account in this browser, not to ask again. */
@@ -100,13 +108,23 @@ export class CopyBrowserProjectsUseCase {
     });
   }
 
+  private saveRemaining(
+    ownerId: string,
+    remaining: readonly SavedProject[],
+  ): void {
+    this.browser.saveAnswer({
+      ...this.browser.loadAnswer(),
+      copiedBy: ownerId,
+      remaining: remaining.map((project) => project.id),
+    });
+  }
+
   private async copyOne(
     ownerId: string,
     project: SavedProject,
   ): Promise<boolean> {
-    if (!isPresent(await this.account.createProjectRecord(project))) {
-      return false;
-    }
+    const created = await this.projectsOf(ownerId).createProjectRecord(project);
+    if (!isPresent(created)) return false;
     const workspace = this.browser.loadWorkspace(project.id);
     if (workspace === null) return true;
     const written = await this.workspaces.write(

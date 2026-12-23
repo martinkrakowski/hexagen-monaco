@@ -84,7 +84,8 @@ async function fakeFetch(
     const list = [...projects.values()];
     return answer({ projects: list, initialized: true, ownerId: user });
   }
-  if (pathname === "/api/projects" && method === "POST") {
+  const own = ["/api/projects", `/api/tenants/${user}/projects`];
+  if (own.includes(pathname) && method === "POST") {
     if (projects.has(body.id)) return answer({}, 409);
     projects.set(body.id, body);
     return answer(body, 201);
@@ -97,7 +98,8 @@ async function fakeFetch(
     workspaces.set(id, body.payload);
     return answer({}, 201);
   }
-  return answer({}, 404);
+  // Another user's tenant.
+  return answer({}, pathname.startsWith("/api/tenants/") ? 403 : 404);
 }
 
 async function start() {
@@ -176,7 +178,7 @@ describe("copying projects of an earlier version to the account", () => {
     expect(await copier.copy(offer)).toEqual([]);
 
     expect(writes).toEqual([
-      "POST /api/projects",
+      "POST /api/tenants/alice/projects",
       `PUT /api/tenants/alice/documents/workspace/${LOCAL}`,
     ]);
     expect(projects.get(LOCAL)?.name).toBe("local only");
@@ -221,7 +223,7 @@ describe("copying projects of an earlier version to the account", () => {
     expectBrowserUnchanged();
   });
 
-  it.each(["/api/projects", "/documents/"])(
+  it.each(["/projects", "/documents/"])(
     "offers again what could not be copied (%s)",
     async (path) => {
       broken = path;
@@ -236,6 +238,42 @@ describe("copying projects of an earlier version to the account", () => {
       expect(projects.has(LOCAL) && workspaces.has(LOCAL)).toBe(true);
     },
   );
+
+  it("offers a project again when the page closes before its workspace is sent", async () => {
+    const { copier, offer } = await offered();
+    let workspaceAsked = () => {};
+    const reached = new Promise<void>((resolve) => (workspaceAsked = resolve));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (!String(input).includes("/documents/")) {
+          return fakeFetch(input, init);
+        }
+        workspaceAsked();
+        return new Promise<Response>(() => {}); // the page is gone
+      }),
+    );
+    void copier.copy(offer);
+    await reached;
+    expect(projects.has(LOCAL)).toBe(true);
+
+    vi.stubGlobal("fetch", vi.fn(fakeFetch));
+    const second = await offered();
+    expect(second.offer.projects.map((p) => p.id)).toEqual([LOCAL]);
+    expect(await second.copier.copy(second.offer)).toEqual([]);
+    expect(workspaces.get(LOCAL)).toEqual(workspace);
+  });
+
+  it("copies nothing to another account that signed in after the question", async () => {
+    const { copier, offer } = await offered();
+    user = "bob";
+
+    const failed = await copier.copy(offer);
+
+    expect(failed.map((p) => p.id)).toEqual([LOCAL]);
+    expect(projects.has(LOCAL)).toBe(false);
+    expect(workspaces.size).toBe(0);
+  });
 
   it("asks nothing when nobody is signed in", async () => {
     user = null;

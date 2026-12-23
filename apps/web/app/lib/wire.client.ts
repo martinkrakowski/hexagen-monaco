@@ -427,6 +427,7 @@ export const getCopyBrowserProjects = () =>
   new CopyBrowserProjectsUseCase(
     new BrowserProjectsAdapter(getLogger()),
     new HttpSavedProjectsAdapter(undefined, () => null),
+    (ownerId) => new HttpSavedProjectsAdapter(undefined, () => ownerId),
     new HttpEditorWorkspaceAdapter(),
   );
 
