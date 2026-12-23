@@ -97,12 +97,17 @@ npx hexagen ontology generate             # write schema.ts, contracts.ts and rl
   replaces it. No file is ever deleted.
 - Keep `out_dir` out of your formatter (for example in `.prettierignore`): a
   reformatted file no longer matches the generated one and is written again.
+- The command reads a manifest of at most 4 MiB, counting the context, app and
+  workspace-config files it points to, and an ontology of at most 256 KiB.
+- After each write the command checks that the file is in `out_dir` with the
+  generated content. Do not move or replace `out_dir` while it runs.
 - `hexagen sync` does not generate these files; `hexagen sync --check` checks
   them (below).
 
 Exit codes: `0` done, `1` an existing file was refused, `2` could not run (no
-`ontology` key, a refused path, or an ontology that does not validate; the
-message carries the reason's code).
+`ontology` key, a refused path, a file over its limit, a file that failed the
+check after its write, or an ontology that does not validate, whose message
+carries the reason's code).
 
 With the `ontology` key, `hexagen sync --check` also compares the generated files
 with what the source generates now. A missing or changed file is drift: exit 1,

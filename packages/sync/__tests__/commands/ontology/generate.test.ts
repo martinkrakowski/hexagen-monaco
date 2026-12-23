@@ -5,10 +5,15 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderOntologyGenerate } from "../../../src/commands/ontology/index.js";
 import { runOntologyGenerate } from "../../../src/commands/ontology/generate.js";
+import { MAX_MANIFEST_BYTES } from "../../../src/commands/ontology/manifest-size.js";
 
-// The real writers, with a hook that runs between the check and the write.
+// The real writers, with hooks before the write, between the writer's last
+// check and the step that puts the file in place, and after the write.
+type Hook = (() => Promise<void>) | undefined;
 const race = vi.hoisted(() => ({
-  before: undefined as (() => Promise<void>) | undefined,
+  before: undefined as Hook,
+  gap: undefined as Hook,
+  after: undefined as Hook,
 }));
 vi.mock("../../../src/commands/shared/sidecar-write.js", async (original) => {
   const real =
@@ -17,9 +22,15 @@ vi.mock("../../../src/commands/shared/sidecar-write.js", async (original) => {
     >();
   const raced =
     (write: typeof real.writeFileReplace): typeof real.writeFileReplace =>
-    async (...args) => {
+    async (target, text, guard) => {
       await race.before?.();
-      return write(...args);
+      let checks = 0;
+      await write(target, text, async () => {
+        await guard?.();
+        checks += 1;
+        if (checks === 2) await race.gap?.();
+      });
+      await race.after?.();
     };
   return {
     ...real,
@@ -76,7 +87,7 @@ const list = (rel: string): Promise<string[] | null> =>
   );
 
 beforeEach(async () => {
-  race.before = undefined;
+  race.before = race.gap = race.after = undefined;
   base = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-ontology-")),
   );
@@ -248,6 +259,113 @@ describe("a change between the check and the write", () => {
       expect(await fs.readdir(outside)).toEqual([]);
     },
   );
+});
+
+describe("the check after each write", () => {
+  it.each(["create", "update"])(
+    "reports an out_dir swapped for a link just before a %s",
+    async (action) => {
+      const moved = path.join(base, "moved");
+      if (action === "update") {
+        await runOntologyGenerate({ root });
+        await fs.appendFile(path.join(root, OUT, "contracts.ts"), "// stale\n");
+      }
+      // Moved, not removed: the writer's temp file is still found by its path.
+      race.gap = async () => {
+        await fs.rename(path.join(root, OUT), moved);
+        await fs.symlink(moved, path.join(root, OUT), "junction");
+      };
+      const outcome = await runOntologyGenerate({ root });
+      expect(outcome).toEqual({
+        exitCode: 2,
+        files: [],
+        refused: [],
+        reason: `${OUT}/contracts.ts failed the check after it was written: ${OUT} is a symbolic link`,
+      });
+    },
+  );
+
+  it.each([
+    [
+      "holds other content",
+      () => put(`${OUT}/contracts.ts`, "export const mine = 1;\n"),
+      "does not hold the generated content",
+    ],
+    ["is gone", () => fs.rm(path.join(root, OUT, "contracts.ts")), "ENOENT"],
+    [
+      "became a folder",
+      async () => {
+        await fs.rm(path.join(root, OUT, "contracts.ts"));
+        await fs.mkdir(path.join(root, OUT, "contracts.ts"));
+      },
+      "is not a readable regular file",
+    ],
+  ])("stops when the file %s", async (_name, change, why) => {
+    race.after = change;
+    const outcome = await runOntologyGenerate({ root });
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.files).toEqual([]);
+    expect(outcome.reason).toContain(`${OUT}/contracts.ts failed the check`);
+    expect(outcome.reason).toContain(why);
+    expect(await list(OUT)).not.toContain("rls.sql");
+  });
+});
+
+describe("the size of the manifest", () => {
+  const FLAT = manifest(key(".architecture/ontology.yaml", OUT));
+  const INDEX = `version: "2.0"\ndescription: Acme\n${FLAT}`.replace(
+    /bounded_contexts:[^]*$/,
+    "bounded_contexts:\n  - name: intake\n    file: contexts/intake.yaml\n",
+  );
+  const CONTEXT = "name: intake\ntype: core\ndescription: Intake\n";
+  /** `text` with a trailing comment that makes it `bytes` long. */
+  const padded = (text: string, bytes: number): string =>
+    `${text}#${"x".repeat(bytes - text.length - 1)}`;
+
+  it("accepts a manifest at the limit and refuses one byte more", async () => {
+    await put(".architecture/manifest.yaml", padded(FLAT, MAX_MANIFEST_BYTES));
+    expect((await runOntologyGenerate({ root })).exitCode).toBe(0);
+
+    await fs.appendFile(path.join(root, ".architecture/manifest.yaml"), "x");
+    const outcome = await runOntologyGenerate({ root });
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.reason).toBe(
+      "the manifest is too large: 4194305 bytes up to and including .architecture/manifest.yaml, the limit is 4194304",
+    );
+  });
+
+  it("does not parse a manifest above the limit", async () => {
+    await put(
+      ".architecture/manifest.yaml",
+      padded("a: [ # ", MAX_MANIFEST_BYTES + 1),
+    );
+    const outcome = await runOntologyGenerate({ root });
+    expect(outcome.reason).toContain("the manifest is too large");
+  });
+
+  it("counts the files an index manifest points to", async () => {
+    const room = MAX_MANIFEST_BYTES - INDEX.length;
+    await put(".architecture/manifest.yaml", INDEX);
+    await put(".architecture/contexts/intake.yaml", padded(CONTEXT, room));
+    expect((await runOntologyGenerate({ root })).exitCode).toBe(0);
+
+    await fs.appendFile(
+      path.join(root, ".architecture/contexts/intake.yaml"),
+      "x",
+    );
+    const outcome = await runOntologyGenerate({ root });
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.reason).toContain(
+      "up to and including .architecture/contexts/intake.yaml",
+    );
+  });
+
+  it("leaves a missing context file to the manifest loader", async () => {
+    await put(".architecture/manifest.yaml", INDEX);
+    const outcome = await runOntologyGenerate({ root });
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.reason).toContain("Context file not found");
+  });
 });
 
 describe("paths in the ontology key", () => {
