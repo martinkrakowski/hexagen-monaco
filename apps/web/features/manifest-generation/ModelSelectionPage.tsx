@@ -19,6 +19,7 @@ import { ModelProgressCard } from "@/ModelProgressCard";
 import type { LocalLLMContext } from "../../lib/llm-interfaces";
 import type { DomainModelId } from "../../lib/llm-interfaces";
 import type { LLMEngineStatus, ModelMetadata } from "@hexagen/local-llm";
+import { safeRelativePath } from "../../app/lib/safe-redirect";
 import { hasServerLLMAccessKey } from "../../app/lib/wire";
 import { getCapabilities } from "@/lib/manifest-generation";
 import { useSuppressLLMLoadingModal } from "@/contexts/LLMLoadingModalContext";
@@ -79,7 +80,7 @@ export function ModelSelectionPage({ llmContext }: ModelSelectionPageProps) {
   }, []);
 
   const searchParams = useSearchParams();
-  const returnUrl = searchParams.get("returnUrl");
+  const returnUrl = safeRelativePath(searchParams.get("returnUrl"));
   // The genesis flow carries `?name=` through the /models detour: it keys the
   // genesis settings-store snapshot and seeds the saved-project name, so both
   // genesis return legs must echo it back or the workbench form reseeds from

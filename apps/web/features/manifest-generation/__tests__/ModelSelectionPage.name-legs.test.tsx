@@ -115,3 +115,53 @@ describe("ModelSelectionPage — genesis ?name= return legs", () => {
     assert.deepEqual(nav.push.mock.calls, [["/projects/new/ai"]]);
   });
 });
+
+describe("ModelSelectionPage — returnUrl values", () => {
+  const values = [
+    "https://other.example/x",
+    "//other.example",
+    "/\\other.example",
+    "/\t/other.example",
+    "/\n/other.example",
+    "/..//other.example",
+    "data:,x",
+  ];
+
+  const legs = [
+    {
+      leg: "Back",
+      status: "requires_model",
+      click: () => screen.getByRole("button", { name: /back/i }),
+      target: "/projects/new/ai",
+    },
+    {
+      leg: "Generate",
+      status: "requires_model",
+      click: () => screen.getByRole("button", { name: /generate manifest/i }),
+      target: "/projects/new/ai?generate=1",
+    },
+    {
+      leg: "Cancel",
+      status: "downloading",
+      click: () => screen.getByLabelText("Cancel download"),
+      target: "/projects/new/ai",
+    },
+  ] as const;
+
+  for (const { leg, status, click, target } of legs) {
+    it(`${leg} ignores a value that is not a same-site path`, () => {
+      for (const value of values) {
+        cleanup();
+        nav.push.mockClear();
+        nav.searchParams = new URLSearchParams({ returnUrl: value });
+        render(<ModelSelectionPage llmContext={makeLlmContext(status)} />);
+        fireEvent.click(click());
+        assert.deepEqual(
+          nav.push.mock.calls,
+          [[target]],
+          JSON.stringify(value),
+        );
+      }
+    });
+  }
+});
