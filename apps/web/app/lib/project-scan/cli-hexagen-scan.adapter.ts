@@ -7,6 +7,7 @@ import { resolveInstallationRoot } from "./workspace-root";
 import { scanWorkspaceBaseDir } from "./workspace-root";
 import { classifyScanExit } from "./classify-scan-exit";
 import { hexagenScanArgv, resolveHexagenBin } from "./hexagen-bin";
+import { removeInstalledPackages, scanChildEnv } from "./scan-child";
 import {
   MAX_SCAN_ERROR_CHARS,
   MAX_SCAN_LAYOUT_EXCERPT_CHARS,
@@ -65,7 +66,12 @@ const REPORT_CANDIDATES = [
 type ExecFileAsyncFn = (
   file: string,
   args: readonly string[],
-  options: { cwd: string; timeout: number; maxBuffer: number },
+  options: {
+    cwd: string;
+    timeout: number;
+    maxBuffer: number;
+    env: NodeJS.ProcessEnv;
+  },
 ) => Promise<{ stdout: string; stderr: string }>;
 
 interface ExecFailure extends Error {
@@ -259,6 +265,7 @@ export class CliHexagenScanAdapter {
           dir,
           input.unpackLimits ?? DEFAULT_ZIP_UNPACK_LIMITS,
         );
+        await removeInstalledPackages(dir);
       } catch (error) {
         if (error instanceof ZipSlipError) {
           return {
@@ -331,6 +338,7 @@ export class CliHexagenScanAdapter {
           cwd: dir,
           timeout: SCAN_TIMEOUT_MS,
           maxBuffer: MAX_SCAN_STDIO_BYTES,
+          env: scanChildEnv(dir),
         });
         stdout = result.stdout;
         stderr = result.stderr;
