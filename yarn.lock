@@ -1274,20 +1274,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@hexagen/monaco-orchestration@workspace:packages/monaco-orchestration":
-  version: 0.0.0-use.local
-  resolution: "@hexagen/monaco-orchestration@workspace:packages/monaco-orchestration"
-  dependencies:
-    "@hexagen/shared": "workspace:*"
-    "@types/js-yaml": "npm:^4.0.9"
-    "@types/node": "npm:^20.0.0"
-    eslint: "npm:^8.57.0"
-    js-yaml: "npm:^4.1.1"
-    typescript: "npm:^5.4.5"
-    vitest: "npm:^4.1.9"
-  languageName: unknown
-  linkType: soft
-
 "@hexagen/ontology@workspace:packages/ontology":
   version: 0.0.0-use.local
   resolution: "@hexagen/ontology@workspace:packages/ontology"
