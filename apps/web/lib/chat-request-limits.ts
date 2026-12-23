@@ -15,9 +15,13 @@ export interface AcceptedChatMessage {
 }
 
 export type ChatMessagesCheck =
-  { ok: true; messages: AcceptedChatMessage[] } | { ok: false; error: string };
+  | { ok: true; messages: AcceptedChatMessage[] }
+  | { ok: false; error: string };
 
-/** Checks each message and keeps only its role and content. */
+/**
+ * Checks each message and keeps only its role and content. A `system` message
+ * is accepted only as the first one.
+ */
 export function checkChatMessages(input: unknown[]): ChatMessagesCheck {
   if (input.length > MAX_CHAT_MESSAGES) {
     return { ok: false, error: "Too many messages." };
@@ -25,7 +29,7 @@ export function checkChatMessages(input: unknown[]): ChatMessagesCheck {
 
   const messages: AcceptedChatMessage[] = [];
   let total = 0;
-  for (const entry of input) {
+  for (const [index, entry] of input.entries()) {
     const { role, content } = (entry ?? {}) as {
       role?: unknown;
       content?: unknown;
@@ -37,6 +41,9 @@ export function checkChatMessages(input: unknown[]): ChatMessagesCheck {
         error:
           "Each message needs a 'system', 'user' or 'assistant' role and text content.",
       };
+    }
+    if (accepted === "system" && index > 0) {
+      return { ok: false, error: "Only the first message can be 'system'." };
     }
     total += content.length;
     if (

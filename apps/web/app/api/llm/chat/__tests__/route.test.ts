@@ -81,6 +81,20 @@ describe("POST /api/llm/chat — message checks", () => {
     ["an unlisted role", [{ role: "tool", content: "hi" }]],
     ["non-text content", [{ role: "user", content: ["hi"] }]],
     ["a null entry", [null]],
+    [
+      "a later system message",
+      [
+        { role: "user", content: "u" },
+        { role: "system", content: "s" },
+      ],
+    ],
+    [
+      "a second system message",
+      [
+        { role: "system", content: "s" },
+        { role: "system", content: "t" },
+      ],
+    ],
     ["too many messages", Array.from({ length: 201 }, () => text(1))],
     ["an oversized message", [text(200_001)]],
     ["an oversized total", [text(150_000), text(150_000), text(150_000)]],
