@@ -205,3 +205,9 @@ export {
   DOM_GLOBAL_RULE,
   checkDomGlobals,
 } from "./dom-global-violation.js";
+
+export {
+  MAX_LINTER_CONFIG_BYTES,
+  loadLinterConfig,
+  parseLinterConfig,
+} from "./linter-config.js";

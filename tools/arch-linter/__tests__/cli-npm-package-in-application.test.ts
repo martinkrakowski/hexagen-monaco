@@ -50,12 +50,26 @@ describe("hexagen-lint — npm-package-in-application", () => {
     assert.deepEqual(report.assumptions.unknownConfigKeys, []);
   });
 
-  it("only a literal true turns it on", async () => {
+  it("stays off without enforce, and with enforce: false", async () => {
+    for (const value of ["{}", "{ enforce: false }"]) {
+      const root = await lintFixture({
+        [LINTER_CONFIG]: `application_packages: ${value}\n`,
+        [SERVICE]: importing("zod"),
+      });
+      assert.equal((await lintReport(root)).code, 0);
+    }
+  });
+
+  it("names a package whose resolved file is TypeScript source in node_modules", async () => {
     const root = await lintFixture({
-      [LINTER_CONFIG]: 'application_packages:\n  enforce: "true"\n',
+      [LINTER_CONFIG]: ON,
+      "node_modules/zod/package.json":
+        '{ "name": "zod", "version": "0.0.0", "exports": "./index.ts" }\n',
+      "node_modules/zod/index.ts": "export const z = 1;\n",
       [SERVICE]: importing("zod"),
     });
-    assert.equal((await lintReport(root)).code, 0);
+    const report = await lintReport(root);
+    assert.deepEqual([report.code, report.fresh], [1, [HIT]]);
   });
 
   it("honours an entry for the context and not one for another context", async () => {
@@ -82,20 +96,6 @@ describe("hexagen-lint — npm-package-in-application", () => {
       [SERVICE]: importing("zod"),
     });
     assert.deepEqual((await lintReport(other)).fresh, [HIT]);
-  });
-
-  it("reports the import when the allow-list is not a list of names", async () => {
-    for (const list of [
-      "\n  - { package: billing, allowed_packages: not-zod }\n",
-      " zod\n",
-    ]) {
-      const root = await lintFixture({
-        [LINTER_CONFIG]: `${ON}application_package_allowlist:${list}`,
-        [SERVICE]: importing("zod"),
-      });
-      const report = await lintReport(root);
-      assert.deepEqual([report.code, report.fresh], [1, [HIT]]);
-    }
   });
 
   it("does not take the domain's allow-list, nor lend its own to the domain", async () => {

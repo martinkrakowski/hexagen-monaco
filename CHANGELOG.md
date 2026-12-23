@@ -11,9 +11,9 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
-Exit codes and the keys of the JSON line are unchanged. A project that passes with 0.20.0 passes with this version.
+Exit codes and the keys of the JSON line are unchanged. A project that passes with 0.20.0 passes with this version, unless its `linter-config.yaml` is larger than 1 MiB: that is now the same error as a file that does not parse (exit 2).
 
-**New opt-in rule: `npm-package-in-application`.** With `application_packages.enforce: true` in `linter-config.yaml`, an npm package imported in an `application/` layer is a violation unless `application_package_allowlist` grants it to that context. The list has the shape of `domain_package_allowlist`. The rule is off by default, and while it is off every project's `Assumptions:` line counts one more opt-in rule off than before, also under `assumptions.rulesOff`.
+**New opt-in rule: `npm-package-in-application`.** With `application_packages.enforce: true` in `linter-config.yaml`, an npm package imported in an `application/` layer is a violation unless `application_package_allowlist` grants it to that context. The list has the shape of `domain_package_allowlist`. A wrong type or an unknown key inside the two new keys is a config error (exit 2). The rule is off by default, and while it is off every project's `Assumptions:` line counts one more opt-in rule off than before, also under `assumptions.rulesOff`.
 
 **New opt-in rule: `dom-global-in-domain`.** With `domain_globals.enforce: true`, a browser global such as `window`, `document` or `localStorage` used as a value in a `domain/` layer is a violation. It is off by default and adds one more to the count of opt-in rules off.
 
