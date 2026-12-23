@@ -6,34 +6,32 @@ import {
 } from "../../src/domain/value-objects/aad.vo.js";
 
 describe("constructAAD", () => {
-  it("constructs AAD with userId", () => {
-    const aad = constructAAD("user-123");
-    assert.strictEqual(aad.userId, "user-123");
-  });
-
-  it("constructs AAD preserving the exact userId string", () => {
-    const aad = constructAAD("org:team:user-456");
-    assert.strictEqual(aad.userId, "org:team:user-456");
+  it("carries the user, provider, key id and format version", () => {
+    const aad = constructAAD({
+      userId: "user-123",
+      provider: "openai",
+      keyId: "key-1",
+    });
+    assert.deepStrictEqual(aad, {
+      formatVersion: 2,
+      userId: "user-123",
+      provider: "openai",
+      keyId: "key-1",
+    });
   });
 });
 
 describe("aadToBuffer", () => {
-  it("produces a UTF-8 encoded buffer from AAD", () => {
-    const aad = constructAAD("user-abc");
-    const buf = aadToBuffer(aad);
-    assert.ok(Buffer.isBuffer(buf));
-    assert.strictEqual(buf.toString("utf-8"), "user-abc");
+  it("encodes the fields as a JSON array", () => {
+    const buf = aadToBuffer(
+      constructAAD({ userId: "üser", provider: "cohere", keyId: "k" }),
+    );
+    assert.strictEqual(buf.toString("utf-8"), '[2,"üser","cohere","k"]');
   });
 
-  it("produces correct byte length for ASCII userId", () => {
-    const aad = constructAAD("abc");
-    const buf = aadToBuffer(aad);
-    assert.strictEqual(buf.length, 3);
-  });
-
-  it("produces correct byte length for multi-byte userId", () => {
-    const aad = constructAAD("üñîçødê");
-    const buf = aadToBuffer(aad);
-    assert.strictEqual(buf.length, Buffer.byteLength("üñîçødê", "utf-8"));
+  it("gives different bytes when field boundaries move", () => {
+    const a = constructAAD({ userId: "a,b", provider: "openai", keyId: "c" });
+    const b = constructAAD({ userId: "a", provider: "openai", keyId: "b,c" });
+    assert.notDeepStrictEqual(aadToBuffer(a), aadToBuffer(b));
   });
 });
