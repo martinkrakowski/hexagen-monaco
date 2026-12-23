@@ -149,12 +149,6 @@ const VALID_BODY = {
 
 let sidCounter = 0;
 function freshSid(): string {
-  // MUST be UUID-shaped. `resolveAnonSession` validates the cookie against an
-  // anchored UUID regex and mints a fresh session for anything else -- so a
-  // readable sid like `github-scan-test-1` is silently replaced, the route
-  // charges the minted session, and a test peeking at the original sees an
-  // untouched counter. That reads as "the route never charges" when the route
-  // is fine.
   sidCounter += 1;
   const tail = sidCounter.toString(16).padStart(12, "0");
   return `00000000-0000-4000-8000-${tail}`;

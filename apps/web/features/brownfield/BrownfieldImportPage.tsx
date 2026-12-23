@@ -271,6 +271,19 @@ function failureFor(
     };
   }
 
+  // The daily limit's 429 carries `kind`; the per-IP rate limit's does not.
+  if (status === 429 && (body as { kind?: unknown } | null)?.kind === "scan") {
+    return {
+      blocks: false,
+      reason: "upload-rejected",
+      alert: {
+        title: "Today's scan limit has been reached",
+        detail: message ?? "The daily scan limit has been reached.",
+        hint: "Your files are still selected.",
+      },
+    };
+  }
+
   if (status === 429) {
     const seconds = Number(retryAfter);
     const wait =

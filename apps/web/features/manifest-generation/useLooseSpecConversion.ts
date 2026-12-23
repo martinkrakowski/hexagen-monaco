@@ -7,6 +7,7 @@ import {
 import { resolveExecutionStrategy } from "./useStagedSpecGeneration";
 
 import { fetchWithCsrf } from "@/lib/csrf-fetch";
+import { refusalText } from "../../app/lib/useStagedGenerationStream";
 export interface LooseSpecConversionOptions {
   executionStrategy?: "auto" | "local" | "cloud";
   signal?: AbortSignal;
@@ -89,7 +90,8 @@ export function useLooseSpecConversion(
       );
 
       if (!response.ok) {
-        throw new Error(`Cloud API failed: ${response.statusText}`);
+        const refusal = refusalText(await response.text().catch(() => ""));
+        throw new Error(refusal || `Cloud API failed: ${response.statusText}`);
       }
 
       const reader = response.body?.getReader();

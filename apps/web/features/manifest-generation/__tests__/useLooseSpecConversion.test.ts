@@ -92,6 +92,33 @@ describe("useLooseSpecConversion", () => {
     assert.strictEqual(convertResult?.error, null);
   });
 
+  it("Cloud path shows the server's message for a refused request", async () => {
+    const message =
+      "The free service has reached its limit for today. It resets at midnight UTC.";
+    const deps = {
+      getClientUseCase: () => {
+        throw new Error("Should not be called");
+      },
+      isLocalLLMReady: () => false,
+      hasServerLLMAccessKey: () => true,
+      fetchClient: vi.fn(async () => ({
+        ok: false,
+        status: 429,
+        statusText: "Too Many Requests",
+        text: async () => JSON.stringify({ type: "error", message }),
+      })) as unknown as typeof fetch,
+    };
+
+    const { result } = renderHook(() => useLooseSpecConversion(deps));
+
+    let convertResult: ConvertResult | undefined;
+    await act(async () => {
+      convertResult = await result.current.convert("cloud spec");
+    });
+
+    assert.strictEqual(convertResult?.error, message);
+  });
+
   it("Cloud path surfaces server progress heartbeats", async () => {
     const frames = [
       '{"type":"progress","message":"Working on it"}\n',
