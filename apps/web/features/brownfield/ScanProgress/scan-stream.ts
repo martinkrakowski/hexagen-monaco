@@ -1,5 +1,10 @@
 import { describeUnavailable } from "./unavailable-copy";
-import { SCAN_TIMEOUT_MS } from "@/lib/project-scan/limits";
+import {
+  MAX_SCAN_FINDING_KEY_CHARS,
+  MAX_SCAN_FINDING_TEXT_CHARS,
+  MAX_SCAN_FINDINGS,
+  SCAN_TIMEOUT_MS,
+} from "@/lib/project-scan/limits";
 import type {
   ProjectScanResponse,
   ScanVerdict,
@@ -161,20 +166,26 @@ const FINDING_BUCKETS = ["fresh", "baselined", "stale", "expired"] as const;
 function isFinding(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
+  const isKey = (text: unknown) =>
+    typeof text === "string" && text.length <= MAX_SCAN_FINDING_KEY_CHARS;
+  // One more than the limit: the route marks a cut text with an ellipsis.
+  const isText = (text: unknown) =>
+    typeof text === "string" && text.length <= MAX_SCAN_FINDING_TEXT_CHARS + 1;
   return (
-    typeof record.rule === "string" &&
-    typeof record.file === "string" &&
-    typeof record.specifier === "string" &&
-    typeof record.message === "string" &&
-    (record.reason === undefined || typeof record.reason === "string") &&
-    (record.expires === undefined || typeof record.expires === "string")
+    isKey(record.rule) &&
+    isKey(record.file) &&
+    isKey(record.specifier) &&
+    isText(record.message) &&
+    (record.reason === undefined || isText(record.reason)) &&
+    (record.expires === undefined || isKey(record.expires))
   );
 }
 
 /**
  * `findings` is optional: absent and `null` both mean "not reported". When it is
  * there, the review and report screens iterate its buckets and render each
- * field, so a wrong shape is refused here rather than thrown during render.
+ * field, so a wrong shape is refused here rather than thrown during render. The
+ * route's own limits hold here too: a longer list is refused, never shown.
  */
 function isScanFindingsField(value: unknown): boolean {
   if (value === undefined || value === null) return true;
@@ -186,13 +197,14 @@ function isScanFindingsField(value: unknown): boolean {
       (record.failureCode === undefined || record.failureCode === "too-many")
     );
   }
-  return (
-    record.collected === true &&
-    FINDING_BUCKETS.every((bucket) => {
-      const entries = record[bucket];
-      return Array.isArray(entries) && entries.every(isFinding);
-    })
-  );
+  if (record.collected !== true) return false;
+  let count = 0;
+  return FINDING_BUCKETS.every((bucket) => {
+    const entries = record[bucket];
+    if (!Array.isArray(entries)) return false;
+    count += entries.length;
+    return count <= MAX_SCAN_FINDINGS && entries.every(isFinding);
+  });
 }
 
 /**
