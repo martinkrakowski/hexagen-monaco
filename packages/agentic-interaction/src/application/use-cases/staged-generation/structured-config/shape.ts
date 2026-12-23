@@ -1,4 +1,10 @@
-import type { StructuredConfig } from "./types";
+import { normalizeContextName } from "../../../../domain/index";
+import { ctxHasPreDefinedPorts } from "./context-predicates";
+import type {
+  StructuredConfig,
+  StructuredConfigContext,
+  StructuredConfigUseCase,
+} from "./types";
 
 export class StructuredConfigShapeError extends Error {
   constructor(message: string) {
@@ -58,7 +64,7 @@ function refuse(path: Path, expected: string, found: unknown): never {
 }
 
 /** Absent and empty (`key:` with nothing after it) both count as "not given". */
-function listAt(path: Path, value: unknown): unknown[] {
+function listAt(path: Path, value: unknown): Array<Record<string, unknown>> {
   if (value === undefined || value === null) return [];
   return Array.isArray(value) ? value : refuse(path, "a list", value);
 }
@@ -69,12 +75,21 @@ function assertText(path: Path, value: unknown): void {
   }
 }
 
+/** The names and short names of contexts, in the form lookups compare. */
+function normalizedNames(contexts: StructuredConfigContext[]): Set<string> {
+  return new Set(
+    contexts.flatMap(({ name, short }) =>
+      [name, short || name].map(normalizeContextName),
+    ),
+  );
+}
+
 /**
  * Check the entries the pipeline reads AFTER `normalizeDialect`, i.e. on the
- * canonical fields and without the nameless entries it drops. Only shapes the
- * later stages cannot work with are refused, each with the path of the entry;
- * everything they tolerate (extra keys, a single use case instead of a list, an
- * empty list, a number as a version) passes untouched.
+ * canonical fields and without the nameless entries it drops. A shape is
+ * refused, with the path of the entry, only when a later stage fails on it or
+ * would write it into the manifest as something else than text; everything the
+ * stages tolerate or do not read passes untouched.
  *
  * Contexts, apps and mappings appear in a path by name, not by position: the
  * normalizer may have dropped entries, so a position would point elsewhere in
@@ -83,9 +98,7 @@ function assertText(path: Path, value: unknown): void {
 export function validateStructuredConfigEntries(
   config: StructuredConfig,
 ): void {
-  for (const app of listAt(["apps"], config.apps) as Array<
-    Record<string, unknown>
-  >) {
+  for (const app of listAt(["apps"], config.apps)) {
     const at: Path = ["apps", String(app.name)];
     assertText([...at, "deployment"], app.deployment);
     const items = [...at, "responsibilities"];
@@ -95,18 +108,34 @@ export function validateStructuredConfigEntries(
   }
 
   for (const ctx of config.bounded_contexts) {
-    validateContextEntries(ctx as unknown as Record<string, unknown>, [
-      "bounded_contexts",
-      ctx.name,
-    ]);
+    const at: Path = ["bounded_contexts", ctx.name];
+    assertText([...at, "responsibility"], ctx.responsibility);
+    for (const aggregate of listAt([...at, "aggregates"], ctx.aggregates)) {
+      // Fields are read for the identity of an aggregate root only.
+      if (aggregate.root === false) continue;
+      const fields = [...at, "aggregates", String(aggregate.name), "fields"];
+      listAt(fields, aggregate.fields).forEach((field, i) => {
+        if (field === null) refuse([...fields, i], "a field", field);
+      });
+    }
+    for (const vo of listAt([...at, "value_objects"], ctx.value_objects)) {
+      const voAt = [...at, "value_objects", String(vo.name)];
+      // `values` is read for enums only; `values: false` means none.
+      if (vo.underlying === "enum" && vo.values) {
+        listAt([...voAt, "values"], vo.values);
+      }
+      if (vo.rules && typeof vo.rules !== "string") {
+        listAt([...voAt, "rules"], vo.rules);
+      }
+    }
+    listAt([...at, "events_published"], ctx.events_published);
   }
 
-  validateUseCaseEntries(config.use_cases);
-
-  for (const mapping of listAt(
-    ["context_mappings"],
-    config.context_mappings,
-  ) as Array<Record<string, unknown>>) {
+  const known = normalizedNames(config.bounded_contexts);
+  for (const mapping of listAt(["context_mappings"], config.context_mappings)) {
+    // A mapping with an external system is not read.
+    const ends = [mapping.upstream, mapping.downstream] as string[];
+    if (!ends.every((end) => known.has(normalizeContextName(end)))) continue;
     const at: Path = [
       "context_mappings",
       `${String(mapping.upstream)} → ${String(mapping.downstream)}`,
@@ -120,81 +149,51 @@ export function validateStructuredConfigEntries(
       const used = (mapping[field] ?? null) === null ? alias : field;
       assertText([...at, used], mapping[used]);
     }
-    listAt([...at, "events"], mapping.events);
   }
 }
 
-function validateContextEntries(ctx: Record<string, unknown>, at: Path): void {
-  assertText([...at, "responsibility"], ctx.responsibility);
-
-  for (const aggregate of listAt(
-    [...at, "aggregates"],
-    ctx.aggregates,
-  ) as Array<Record<string, unknown>>) {
-    const fields = [...at, "aggregates", String(aggregate.name), "fields"];
-    listAt(fields, aggregate.fields).forEach((field, i) => {
-      if (field === null) refuse([...fields, i], "a field", field);
-      // Only the name of an identity field is read (`identityFields`).
-      const { key, name } = field as Record<string, unknown>;
-      if (key === true && typeof name !== "string") {
-        refuse([...fields, i, "name"], "text", name);
-      }
-    });
-  }
-
-  for (const vo of listAt([...at, "value_objects"], ctx.value_objects) as Array<
-    Record<string, unknown>
-  >) {
-    const voAt = [...at, "value_objects", String(vo.name)];
-    // `values` is read for enums only.
-    if (vo.underlying === "enum") listAt([...voAt, "values"], vo.values);
-    if (typeof vo.rules !== "string") listAt([...voAt, "rules"], vo.rules);
-  }
-
-  listAt([...at, "events_published"], ctx.events_published);
-
-  const application = (ctx.layers as Record<string, unknown> | undefined)
-    ?.application as Record<string, unknown> | undefined;
-  const descriptions = application?.port_descriptions;
-  // A list holds no port name, so none of its items is ever read.
-  if (
-    typeof descriptions === "object" &&
-    descriptions !== null &&
-    !Array.isArray(descriptions)
-  ) {
-    for (const [port, text] of Object.entries(descriptions)) {
-      assertText(
-        [...at, "layers", "application", "port_descriptions", port],
-        text,
-      );
-    }
-  }
-}
-
-function validateUseCaseEntries(useCases: unknown): void {
-  if (useCases === undefined || useCases === null) return;
-  if (typeof useCases !== "object") {
-    refuse(["use_cases"], "a map of context name to use cases", useCases);
-  }
-  for (const [context, value] of Object.entries(useCases)) {
-    const at: Path = ["use_cases", context];
+/**
+ * The `use_cases` map as the later stages read it: lists of named use cases,
+ * with a `command` only where it is text. A single use case is a list of one;
+ * an empty value or a number holds none.
+ *
+ * Ports are derived from the use cases of a context that declares no ports, so
+ * there an entry without a name is refused. Under any other key such an entry
+ * is never used, and is left out.
+ */
+export function readUseCases(
+  config: StructuredConfig,
+): Record<string, StructuredConfigUseCase[]> {
+  const derivesPorts = normalizedNames(
+    config.bounded_contexts.filter((ctx) => !ctxHasPreDefinedPorts(ctx)),
+  );
+  const read = (context: string, value: unknown): StructuredConfigUseCase[] => {
     const isList = Array.isArray(value);
-    (isList ? value : [value]).forEach((useCase: unknown, i: number) => {
-      const entryAt: Path = isList ? [...at, i] : at;
-      if (
-        typeof useCase !== "object" ||
-        useCase === null ||
-        Array.isArray(useCase)
-      ) {
-        refuse(entryAt, 'a use case with a "name"', useCase);
+    if (!isList && (!value || !/^(object|string)$/.test(typeof value))) {
+      return [];
+    }
+    return (isList ? value : [value]).flatMap((entry: unknown, i: number) => {
+      const isMap =
+        typeof entry === "object" && entry !== null && !Array.isArray(entry);
+      const useCase = { ...(isMap ? entry : {}) } as StructuredConfigUseCase;
+      const { name, command } = useCase as Partial<StructuredConfigUseCase>;
+      if (typeof command !== "string") delete useCase.command;
+      // `Orders: {}` is the author's placeholder: it stays and is counted, and
+      // `lookupUseCases` derives no port from it.
+      const isPlaceholder = !isList && isMap && name === undefined;
+      if (typeof name === "string" || isPlaceholder) return [useCase];
+      if (derivesPorts.has(normalizeContextName(context))) {
+        const at: Path = ["use_cases", context, ...(isList ? [i] : [])];
+        if (isMap) refuse([...at, "name"], "text", name);
+        refuse(at, 'a use case with a "name"', entry);
       }
-      const { name, command } = useCase as Record<string, unknown>;
-      // A single object without a name is the author's empty placeholder
-      // (`Orders: {}`); it imports, and lookupUseCases derives nothing from it.
-      if (typeof name !== "string" && (isList || name !== undefined)) {
-        refuse([...entryAt, "name"], "text", name);
-      }
-      assertText([...entryAt, "command"], command);
+      return [];
     });
-  }
+  };
+  return Object.fromEntries(
+    Object.entries(config.use_cases ?? {}).map(([context, value]) => [
+      context,
+      read(context, value),
+    ]),
+  );
 }

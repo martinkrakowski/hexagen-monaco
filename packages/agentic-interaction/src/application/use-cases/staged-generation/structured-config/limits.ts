@@ -27,14 +27,11 @@ export const MAX_STRUCTURED_CONFIG_TEXT = 5 * MAX_STRUCTURED_CONFIG_CHARS;
 export const MAX_STRUCTURED_CONFIG_DEPTH = 100;
 
 /**
- * Keys that name a built-in object member. As a key of an author's map they
- * collide with that member instead of naming a context, field or port.
+ * The one key no map may hold: assigning to it replaces an object's prototype
+ * instead of adding an entry. Other names of built-in members (`constructor`,
+ * `prototype`, `toString`) are ordinary keys; lookups by name use own keys only.
  */
-const RESERVED_KEYS: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
+const RESERVED_KEY = "__proto__";
 
 export function assertConfigLength(rawConfig: string): void {
   if (rawConfig.length > MAX_STRUCTURED_CONFIG_CHARS) {
@@ -89,10 +86,12 @@ export function boundedLoadOptions(): LoadOptions {
   let nodes = 0;
   let text = 0;
   let depth = 0;
+  let counted: unknown;
   return {
     listener(event, state) {
       if (event === "open") {
         depth += 1;
+        counted = undefined;
         // One more than the container limit: the innermost open node may be a
         // plain value, which adds no level.
         if (depth > MAX_STRUCTURED_CONFIG_DEPTH + 1) throw tooDeep();
@@ -100,9 +99,16 @@ export function boundedLoadOptions(): LoadOptions {
       }
       depth -= 1;
       const value: unknown = state.result;
+      if (value === counted) return; // js-yaml may close one node twice
+      counted = value;
       if (Array.isArray(value)) nodes += value.length;
-      else if (isContainer(value)) nodes += Object.keys(value).length;
-      else text += textWeight(value);
+      else if (isContainer(value)) {
+        // Keys count here too: js-yaml writes an aliased list used as a key
+        // (`? *names`) out as text, which no node of its own stands for.
+        const keys = Object.keys(value);
+        nodes += keys.length;
+        for (const key of keys) text += key.length;
+      } else text += textWeight(value);
       assertWithinBudget(nodes, text);
     },
   };
@@ -157,7 +163,7 @@ export function assertConfigWithinLimits(parsed: unknown): void {
       value.forEach((child, index) => visit(index, child));
     } else {
       for (const [key, child] of Object.entries(value)) {
-        if (RESERVED_KEYS.has(key)) {
+        if (key === RESERVED_KEY) {
           throw new StructuredConfigShapeError(
             `Config must not use the reserved key "${key}" (at "${formatConfigPath([...path, key])}"). Rename it.`,
           );

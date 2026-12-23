@@ -67,9 +67,12 @@ export function buildPreDefinedPortMap(config: StructuredConfig): PortMap {
         // Prefer the author's declared description (dialect sidecar) — the
         // name-derived stub is a last resort and reads as trivial to R16.
         const declaredDesc = ctx.layers?.application?.port_descriptions ?? {};
-        const describe = (name: string) =>
-          (Object.hasOwn(declaredDesc, name) ? declaredDesc[name] : null) ??
-          name.replace(/Port$/, "");
+        const describe = (name: string) => {
+          const text: unknown = Object.hasOwn(declaredDesc, name)
+            ? declaredDesc[name]
+            : undefined;
+          return typeof text === "string" ? text : name.replace(/Port$/, "");
+        };
         return {
           contextName: ctx.name,
           in: names(ctx.layers?.application?.ports?.in).map((name) => ({

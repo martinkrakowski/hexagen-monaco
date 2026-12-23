@@ -85,6 +85,28 @@ function dialectToAggregate(
 }
 
 /**
+ * Fields authored in another form than the canonical one, where the meaning is
+ * plain: a list or a number as `responsibility` is written out, one event name
+ * is a list of one, and empty text in place of a list means "not given". Text
+ * in place of `value_objects` names no value object.
+ */
+function normalizeTextFields(ctx: Record<string, unknown>): void {
+  const { responsibility, aggregates, value_objects, events_published } = ctx;
+  const items: unknown[] = [responsibility].flat();
+  if (
+    (responsibility ?? null) !== null &&
+    items.every((item) => item === null || typeof item !== "object")
+  ) {
+    ctx.responsibility = items.join("; ");
+  }
+  if (aggregates === "") delete ctx.aggregates;
+  if (typeof value_objects === "string") delete ctx.value_objects;
+  if (typeof events_published === "string") {
+    ctx.events_published = [events_published];
+  }
+}
+
+/**
  * Map the rich "hexagonal" import dialect onto the canonical StructuredConfig
  * fields the pipeline actually reads — `aggregates`, `value_objects`,
  * `events_published`, `layers.application.ports`, and the top-level `use_cases`
@@ -166,14 +188,6 @@ export function normalizeDialect(config: StructuredConfig): StructuredConfig {
     );
   }
 
-  // A context listed with nothing after it (`Orders:`) has no use cases, the
-  // same as an explicit `[]`. Remove the key so no later stage reads the null.
-  if (config.use_cases && typeof config.use_cases === "object") {
-    config.use_cases = Object.fromEntries(
-      Object.entries(config.use_cases).filter(([, ucs]) => ucs !== null),
-    );
-  }
-
   // Keyed by context name, which may be any string: a Map, not an object.
   const useCasesFromDialect = new Map<string, StructuredConfigUseCase[]>();
   // Canonical top-level `use_cases` win over the dialect even when keyed by a
@@ -216,6 +230,7 @@ export function normalizeDialect(config: StructuredConfig): StructuredConfig {
 
   for (const ctx of config.bounded_contexts) {
     const dm = ctx.domain_models;
+    normalizeTextFields(ctx as unknown as Record<string, unknown>);
 
     // Canonical lists can be LLM-emitted too: a nameless aggregate flows into
     // the domain analysis as an `undefined` name and ends as `- null` in the

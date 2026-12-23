@@ -155,32 +155,19 @@ describe("POST /api/manifest/generate/spec — request body", () => {
     );
   });
 
-  it.each(["", "{", '{"config":'])(
-    "refuses %j as invalid JSON",
-    async (body) => {
-      await expectRefused(await post(body), 400, /^Invalid JSON$/);
-    },
-  );
-
-  it.each(["null", "[]", "7", '"text"'])(
-    "refuses %s, which is JSON but not an object",
-    async (body) => {
-      await expectRefused(
-        await post(body),
-        400,
-        /^Body must be a JSON object$/,
-      );
-    },
-  );
-
-  it.each([{}, { config: "" }, { config: null }, { config: ["a"] }])(
-    "refuses %j, which has no config text",
-    async (body) => {
-      await expectRefused(
-        await post(JSON.stringify(body)),
-        400,
-        /^Missing config$/,
-      );
-    },
-  );
+  it.each([
+    ["", /^Invalid JSON$/],
+    ["{", /^Invalid JSON$/],
+    ['{"config":', /^Invalid JSON$/],
+    ["null", /^Body must be a JSON object$/],
+    ["[]", /^Body must be a JSON object$/],
+    ["7", /^Body must be a JSON object$/],
+    ['"text"', /^Body must be a JSON object$/],
+    ["{}", /^Missing config$/],
+    ['{"config":""}', /^Missing config$/],
+    ['{"config":null}', /^Missing config$/],
+    ['{"config":["a"]}', /^Missing config$/],
+  ])("refuses the body %j with %s", async (body, message) => {
+    await expectRefused(await post(body), 400, message);
+  });
 });

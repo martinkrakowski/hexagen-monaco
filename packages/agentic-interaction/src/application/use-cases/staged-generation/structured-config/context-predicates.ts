@@ -38,15 +38,9 @@ export function ctxIsSharedKernel(ctx: StructuredConfigContext): boolean {
   );
 }
 
-/**
- * A map entry may be one use case instead of a list; both read as a list. A
- * single object without a name (`Orders: {}`) is an empty placeholder.
- */
-function asUseCaseList(
-  entry: StructuredConfigUseCase | StructuredConfigUseCase[],
-): StructuredConfigUseCase[] {
-  if (Array.isArray(entry)) return entry;
-  return typeof entry.name === "string" ? [entry] : [];
+/** Without the placeholder a context listed as `Orders: {}` has. */
+function named(useCases: StructuredConfigUseCase[]): StructuredConfigUseCase[] {
+  return useCases.filter((useCase) => typeof useCase.name === "string");
 }
 
 export function lookupUseCases(
@@ -56,7 +50,7 @@ export function lookupUseCases(
   if (!config.use_cases) return [];
   // Own keys only: a context may be named like a member every object has.
   if (Object.hasOwn(config.use_cases, contextName)) {
-    return asUseCaseList(config.use_cases[contextName]);
+    return named(config.use_cases[contextName]);
   }
 
   // Resolve all name aliases for this context (name + short field)
@@ -81,7 +75,7 @@ export function lookupUseCases(
       nameCandidates.has(key) ||
       normalCandidates.has(normalizeContextName(key))
     ) {
-      return asUseCaseList(value);
+      return named(value);
     }
   }
   return [];

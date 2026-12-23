@@ -3,6 +3,7 @@ import { mapManifestDialect } from "../../../../domain/utils/manifest-dialect";
 import * as yaml from "js-yaml";
 import type { StructuredConfig } from "./types";
 import {
+  readUseCases,
   StructuredConfigShapeError,
   validateStructuredConfigEntries,
   validateStructuredConfigShape,
@@ -59,8 +60,8 @@ function tryMergeMultiDocYaml(
 /**
  * Parse a raw config string as YAML or JSON, with a best-effort recovery pass.
  * Tries a strict parse first; if that fails, retries once on a
- * `sanitizePseudoYaml`-cleaned copy (TypeScript-in-YAML specs). If recovery also
- * fails — or changes nothing — the original strict error is surfaced.
+ * `sanitizePseudoYaml`-cleaned copy (TypeScript-in-YAML specs). If the cleaned
+ * copy does not parse either — or is the same — the strict error is surfaced.
  *
  * Refuses, with a {@link StructuredConfigShapeError}, a config that is over a
  * limit (see ./limits) or holds an entry the pipeline cannot read (see
@@ -76,8 +77,15 @@ export function parseStructuredConfig(rawConfig: string): StructuredConfig {
     if (sanitized !== rawConfig) {
       try {
         return parseStructuredConfigStrict(sanitized);
-      } catch {
-        // Recovery didn't help — fall through and surface the original error.
+      } catch (recoveredError) {
+        // The recovered text parses and is refused for what it says: that is
+        // the reason to report. Otherwise surface the original error.
+        if (
+          recoveredError instanceof StructuredConfigShapeError &&
+          !(strictError instanceof StructuredConfigShapeError)
+        ) {
+          throw recoveredError;
+        }
       }
     }
     throw strictError;
@@ -106,6 +114,7 @@ function parseStructuredConfigStrict(rawConfig: string): StructuredConfig {
     validateStructuredConfigShape(mapped);
     const config = normalizeDialect(mapped);
     validateStructuredConfigEntries(config);
+    if (config.use_cases !== undefined) config.use_cases = readUseCases(config);
     return config;
   };
 

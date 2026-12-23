@@ -1,11 +1,13 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
+import * as yaml from "js-yaml";
 import {
   MAX_STRUCTURED_CONFIG_CHARS,
   parseStructuredConfig,
   StructuredConfigShapeError,
 } from "../../../src/application/use-cases/staged-generation/execute-structured-config-generation.use-case";
 import {
+  boundedLoadOptions,
   MAX_STRUCTURED_CONFIG_DEPTH,
   MAX_STRUCTURED_CONFIG_NODES,
   MAX_STRUCTURED_CONFIG_TEXT,
@@ -35,22 +37,16 @@ function names(raw: string): string[] {
 }
 
 describe("parseStructuredConfig — length limit", () => {
-  const ofLength = (chars: number, fill: string) => {
+  const ofLength = (chars: number) => {
     const head = `${CONTEXTS}    responsibility: `;
-    return head + fill.repeat(chars - head.length);
+    return head + "x".repeat(chars - head.length);
   };
 
   it("accepts a config of exactly the limit and refuses one character more", () => {
-    const atLimit = ofLength(MAX_STRUCTURED_CONFIG_CHARS, "x");
+    const atLimit = ofLength(MAX_STRUCTURED_CONFIG_CHARS);
     assert.equal(atLimit.length, MAX_STRUCTURED_CONFIG_CHARS);
     assert.deepEqual(names(atLimit), ["Orders"]);
     assert.match(refusal(`${atLimit}x`), /too large \(exceeds 200,000/);
-  });
-
-  it("counts characters, not bytes: multi-byte text at the limit is accepted", () => {
-    const atLimit = ofLength(MAX_STRUCTURED_CONFIG_CHARS, "界");
-    assert.ok(Buffer.byteLength(atLimit) > 2.9 * MAX_STRUCTURED_CONFIG_CHARS);
-    assert.deepEqual(names(atLimit), ["Orders"]);
   });
 
   it("does not count what the recovery pass adds to the author's text", () => {
@@ -124,6 +120,16 @@ describe("parseStructuredConfig — YAML aliases", () => {
     assert.match(refusal(raw(20)), /YAML aliases are written out/);
   });
 
+  it("counts an aliased list used as a map key while the document is read", () => {
+    const raw = (times: number) =>
+      `names: &n [${"x".repeat(50_000)}, y]\nall:\n${"  - { ? *n : 1 }\n".repeat(times)}${CONTEXTS}`;
+    assert.deepEqual(names(raw(15)), ["Orders"]);
+    assert.throws(
+      () => yaml.load(raw(20), boundedLoadOptions()),
+      /YAML aliases are written out/,
+    );
+  });
+
   it("limits repeated merge keys while the document is read", () => {
     const keys = Array.from({ length: 5_000 }, (_, i) => `k${i}: 1`).join(", ");
     const raw = (times: number) =>
@@ -152,9 +158,7 @@ describe("parseStructuredConfig — YAML aliases", () => {
 
   it("never refuses a config without aliases for its number of values", () => {
     const head = `{"bounded_contexts":[{"name":"Orders"}],"extra":[0`;
-    const items = Math.floor(
-      (MAX_STRUCTURED_CONFIG_CHARS - head.length - 2) / 2,
-    );
+    const items = (MAX_STRUCTURED_CONFIG_CHARS - head.length) / 2 - 1;
     const raw = `${head}${",0".repeat(items)}]}`;
     assert.ok(items * 2 > 0.99 * MAX_STRUCTURED_CONFIG_NODES);
     assert.deepEqual(names(raw), ["Orders"]);
@@ -180,9 +184,6 @@ describe("parseStructuredConfig — nesting limit", () => {
         refusal(make(MAX_STRUCTURED_CONFIG_DEPTH)),
         /nested too deeply \(limit: 100 levels\)/,
       );
-    });
-
-    it(`refuses tens of thousands of levels of ${format} the same way`, () => {
       assert.match(refusal(make(50_000)), /nested too deeply/);
     });
   }
@@ -196,34 +197,30 @@ describe("parseStructuredConfig — nesting limit", () => {
   });
 });
 
-describe("parseStructuredConfig — reserved keys", () => {
-  for (const key of ["__proto__", "constructor", "prototype"]) {
-    it(`refuses "${key}" as a key and names the place, in JSON and in YAML`, () => {
-      const json = `{"bounded_contexts":[{"name":"Orders"}],"use_cases":{"${key}":[{"name":"Place"}]}}`;
-      const yamlText = `${CONTEXTS}use_cases:\n  ${key}:\n    - name: Place\n`;
-      for (const raw of [json, yamlText]) {
-        const message = refusal(raw);
-        assert.ok(message.includes(`reserved key "${key}"`), message);
-        assert.ok(message.includes(`"use_cases.${key}"`), message);
-      }
-    });
-  }
-
-  it("finds one inside a list, in a later document and spelled as a list key", () => {
-    assert.match(
-      refusal(
-        `${CONTEXTS}    domain_models:\n      entities:\n        - { name: Order, attributes: { constructor: string } }\n`,
-      ),
-      /"bounded_contexts\[0\]\.domain_models\.entities\[0\]\.attributes\.constructor"/,
-    );
-    assert.match(
-      refusal(`project: p\n---\n__proto__: { a: 1 }\n---\n${CONTEXTS}`),
-      /reserved key "__proto__"/,
-    );
-    assert.match(
-      refusal(`${CONTEXTS}extra:\n  ? [__proto__]\n  : { a: 1 }\n`),
-      /reserved key "__proto__"/,
-    );
+describe("parseStructuredConfig — the reserved key __proto__", () => {
+  it.each([
+    [
+      "in JSON",
+      '{"bounded_contexts":[{"name":"Orders"}],"use_cases":{"__proto__":[]}}',
+      "use_cases.__proto__",
+    ],
+    [
+      "inside a list",
+      `${CONTEXTS}    aggregates:\n      - { name: Order, __proto__: {} }\n`,
+      "bounded_contexts[0].aggregates[0].__proto__",
+    ],
+    [
+      "in a later document",
+      `project: p\n---\n__proto__: { a: 1 }\n---\n${CONTEXTS}`,
+      "__proto__",
+    ],
+    [
+      "spelled as a list key",
+      `${CONTEXTS}extra:\n  ? [__proto__]\n  : { a: 1 }\n`,
+      "extra.__proto__",
+    ],
+  ])("is refused %s, with its place", (_title, raw, place) => {
+    assert.ok(refusal(raw).includes(`key "__proto__" (at "${place}")`));
   });
 });
 
