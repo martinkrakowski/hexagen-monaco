@@ -43,10 +43,6 @@ import {
   MapNodeVisualUseCase,
 } from "@hexagen/ui-projection-compiler";
 import type { MapNodeVisualPort } from "@hexagen/ui-projection-compiler";
-import {
-  ElkGraphLayoutAdapter,
-  SolveGraphLayoutUseCase,
-} from "@hexagen/layout-engine";
 import type { UserSecretVaultPort } from "@hexagen/web-driver";
 import {
   LocalStorageMonacoAdapter,
@@ -56,10 +52,6 @@ import {
   IDBGenerationResultAdapter,
   MigrationOrchestrator,
   PersistenceDomainRegistry,
-  SavedProjectsMigrationStep,
-  SavedProjectsV3MigrationStep,
-  SavedProjectsV4MigrationStep,
-  EditorWorkspaceMigrationStep,
   RemoveUnusedSecretKeysStep,
 } from "@hexagen/web-driver";
 import { IDBWizardDraftAdapter } from "./adapters/idb-wizard-draft.adapter";
@@ -73,6 +65,7 @@ import {
   CachedEditorWorkspaceAdapter,
   HttpEditorWorkspaceAdapter,
 } from "./adapters/http-editor-workspace.adapter";
+import { OwnerCheckedChatPersistence } from "./adapters/owner-checked-chat-persistence.adapter";
 import type { StorageQuotaMonitor } from "@hexagen/web-driver";
 import { getStorageQuotaMonitor as createStorageQuotaMonitor } from "@hexagen/web-driver";
 import {
@@ -96,6 +89,8 @@ import {
 } from "@hexagen/agentic-interaction";
 import { InMemoryTransactionManager } from "@hexagen/transaction-system";
 
+import { BrowserProjectsAdapter } from "./adapters/browser-projects.adapter";
+import { CopyBrowserProjectsUseCase } from "./use-cases/copy-browser-projects.use-case";
 import {
   createWebLogger,
   createEventBus,
@@ -247,7 +242,10 @@ export const wireDependencies = (): {
   }
 
   // Chat Persistence → IndexedDB adapter
-  const chatPersistence = new IDBChatPersistenceAdapter();
+  const chatPersistence = new OwnerCheckedChatPersistence(
+    new IDBChatPersistenceAdapter(),
+    () => localSavedProjects.getFirstCacheOwner(),
+  );
   registry.set(
     PORT_NAMES.CHAT_PERSISTENCE,
     chatPersistence satisfies ChatPersistencePort,
@@ -266,12 +264,11 @@ export const wireDependencies = (): {
     domainRegistry satisfies PersistenceDomainRegistryPort,
   );
 
-  // Migration orchestrator → runs pending LS→IDB migrations on boot
+  // Migration orchestrator → runs pending browser-storage steps on boot.
+  // Projects and workspaces are not among them: the server holds them, and what
+  // an earlier version left in localStorage is copied only when the user says
+  // so (getCopyBrowserProjects).
   const migrationOrchestrator = new MigrationOrchestrator([
-    new SavedProjectsMigrationStep(savedProjectsAdapter, domainRegistry),
-    new SavedProjectsV3MigrationStep(savedProjectsAdapter),
-    new SavedProjectsV4MigrationStep(savedProjectsAdapter),
-    new EditorWorkspaceMigrationStep(localEditorWorkspace, domainRegistry),
     new RemoveUnusedSecretKeysStep(),
   ]);
   void migrationOrchestrator
@@ -299,13 +296,6 @@ export const wireDependencies = (): {
     new DefaultNodeVisualMapperAdapter(variantResolver);
   const mapNodeVisualUseCase = new MapNodeVisualUseCase(mapNodeVisualPort);
   registry.set(PORT_NAMES.MAP_NODE_VISUAL_USE_CASE, mapNodeVisualUseCase);
-
-  // Graph layout → ELK-based auto-layout
-  const elkGraphLayoutAdapter = new ElkGraphLayoutAdapter();
-  const solveGraphLayoutUseCase = new SolveGraphLayoutUseCase(
-    elkGraphLayoutAdapter,
-  );
-  registry.set(PORT_NAMES.SOLVE_GRAPH_LAYOUT_USE_CASE, solveGraphLayoutUseCase);
 
   // Server LLM Request Port -> dedicated use case
   const defaultModel = process.env.NEXT_PUBLIC_LLM_MODEL || "gpt-4o-mini";
@@ -418,6 +408,18 @@ export const getSavedProjectsPersistence = () =>
     PORT_NAMES.SAVED_PROJECTS_PERSISTENCE,
   );
 
+/**
+ * Always the user's own list, whichever tenant is active: the projects an
+ * earlier version kept in the browser never belonged to an organisation.
+ */
+export const getCopyBrowserProjects = () =>
+  new CopyBrowserProjectsUseCase(
+    new BrowserProjectsAdapter(getLogger()),
+    new HttpSavedProjectsAdapter(undefined, () => null),
+    (ownerId) => new HttpSavedProjectsAdapter(undefined, () => ownerId),
+    new HttpEditorWorkspaceAdapter(),
+  );
+
 export const getGenerationResultPersistence = () =>
   dependencies.get<GenerationResultPersistencePort>(
     PORT_NAMES.GENERATION_RESULT_PERSISTENCE,
@@ -454,11 +456,6 @@ export const getMapNodeVisualUseCase = () =>
 
 export const getGenerateHexagonalMapUseCase = () =>
   dependencies.get<GenerateHexagonalMapPort>(PORT_NAMES.GENERATE_HEXAGONAL_MAP);
-
-export const getSolveGraphLayoutUseCase = () =>
-  dependencies.get<SolveGraphLayoutUseCase>(
-    PORT_NAMES.SOLVE_GRAPH_LAYOUT_USE_CASE,
-  );
 
 export const getClientManifestGenerationUseCase = () =>
   dependencies.get<ClientManifestGenerationUseCase>(

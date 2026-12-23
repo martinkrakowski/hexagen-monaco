@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
 import { checkRateLimit } from "../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../lib/enforce-quota";
-import { ExecuteFullStagedGenerationUseCase } from "@hexagen/agentic-interaction";
+import {
+  DESCRIPTION_MAX_LENGTH,
+  ExecuteFullStagedGenerationUseCase,
+} from "@hexagen/agentic-interaction";
 import type {
   PromptVariables,
   StageTelemetry,
@@ -71,6 +74,16 @@ export async function POST(request: NextRequest) {
   if (!body.description || typeof body.description !== "string") {
     return new Response(
       JSON.stringify({ type: "error", message: "Missing description" }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+  }
+
+  if (body.description.length > DESCRIPTION_MAX_LENGTH) {
+    return new Response(
+      JSON.stringify({
+        type: "error",
+        message: `Description too long. Maximum ${DESCRIPTION_MAX_LENGTH.toLocaleString("en-US")} characters allowed.`,
+      }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
   }

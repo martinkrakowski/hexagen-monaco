@@ -1,6 +1,8 @@
 import { describe, it, vi } from "vitest";
 import assert from "node:assert";
 import { ExecuteStructuredConfigGenerationUseCase } from "../../../../src/application/use-cases/staged-generation/execute-structured-config-generation.use-case";
+import { MAX_REPAIR_OUTPUT_CHARS } from "../../../../src/application/use-cases/staged-generation/execute-manifest-repair.use-case";
+import { MAX_REPAIR_OPS } from "../../../../src/domain/manifest/apply-repair-ops";
 import type { SendStructuredRequestPort } from "@hexagen/local-llm/client";
 import type { TransactionManagerPort } from "@hexagen/transaction-system";
 
@@ -477,6 +479,49 @@ describe("ExecuteStructuredConfigGenerationUseCase — Stage 7 verify-and-repair
       assert.ok(result.validation.errors.some((e) => e.includes("R05")));
     }
   });
+
+  // Both outputs carry the op that clears the R05 (it is applied in the first
+  // test of this file), so only the limit can keep it from being applied.
+  const fix =
+    '{"op":"add-adapter","context":"orders","name":"PlaceOrderAdapter"}';
+  for (const [title, output, message] of [
+    [
+      "lists more edits than the limit",
+      `[${Array(MAX_REPAIR_OPS + 1)
+        .fill(fix)
+        .join(",")}]`,
+      "Repair proposed more than 500 edits — keeping the original manifest",
+    ],
+    [
+      "is longer than the limit",
+      `[${fix}]${" ".repeat(MAX_REPAIR_OUTPUT_CHARS)}`,
+      "Repair model call failed — keeping the original manifest",
+    ],
+  ] as const) {
+    it(`keeps the original manifest when the reviewer output ${title}`, async () => {
+      const run = async (reviewer?: SendStructuredRequestPort) => {
+        const chunks: string[] = [];
+        const result = await new ExecuteStructuredConfigGenerationUseCase(
+          stage6WithOneError(),
+          mockTransactionManager,
+          undefined,
+          undefined,
+          reviewer,
+        ).execute(cleanSpec, { onChunk: (chunk) => chunks.push(chunk) });
+        assert.ok(result.success);
+        return { result, chunks };
+      };
+      const original = await run();
+      const { result, chunks } = await run(reviewerEmittingOps(output));
+
+      assert.strictEqual(result.repair?.attempted, true);
+      assert.strictEqual(result.repair?.applied, false);
+      assert.strictEqual(result.value.yaml, original.result.value.yaml);
+      assert.ok(!result.value.yaml.includes("PlaceOrderAdapter"));
+      assert.deepStrictEqual(result.validation, original.result.validation);
+      assert.ok(chunks.includes(`Stage 7 · ${message}`), chunks.join("\n"));
+    });
+  }
 
   it("keeps the original when every op targets an unknown context (all skipped)", async () => {
     // The op set can only add/rename — it cannot delete a context or shrink the

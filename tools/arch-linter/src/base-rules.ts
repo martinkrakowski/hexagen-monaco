@@ -13,7 +13,11 @@ import path from "node:path";
 import { mergeSplitManifest } from "@hexagen/project-configuration/server";
 import { gitText } from "./git-ops.js";
 import { isEmptyLayout, loadLayoutConfig } from "./layout-config.js";
-import { loadOptionalYamlConfig } from "./optional-yaml-config.js";
+import { loadLinterConfig } from "./linter-config.js";
+import {
+  loadOptionalYamlConfig,
+  type OptionalYamlConfig,
+} from "./optional-yaml-config.js";
 import type { RuleSet } from "./rules-loosened.js";
 
 export type BaseRules =
@@ -215,11 +219,11 @@ async function readRules(
 
 async function loadRules(dir: string, manifestPath: string): Promise<RuleSet> {
   const read = (p: string) => fs.readFile(p, "utf8");
-  const optional = async (relative: string): Promise<unknown> => {
-    const load = await loadOptionalYamlConfig<unknown>(
-      path.join(dir, relative),
-      read,
-    );
+  const optional = async (
+    relative: string,
+    loader: (file: string) => Promise<OptionalYamlConfig<unknown>>,
+  ): Promise<unknown> => {
+    const load = await loader(path.join(dir, relative));
     if (load.kind === "invalid") throw new Error(`${relative}: ${load.reason}`);
     return load.kind === "loaded" ? load.value : undefined;
   };
@@ -229,8 +233,10 @@ async function loadRules(dir: string, manifestPath: string): Promise<RuleSet> {
   }
   return {
     manifest: await mergeSplitManifest(dir, path.join(dir, manifestPath)),
-    linterConfig: await optional(LINTER_CONFIG),
-    layerRules: await optional(LAYER_RULES),
+    linterConfig: await optional(LINTER_CONFIG, loadLinterConfig),
+    layerRules: await optional(LAYER_RULES, (file) =>
+      loadOptionalYamlConfig(file, read),
+    ),
     layout:
       layout.kind === "loaded" && !isEmptyLayout(layout.value)
         ? layout.value

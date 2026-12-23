@@ -24,11 +24,7 @@ export function useCanvasViewportManager({
   }, [reactFlowInstance]);
 
   useEffect(() => {
-    if (
-      shouldFitViewRef.current &&
-      !("error" in state) &&
-      state.isLayoutCalculating === false
-    ) {
+    if (shouldFitViewRef.current && !("error" in state)) {
       const timer = setTimeout(() => {
         fitView();
         shouldFitViewRef.current = false;

@@ -71,7 +71,7 @@ export function normalizeSubfolder(subfolder: string): string {
  * A configured layer folder (or subfolder) must stay inside the package:
  * reject absolute paths and `..` segments (unvalidated `/api/generate`
  * manifests reach this code — same posture as the SyncEngine module-name
- * guard and cross-context's `isSafePathSegment`). Exported so the scaffold
+ * guard and `isPathSegment`). Exported so the scaffold
  * (`ensureLayerFolders`) applies the same rule to configured subfolders
  * before any filesystem write.
  */

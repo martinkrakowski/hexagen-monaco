@@ -38,12 +38,20 @@ export function ctxIsSharedKernel(ctx: StructuredConfigContext): boolean {
   );
 }
 
+/** Without the placeholder a context listed as `Orders: {}` has. */
+function named(useCases: StructuredConfigUseCase[]): StructuredConfigUseCase[] {
+  return useCases.filter((useCase) => typeof useCase.name === "string");
+}
+
 export function lookupUseCases(
   config: StructuredConfig,
   contextName: string,
 ): StructuredConfigUseCase[] {
   if (!config.use_cases) return [];
-  if (config.use_cases[contextName]) return config.use_cases[contextName];
+  // Own keys only: a context may be named like a member every object has.
+  if (Object.hasOwn(config.use_cases, contextName)) {
+    return named(config.use_cases[contextName]);
+  }
 
   // Resolve all name aliases for this context (name + short field)
   const normalTarget = normalizeContextName(contextName);
@@ -67,7 +75,7 @@ export function lookupUseCases(
       nameCandidates.has(key) ||
       normalCandidates.has(normalizeContextName(key))
     ) {
-      return value;
+      return named(value);
     }
   }
   return [];

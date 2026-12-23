@@ -20,13 +20,24 @@ export const HAS_ENABLED_KEY = MODEL_PREFERENCE_KEYS.HAS_ENABLED_LOCAL_MODELS;
  * idempotent.
  */
 export function readAndMigrateLastModelId(): DomainModelId | null {
-  let raw = localStorage.getItem(LAST_MODEL_KEY);
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(LAST_MODEL_KEY);
+  } catch {
+    // Site data blocked: the same as nothing stored.
+    return null;
+  }
   if (!raw) return null;
 
   if (raw in LEGACY_MODEL_MIGRATION) {
     const migrated =
       LEGACY_MODEL_MIGRATION[raw as keyof typeof LEGACY_MODEL_MIGRATION];
-    localStorage.setItem(LAST_MODEL_KEY, migrated);
+    try {
+      localStorage.setItem(LAST_MODEL_KEY, migrated);
+    } catch {
+      // Best effort: the migrated id is still returned, and the next read
+      // migrates it again.
+    }
     raw = migrated;
   }
 

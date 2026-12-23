@@ -1,7 +1,7 @@
 # Proposal: a CLI command that removes an installed template
 
 **Date:** 2026-10-10
-**Status:** Decided by the owner on 2026-10-11. The contract is the section "The decided contract" below.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #857, #859 and #860 (the removal plan, the filesystem side and the use case in `packages/template-engine`), #861 (`hexagen remove <template>`, `packages/sync/src/commands/remove/index.ts`) and #862 (README). Nothing is left. Earlier status: Decided by the owner on 2026-10-11. The contract is the section "The decided contract" below.
 Where the proposal's text further down disagrees with that section, the section wins; each such place
 is marked "Decided:". No code written yet.
 **Origin:** fleet inbox item `hx-cli-remove-command` (owner answer 2026-10-10: write a short proposal first).

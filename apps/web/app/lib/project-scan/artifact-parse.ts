@@ -18,7 +18,11 @@
  */
 import { mkdtemp, open, readdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { scanWorkspaceBaseDir } from "./workspace-root";
+import { createServerPathHider } from "./server-paths";
+import {
+  resolveInstallationRoot,
+  scanWorkspaceBaseDir,
+} from "./workspace-root";
 import {
   MAX_SCAN_ERROR_CHARS,
   MAX_SCAN_LAYOUT_EXCERPT_CHARS,
@@ -534,6 +538,10 @@ export async function ingestHandoffZip(input: {
 
     const warnings: string[] = [];
     const texts: HandoffArtifactTexts = {};
+    const hide = await createServerPathHider(
+      [dir],
+      [path.dirname(dir), resolveInstallationRoot()],
+    );
     for (const [name, candidates] of byName) {
       candidates.sort((a, b) => {
         const depth = a.split(path.sep).length - b.split(path.sep).length;
@@ -549,7 +557,7 @@ export async function ingestHandoffZip(input: {
         limitFor(name),
       );
       if (!read.ok) {
-        warnings.push(`${name} could not be read (${read.error}).`);
+        warnings.push(`${name} could not be read (${hide(read.error)}).`);
         continue;
       }
       texts[name] = { text: read.text, truncated: read.truncated };

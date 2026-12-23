@@ -1,5 +1,8 @@
 import { listNames, renderDiagnostic } from "./diagnostic-text.js";
-import type { DomainPackageAllowlistEntry } from "./layer-purity-violation.js";
+import type {
+  ApplicationPackageAllowlistEntry,
+  DomainPackageAllowlistEntry,
+} from "./layer-purity-violation.js";
 
 export type { DomainPackageAllowlistEntry };
 
@@ -28,6 +31,22 @@ export interface LinterConfig {
    * linter hard-coding one. Empty by default in generated projects.
    */
   domain_package_allowlist?: DomainPackageAllowlistEntry[];
+  /**
+   * Whether `npm-package-in-application` runs. **Opt-in; absent means off**:
+   * the application layer may use npm packages by default (ADR-0054 §2c).
+   */
+  application_packages?: {
+    enforce?: boolean;
+  };
+  /** Per-context exceptions to `npm-package-in-application`. */
+  application_package_allowlist?: ApplicationPackageAllowlistEntry[];
+  /**
+   * Whether `dom-global-in-domain` runs. **Opt-in; absent means off.** It has no
+   * allow-list; uses that exist when it is turned on go into the baseline.
+   */
+  domain_globals?: {
+    enforce?: boolean;
+  };
   package_rules?: {
     name: string;
     restricted_to?: string[];

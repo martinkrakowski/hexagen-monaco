@@ -125,9 +125,6 @@ export function useCloudLLM() {
         if (byokCiphertext && byokProvider) {
           requestBody.byokCiphertext = byokCiphertext;
           requestBody.byokProvider = byokProvider;
-        } else {
-          const keyResult = await retrieveApiKey(vaultRef.current);
-          requestBody.apiKey = keyResult.success ? keyResult.apiKey : "";
         }
 
         const response = await fetchWithCsrf(CHAT_ENDPOINT, {

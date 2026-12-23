@@ -242,7 +242,10 @@ export const DATA_KEYS = [
 // or are scheduled for removal.
 export const PREFERENCE_KEYS = [
   "hexagen:saved-projects-owner", // IDB: cache bookkeeping (idb-saved-projects.adapter.ts)
+  "hexagen:saved-projects-first-owner", // IDB: cache bookkeeping (idb-saved-projects.adapter.ts)
   "hexagen:workspace-lift", // IDB: lift stamp bookkeeping (idb-editor-workspace.adapter.ts)
+  "hexagen:governance-owner:", // IDB: cache bookkeeping (owner-checked-chat-persistence.adapter.ts)
+  "hexagen:governance-sync", // IDB: which governance threads the server has, ids and revisions only (idb-governance-sync.store.ts)
   "hexagen:workspace-conflicts", // IDB: conflict diagnostics, counts only (idb-editor-workspace.adapter.ts)
   "hexagen:workspace-conflict-backup:", // IDB: the copy that lost a workspace conflict choice, newest three per project (idb-editor-workspace.adapter.ts)
   "hexagen:generation:", // IDB: generation-result cache (idb-generation-result.adapter.ts)
@@ -262,12 +265,13 @@ export const PREFERENCE_KEYS = [
   "hexagen:manifest-flow:remember-choice", // localStorage: remember choice flag (model-preference-keys.ts)
   "hexagen:local-llm:cache-metadata:", // localStorage: model cache metadata prefix (model-preference-keys.ts)
   "hexagen:model-verification-cache", // localStorage: model verification result cache (model-verification-cache.adapter.ts)
+  "hexagen:browser-projects-answer", // localStorage: the answer about copying older projects (browser-projects.adapter.ts)
   "hexagen:migration:status", // localStorage: migration orchestrator status (migration-orchestrator.ts)
   "hexagen:persistence-domain:migrated:", // localStorage: migration flag prefix (persistence-domain-registry.ts)
   "monaco-session-", // localStorage: Monaco editor session state (local-storage-monaco.adapter.ts)
-  "hexagen-saved-projects", // localStorage: legacy saved-projects migration source (saved-projects-migration-step.ts)
+  "hexagen-saved-projects", // localStorage: older saved-projects list, copied only on request (browser-projects.adapter.ts)
   "hexagen-wizard-draft", // localStorage: key named by the deprecated local-storage-wizard-draft.adapter.ts; its migration step is deleted
-  "hexagen-editor-workspace-", // localStorage: legacy editor-workspace migration source (editor-workspace-migration-step.ts)
+  "hexagen-editor-workspace-", // localStorage: older editor workspaces, copied only on request (browser-projects.adapter.ts)
   "byok:keys", // localStorage: removed keys deleted at start by remove-unused-secret-keys-step.ts
   "hexagen:vault:encrypted-payload", // localStorage: removed keys deleted at start by remove-unused-secret-keys-step.ts
   "hexagen-workspace-layout-v1", // localStorage: react-resizable-panels autoSaveId (constants.ts)

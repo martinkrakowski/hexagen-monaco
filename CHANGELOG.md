@@ -13,6 +13,22 @@ is the guard working, not a fault to bypass.
 
 **New: `hexagen ontology generate`, with an optional manifest key `ontology: { source, out_dir }`.** The command reads the domain ontology at `source` and writes the generated Drizzle schema, Zod contracts and row-level security policies into `out_dir`. `--dry-run` lists the files and writes nothing. A file in `out_dir` that does not carry the generated comment is never replaced without `--force`, and no file is deleted. `hexagen sync` does not generate these files. Without the key nothing changes. A project that adds the key needs this version or later of both packages: older versions refuse a manifest with a key they do not know.
 
+Generated SQL now covers the link tables of many-to-many links.
+
+Source maps keep line numbers but no longer contain source text.
+
+Exit codes and the keys of the JSON line are unchanged. A project that passes with 0.20.0 passes with this version, unless its `linter-config.yaml` is larger than 1 MiB: that is now the same error as a file that does not parse (exit 2).
+
+**New opt-in rule: `npm-package-in-application`.** With `application_packages.enforce: true` in `linter-config.yaml`, an npm package imported in an `application/` layer is a violation unless `application_package_allowlist` grants it to that context. The list has the shape of `domain_package_allowlist`. A wrong type or an unknown key inside the two new keys is a config error (exit 2). The rule is off by default, and while it is off every project's `Assumptions:` line counts one more opt-in rule off than before, also under `assumptions.rulesOff`.
+
+**New opt-in rule: `dom-global-in-domain`.** With `domain_globals.enforce: true`, a browser global such as `window`, `document` or `localStorage` used as a value in a `domain/` layer is a violation. A wrong type or an unknown key inside `domain_globals` is a config error (exit 2). It is off by default and adds one more to the count of opt-in rules off.
+
+`hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings. `hexagen report` runs the same linter, so its "Drift vs baseline" section is filled in.
+
+`hexagen sync` and `hexagen manifest split` write only inside the workspace, with links resolved. A manifest name or a `generator.sync.stubs.naming` template that does not fit this ends the run with an error that names it. A naming template may still add a subfolder.
+
+**Changed: `hexagen arch refactor` no longer commits by default.** Pass `--auto-commit` to commit; only the files the rename wrote are staged and committed, and a commit that fails ends the run with exit 1. The command now needs a git repository with no uncommitted changes (untracked files count). If the rename or its validation fails, only the files the rename wrote are restored. The diff of what was changed, or rolled back, is saved under `.hexagen/refactor/`, which is added to the repository's `info/exclude`, and its path is printed. A rename that changes no file, or that would move a file onto an existing one, is an error.
+
 ## 0.20.0
 
 Exit codes are unchanged, and JSON output only gained the key `protectedRoot`. A project that passes with 0.19.0 passes with this version. An existing project gets no changed file unless it sets the new manifest key.

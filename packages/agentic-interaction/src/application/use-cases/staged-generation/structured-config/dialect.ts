@@ -85,6 +85,28 @@ function dialectToAggregate(
 }
 
 /**
+ * Fields authored in another form than the canonical one, where the meaning is
+ * plain: a list or a number as `responsibility` is written out, one event name
+ * is a list of one, and empty text in place of a list means "not given". Text
+ * in place of `value_objects` names no value object.
+ */
+function normalizeTextFields(ctx: Record<string, unknown>): void {
+  const { responsibility, aggregates, value_objects, events_published } = ctx;
+  const items: unknown[] = [responsibility].flat();
+  if (
+    (responsibility ?? null) !== null &&
+    items.every((item) => item === null || typeof item !== "object")
+  ) {
+    ctx.responsibility = items.join("; ");
+  }
+  if (aggregates === "") delete ctx.aggregates;
+  if (typeof value_objects === "string") delete ctx.value_objects;
+  if (typeof events_published === "string") {
+    ctx.events_published = [events_published];
+  }
+}
+
+/**
  * Map the rich "hexagonal" import dialect onto the canonical StructuredConfig
  * fields the pipeline actually reads — `aggregates`, `value_objects`,
  * `events_published`, `layers.application.ports`, and the top-level `use_cases`
@@ -166,7 +188,8 @@ export function normalizeDialect(config: StructuredConfig): StructuredConfig {
     );
   }
 
-  const useCasesFromDialect: Record<string, StructuredConfigUseCase[]> = {};
+  // Keyed by context name, which may be any string: a Map, not an object.
+  const useCasesFromDialect = new Map<string, StructuredConfigUseCase[]>();
   // Canonical top-level `use_cases` win over the dialect even when keyed by a
   // context alias (`name` vs `short`) — `lookupUseCases` resolves both — so compare
   // on the normalized form, not exact keys, before taking dialect use cases. Only
@@ -207,6 +230,7 @@ export function normalizeDialect(config: StructuredConfig): StructuredConfig {
 
   for (const ctx of config.bounded_contexts) {
     const dm = ctx.domain_models;
+    normalizeTextFields(ctx as unknown as Record<string, unknown>);
 
     // Canonical lists can be LLM-emitted too: a nameless aggregate flows into
     // the domain analysis as an `undefined` name and ends as `- null` in the
@@ -334,15 +358,21 @@ export function normalizeDialect(config: StructuredConfig): StructuredConfig {
         .filter((v): v is string => typeof v === "string" && v.length > 0)
         .some((v) => canonicalUseCaseKeys.has(normalizeContextName(v)));
       if (!coveredByCanonical) {
-        useCasesFromDialect[ctx.name] = ucs.map((uc) => ({ name: uc.name }));
+        useCasesFromDialect.set(
+          ctx.name,
+          ucs.map((uc) => ({ name: uc.name })),
+        );
       }
     }
   }
 
-  if (Object.keys(useCasesFromDialect).length > 0) {
+  if (useCasesFromDialect.size > 0) {
     // A non-empty canonical `use_cases` entry wins over the dialect; empty
     // placeholders were dropped above, so they neither block nor overwrite it.
-    config.use_cases = { ...useCasesFromDialect, ...canonicalUseCases };
+    config.use_cases = {
+      ...Object.fromEntries(useCasesFromDialect),
+      ...canonicalUseCases,
+    };
   }
 
   return config;

@@ -2,7 +2,7 @@
 
 **Date:** 2026-09-08
 **Author:** orchestrator (from the reference project, the first downstream project to feed it)
-**Status:** draft — for the owner's review. Nothing built.
+**Status:** PARTLY SHIPPED (checked 2026-12-23 at 0.20.0): #670 (G1), #671 (G2), #674 (G3) and #677 (G4, `packages/template-engine/src/infrastructure/list-findings.ts`). Left: G5 (`hexagen findings`), G6 (the MCP reader), G6b (web generation still keeps no template record) and G7 (`hexagen findings new`). Earlier status: draft — for the owner's review. Nothing built.
 **Verified against:** `main` at `c1038b31`
 **Orchestration:** ported into this repo on 2026-09-08 — `.claude/skills/orchestrate-wave/`,
 `scripts/wave-event.sh`, `scripts/merge-prs.sh`. §8 records what differs here.

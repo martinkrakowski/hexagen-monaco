@@ -46,7 +46,8 @@ const OPTIONS: ModeOption[] = [
   {
     mode: "scaffold",
     label: "Re-publish scaffold",
-    description: "Push the freshly generated scaffold to the connected repo.",
+    description:
+      "Push the freshly generated scaffold to a new branch of the connected repo.",
     Icon: RotateCw,
   },
   {

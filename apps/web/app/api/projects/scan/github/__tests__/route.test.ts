@@ -4,6 +4,16 @@ import { NextRequest } from "next/server";
 import { ANON_SESSION_COOKIE } from "../../../../../../lib/anon-session";
 import { getQuotaStore, QUOTA_LIMITS } from "../../../../../../lib/quota-store";
 import { GITHUB_SCAN_ENV_VAR } from "@/lib/project-scan/clone";
+import {
+  MAX_SCAN_LAYOUT_EXCERPT_CHARS,
+  MAX_SCAN_REPORT_CHARS,
+} from "@/lib/project-scan/limits";
+import { scanChildEnv } from "@/lib/project-scan/scan-child";
+import type { ProjectScanResponse } from "@/lib/project-scan/types";
+import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
+import { readDetectedPackages } from "../../../../../../features/brownfield/BrownfieldFlow/scan-artifacts";
+import { validateLayoutRows } from "../../../../../../features/brownfield/LayoutRatify/layout-draft";
+import { isProjectScanResponse } from "../../../../../../features/brownfield/ScanProgress/scan-stream";
 
 /* ------------------------------------------------------------------ */
 /* Doubles                                                             */
@@ -13,6 +23,9 @@ const cloneRepository = vi.hoisted(() => vi.fn());
 const preflightRepository = vi.hoisted(() => vi.fn());
 const cleanup = vi.hoisted(() => vi.fn(async () => {}));
 const resolveHexagenBin = vi.hoisted(() => vi.fn(() => null as string | null));
+const removeInstalledPackages = vi.hoisted(() =>
+  vi.fn(async (_scanDir: string) => {}),
+);
 const execFileMock = vi.hoisted(() =>
   vi.fn(
     (
@@ -28,7 +41,9 @@ const execFileMock = vi.hoisted(() =>
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, execFile: execFileMock };
+  const mocked = { ...actual, execFile: execFileMock };
+  // Vitest reads a builtin's named exports off `default` as well.
+  return { ...mocked, default: mocked };
 });
 
 vi.mock("@/lib/project-scan/clone", async (importOriginal) => {
@@ -59,6 +74,12 @@ vi.mock("@/lib/project-scan/hexagen-bin", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/project-scan/hexagen-bin")>();
   return { ...actual, resolveHexagenBin };
+});
+
+vi.mock("@/lib/project-scan/scan-child", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/project-scan/scan-child")>();
+  return { ...actual, removeInstalledPackages };
 });
 
 vi.mock("@/lib/monorepo-root", () => ({
@@ -445,6 +466,184 @@ describe("NDJSON stream", () => {
         (frame) => frame.type === "stage-complete" && frame.stage === 0,
       ),
     );
+  });
+
+  it("prepares the clone and starts the CLI in a fixed environment", async () => {
+    resolveHexagenBin.mockReturnValue("/opt/hexagen/bin/hexagen");
+    execFileMock.mockClear();
+    removeInstalledPackages.mockClear();
+
+    await frames(await postJson(VALID_BODY, { sid: freshSid() }));
+
+    const repoDir = "/tmp/hexagen-clone-test/repo";
+    assert.deepEqual(removeInstalledPackages.mock.calls, [[repoDir]]);
+    assert.equal(execFileMock.mock.calls.length, 1);
+    const options = execFileMock.mock.calls[0]![2] as { env: unknown };
+    assert.deepEqual(options.env, scanChildEnv(repoDir));
+    assert.ok(
+      removeInstalledPackages.mock.invocationCallOrder[0]! <
+        execFileMock.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("does not start the CLI when the clone cannot be prepared", async () => {
+    resolveHexagenBin.mockReturnValue("/opt/hexagen/bin/hexagen");
+    execFileMock.mockClear();
+    removeInstalledPackages.mockRejectedValueOnce(new Error("EACCES"));
+
+    const parsed = await frames(
+      await postJson(VALID_BODY, { sid: freshSid() }),
+    );
+
+    const last = parsed[parsed.length - 1];
+    assert.equal(last.type, "error");
+    assert.equal(last.code, "scan_could_not_run");
+    assert.equal(execFileMock.mock.calls.length, 0);
+  });
+
+  describe("the findings list", () => {
+    const REPO_DIR = "/tmp/hexagen-clone-test/repo";
+    const FINDING = {
+      rule: "in-port-unknown",
+      file: "packages/orders/src/application/ports/in/orders.ts",
+      specifier: "Orders.place",
+      message: `must use a typed contract (${REPO_DIR}/packages/orders/src/application/ports/in/orders.ts)`,
+    };
+    const NO_ENTRIES = { fresh: [], baselined: [], stale: [], expired: [] };
+
+    /** Runs the route over a CLI that prints `envelope` and exits 1. */
+    async function scanWith(envelope: Record<string, unknown>) {
+      resolveHexagenBin.mockReturnValue("/opt/hexagen/bin/hexagen");
+      execFileMock.mockImplementationOnce((_file, _args, _options, callback) =>
+        callback(
+          Object.assign(new Error("exit 1"), {
+            code: 1,
+            stdout: `next steps\n${JSON.stringify({
+              schemaVersion: "1.0.0",
+              reportMarkdown: "# report",
+              ...envelope,
+            })}\n`,
+          }),
+          "",
+          "",
+        ),
+      );
+      const parsed = await frames(
+        await postJson(VALID_BODY, { sid: freshSid() }),
+      );
+      const last = parsed[parsed.length - 1];
+      assert.equal(last.type, "done");
+      // Whatever the CLI printed, the page accepts the frame.
+      assert.equal(isProjectScanResponse(last.result), true);
+      return last.result as ProjectScanResponse;
+    }
+
+    it("reaches the page with every bucket, and nothing beside it", async () => {
+      const suppressed = {
+        rule: "cross-context-import",
+        file: "packages/billing/src/app.ts",
+        specifier: "@acme/shipping",
+        message: "",
+        reason: "legacy coupling",
+        expires: "2026-12-31",
+      };
+      const { findings } = await scanWith({
+        findings: {
+          collected: true,
+          fresh: [{ ...FINDING, note: "not in the contract" }],
+          baselined: [suppressed],
+          stale: [suppressed],
+          expired: [suppressed],
+          introduced: [FINDING],
+        },
+      });
+
+      assert.deepEqual(findings, {
+        collected: true,
+        fresh: [
+          {
+            ...FINDING,
+            message:
+              "must use a typed contract (packages/orders/src/application/ports/in/orders.ts)",
+          },
+        ],
+        baselined: [suppressed],
+        stale: [suppressed],
+        expired: [suppressed],
+      });
+    });
+
+    it("says in its own words that the CLI collected nothing", async () => {
+      const result = await scanWith({
+        findings: {
+          collected: false,
+          failureReason: "failed to start: spawn /opt/hexagen/lint ENOENT",
+          ...NO_ENTRIES,
+        },
+      });
+
+      assert.equal(result.findings?.collected, false);
+      assert.match(
+        result.findings?.failureReason ?? "",
+        /did not finish with a findings list/,
+      );
+      assert.equal(JSON.stringify(result).includes("/opt/"), false);
+    });
+
+    it("keeps a missing list missing, never zero findings", async () => {
+      assert.equal((await scanWith({})).findings, null);
+    });
+
+    it("finishes the scan when one entry is malformed", async () => {
+      const result = await scanWith({
+        findings: {
+          collected: true,
+          ...NO_ENTRIES,
+          fresh: [FINDING, { ...FINDING, message: { text: "x" } }],
+        },
+      });
+      assert.equal(result.verdict, "violations");
+      assert.equal(result.findings?.collected, false);
+    });
+
+    it("names the project folder in every text, not the working folder", async () => {
+      const lint = `${resolveInstallationRoot()}/node_modules/.bin/hexagen-lint`;
+      // The limit falls inside the second mention of the folder.
+      const filler = "R".repeat(MAX_SCAN_REPORT_CHARS - 55);
+      const result = await scanWith({
+        layout: `# ${REPO_DIR}/package.json\n`,
+        reportMarkdown: `Workspace: ${REPO_DIR}\n${filler} ${REPO_DIR}`,
+        error: `Command failed: ${lint}`,
+        findings: {
+          collected: true,
+          ...NO_ENTRIES,
+          fresh: [{ ...FINDING, message: `read by ${lint}` }],
+        },
+      });
+
+      assert.equal(result.layoutExcerpt, "# ./package.json\n");
+      assert.equal(result.reportMarkdown, `Workspace: .\n${filler} .`);
+      assert.equal(
+        result.errorMessage,
+        "Command failed: ./node_modules/.bin/hexagen-lint",
+      );
+      const sent = JSON.stringify(result);
+      assert.equal(sent.includes("hexagen-clone"), false);
+      assert.equal(sent.includes("/tmp"), false);
+      assert.equal(sent.includes(resolveInstallationRoot()), false);
+    });
+
+    it("says whether the layout was cut", async () => {
+      const whole = await scanWith({ layout: "contexts: {}\n" });
+      assert.equal(whole.layoutTooLarge, false);
+
+      const cut = await scanWith({
+        layout: "x".repeat(MAX_SCAN_LAYOUT_EXCERPT_CHARS + 1),
+      });
+      assert.equal(cut.layoutTooLarge, true);
+      assert.deepEqual(readDetectedPackages(cut.layoutExcerpt).packages, []);
+      assert.notEqual(validateLayoutRows([]).blockingReason, null);
+    });
   });
 
   it("only ever emits codes from the F-35 set", async () => {

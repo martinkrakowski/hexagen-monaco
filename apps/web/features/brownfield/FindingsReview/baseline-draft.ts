@@ -90,19 +90,23 @@ export function findingKey(finding: {
 /**
  * What the scan is able to tell this screen about findings.
  *
- * THREE arms, not two, because `ProjectScanResponse.findings` has three
- * meaningful states and collapsing any pair of them produces a false green:
+ * SEPARATE arms, because collapsing any of them into another produces a false
+ * green or the wrong advice:
  *
  *  - `collected`     — the CLI read the buckets. Numbers can be trusted, and
  *                      zero fresh findings really does mean zero.
- *  - `not-collected` — the CLI tried and could not (`collected: false`, which
- *                      the wire type forces to carry a `failureReason`).
+ *  - `not-collected` — the CLI tried and could not, or its list was unusable
+ *                      (`collected: false`, which the wire type forces to
+ *                      carry a `failureReason`).
+ *  - `too-many`      — the list was read and is too long to review here. Its
+ *                      own arm because the advice differs: another scan would
+ *                      end the same way, the CLI has no such limit.
  *  - `not-reported`  — the field was absent or null. An older `hexagen` on the
  *                      server's PATH emits an envelope without it, and a
  *                      response assembled before the CLI ran has none either.
  *
- * Neither failure arm is "0 findings", and neither may be ratified as a clean
- * tree — see `validateFindingsReview`, which blocks on both.
+ * No failure arm is "0 findings", and none may be ratified as a clean tree —
+ * see `validateFindingsReview`, which blocks on each of them.
  */
 export type FindingsReviewSource =
   | {
@@ -113,10 +117,11 @@ export type FindingsReviewSource =
       readonly expired: readonly ScanFinding[];
     }
   | { readonly kind: "not-collected"; readonly failureReason: string }
+  | { readonly kind: "too-many"; readonly failureReason: string }
   | { readonly kind: "not-reported" };
 
 /**
- * Normalises the wire field into the three-arm source above.
+ * Normalises the wire field into the source above.
  *
  * `undefined` and `null` are both `not-reported`: `findings` is optional on
  * `ProjectScanResponse` and is documented there as "not reported", which is
@@ -136,7 +141,7 @@ export function readScanFindings(
   if (!findings.collected) {
     const stated = findings.failureReason.trim();
     return {
-      kind: "not-collected",
+      kind: findings.failureCode === "too-many" ? "too-many" : "not-collected",
       failureReason: stated === "" ? "the scan gave no reason" : stated,
     };
   }
@@ -665,6 +670,9 @@ function deriveBlockingReason(
   if (source.kind === "not-collected") {
     return `The scan could not read its findings (${source.failureReason}), so there is nothing to ratify. An unread list is not an empty one — go back and run the scan again.`;
   }
+  if (source.kind === "too-many") {
+    return `This page cannot show the list because ${source.failureReason}, so there is nothing to ratify here. Use the hexagen CLI in your repository instead.`;
+  }
   if (source.kind === "not-reported") {
     return "This scan reported no findings list at all, so there is nothing to ratify. That is not the same as a clean tree — go back and run the scan again with a current hexagen CLI.";
   }
@@ -798,7 +806,13 @@ export function describeUnavailableFindings(
   if (source.kind === "not-collected") {
     return {
       title: "The scan could not read the findings",
-      description: `The scan reported: ${source.failureReason}. Nothing was checked, so this is not a clean tree — there is no list to review and no baseline to write.`,
+      description: `The scan reported: ${source.failureReason}. An unread list is not a clean tree, so there is nothing to review here and no baseline to write.`,
+    };
+  }
+  if (source.kind === "too-many") {
+    return {
+      title: "Too many findings to review here",
+      description: `The architecture check ran, but ${source.failureReason}, which is more than this page can show. It shows none of them, because a shortened list would look like less debt than there is. Run hexagen scan in your repository to see and work through them; a new scan on this page would end the same way.`,
     };
   }
   if (source.kind === "not-reported") {

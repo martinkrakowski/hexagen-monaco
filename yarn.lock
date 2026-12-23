@@ -1150,7 +1150,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@hexagen/layout-engine@workspace:*, @hexagen/layout-engine@workspace:packages/layout-engine":
+"@hexagen/layout-engine@workspace:packages/layout-engine":
   version: 0.0.0-use.local
   resolution: "@hexagen/layout-engine@workspace:packages/layout-engine"
   dependencies:
@@ -13210,7 +13210,6 @@ __metadata:
     "@hexagen/eslint-plugin-ui": "workspace:*"
     "@hexagen/external-integration": "workspace:*"
     "@hexagen/governance": "workspace:*"
-    "@hexagen/layout-engine": "workspace:*"
     "@hexagen/local-llm": "workspace:*"
     "@hexagen/manifest-generation": "workspace:*"
     "@hexagen/messaging": "workspace:*"

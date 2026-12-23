@@ -1,6 +1,11 @@
 import { describe, it, expect } from "vitest";
 
 import {
+  MAX_SCAN_FINDING_KEY_CHARS,
+  MAX_SCAN_FINDING_TEXT_CHARS,
+  MAX_SCAN_FINDINGS,
+} from "@/lib/project-scan/limits";
+import {
   applyScanFrame,
   collectLogLines,
   describePreStreamFailure,
@@ -148,6 +153,34 @@ describe("parseScanFrame", () => {
     expect(parseScanFrame(line({ type: "stage-start" }))).toBeNull();
   });
 
+  it("drops keys it does not know, at every level of a frame", () => {
+    const finding = { rule: "r", file: "f", specifier: "s", message: "m" };
+    const buckets = { fresh: [finding], baselined: [], stale: [], expired: [] };
+    const result = doneResult({ findings: { collected: true, ...buckets } });
+    const extended = doneResult({
+      later: 1,
+      findings: {
+        collected: true,
+        ...buckets,
+        fresh: [{ ...finding, later: 1 }],
+        later: 1,
+      },
+    });
+    expect(
+      parseScanFrame(line({ type: "done", result: extended, later: 1 })),
+    ).toStrictEqual({ kind: "done", outcome: result, runId: RUN_ID });
+  });
+
+  it("refuses a frame with a reserved key", () => {
+    const good = line({ type: "done", result: doneResult() });
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      expect(parseScanFrame(`{"${key}":1,${good.slice(1)}`)).toBeNull();
+      expect(
+        parseScanFrame(good.replace('"verdict"', `"${key}":{},"verdict"`)),
+      ).toBeNull();
+    }
+  });
+
   it("keeps an unrecognised error code as `unknown` WITHOUT losing it", () => {
     const frame = parseScanFrame(
       line({ type: "error", code: "teapot", message: "?" }),
@@ -243,12 +276,36 @@ describe("isScanErrorCode / isProjectScanResponse", () => {
       "none",
       {},
       { collected: false },
+      { collected: false, failureReason: "x", failureCode: "other" },
       { ...collected, stale: undefined },
       { ...collected, fresh: [null] },
       { ...collected, fresh: [{ ...finding, message: { text: "x" } }] },
     ]) {
       expect(isProjectScanResponse(doneResult({ findings }))).toBe(false);
     }
+
+    // The route's limits hold here too: at the limit yes, one more no.
+    const text = (length: number) => "x".repeat(length);
+    const accepts = (fresh: unknown[]) =>
+      isProjectScanResponse(doneResult({ findings: { ...collected, fresh } }));
+    // `expired` holds one: the same finding is counted once, another one is not.
+    expect(accepts(Array(MAX_SCAN_FINDINGS).fill(finding))).toBe(true);
+    const other = { ...finding, specifier: "node:path" };
+    expect(accepts(Array(MAX_SCAN_FINDINGS - 1).fill(other))).toBe(true);
+    expect(accepts(Array(MAX_SCAN_FINDINGS).fill(other))).toBe(false);
+    const key = MAX_SCAN_FINDING_KEY_CHARS;
+    expect(accepts([{ ...finding, file: text(key) }])).toBe(true);
+    expect(accepts([{ ...finding, file: text(key + 1) }])).toBe(false);
+    const cut = `${text(MAX_SCAN_FINDING_TEXT_CHARS)}…`;
+    expect(accepts([{ ...finding, message: cut }])).toBe(true);
+    expect(accepts([{ ...finding, message: `${cut}…` }])).toBe(false);
+
+    expect(isProjectScanResponse(doneResult({ layoutTooLarge: true }))).toBe(
+      true,
+    );
+    expect(isProjectScanResponse(doneResult({ layoutTooLarge: "yes" }))).toBe(
+      false,
+    );
   });
 });
 
