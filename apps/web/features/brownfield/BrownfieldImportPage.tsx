@@ -75,13 +75,12 @@ import { fetchWithCsrf } from "@/lib/csrf-fetch";
  * rule for a flow that ends on a result screen and is doubly true of `report`,
  * which the machine makes terminal-with-actions.
  *
- * ## What is NOT wired here, and is flagged rather than faked
+ * ## The ratified manifest
  *
- * The ratified manifest is held in the flow state; it is NOT yet POSTed to
- * `/api/projects/bootstrap` (BF-4.3). That route exists and works, but wiring it
- * needs its own error surface, and inventing a silent one would be worse than an
- * honest gap. The gate bundle the user takes away does not depend on it — the
- * install-gate route builds from `scanId` alone.
+ * It is held in the flow state. On the report screen an explicit press sends it
+ * to `/api/projects/bootstrap` and offers the returned `manifest.yaml` for
+ * download; see `ManifestBootstrap`. The gate bundle does not depend on it —
+ * the install-gate route builds from `scanId` alone.
  */
 
 /**
