@@ -43,7 +43,11 @@ interface PlannedFile {
   target: string;
   content: string;
   action: OntologyFileAction;
+  /** What the file held when it was checked; `null` when it did not exist. */
+  checked: Buffer | null;
 }
+
+type Decision = Pick<PlannedFile, "action" | "checked"> | { refusal: string };
 
 const messageOf = (e: unknown): string =>
   e instanceof Error ? e.message : String(e);
@@ -63,6 +67,17 @@ async function exists(target: string): Promise<boolean> {
   }
 }
 
+/**
+ * Whether both paths name one file. The names can differ: a file system that
+ * ignores case, or a hard link.
+ */
+async function isSameFile(a: string, b: string): Promise<boolean> {
+  const [left, right] = await Promise.all(
+    [a, b].map((file) => fs.lstat(file, { bigint: true })),
+  );
+  return left?.dev === right?.dev && left?.ino === right?.ino;
+}
+
 /** What to do with one emitted file, or the reason it may not be written. */
 async function planFile(
   workspace: OntologyWorkspace,
@@ -70,13 +85,13 @@ async function planFile(
   content: string,
   force: boolean,
   isGenerated: (content: string) => boolean,
-): Promise<{ action: OntologyFileAction } | { refusal: string }> {
-  if (target === workspace.sourcePath) {
-    return { refusal: "is the ontology source itself" };
-  }
+): Promise<Decision> {
   const symlink = await refuseSymlinkedPath(workspace.root, target);
   if (symlink !== null) return { refusal: symlink };
-  if (!(await exists(target))) return { action: "create" };
+  if (!(await exists(target))) return { action: "create", checked: null };
+  if (await isSameFile(target, workspace.sourcePath)) {
+    return { refusal: "is the ontology source itself" };
+  }
   const current = await safeReadBytes(target, MAX_EXISTING_BYTES);
   if (!current.ok) {
     return {
@@ -87,7 +102,7 @@ async function planFile(
     };
   }
   if (current.bytes.equals(Buffer.from(content, "utf8"))) {
-    return { action: "unchanged" };
+    return { action: "unchanged", checked: current.bytes };
   }
   if (!force && !isGenerated(current.bytes.toString("utf8"))) {
     return {
@@ -95,7 +110,7 @@ async function planFile(
         "has no generated comment on its first line; use --force to replace it",
     };
   }
-  return { action: "update" };
+  return { action: "update", checked: current.bytes };
 }
 
 async function writePlanned(
@@ -105,13 +120,19 @@ async function writePlanned(
   const guard = async (): Promise<void> => {
     const refusal = await refuseSymlinkedPath(workspace.root, file.target);
     if (refusal !== null) throw new Error(refusal);
+    if (file.checked === null) return;
+    // The decision to replace was made on this content, so it must still be it.
+    const now = await safeReadBytes(file.target, MAX_EXISTING_BYTES);
+    if (!now.ok || !now.bytes.equals(file.checked)) {
+      throw new Error("it changed while the command was running");
+    }
   };
   await guard();
   if (file.action === "create") {
     // Never replaces: a file that appeared since the plan makes this fail.
     await writeFileExclusive(file.target, file.content, guard);
   } else {
-    await writeFileReplace(file.target, file.content);
+    await writeFileReplace(file.target, file.content, guard);
   }
 }
 
@@ -169,7 +190,7 @@ export async function runOntologyGenerate(
       if ("refusal" in planned) {
         refused.push({ path: shown, reason: planned.refusal });
       } else {
-        plan.push({ path: shown, target, content, action: planned.action });
+        plan.push({ path: shown, target, content, ...planned });
       }
     }
     if (refused.length > 0) {
