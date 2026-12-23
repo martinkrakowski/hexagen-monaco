@@ -35,6 +35,12 @@ package's `package.json`; the tier is the one the table above gives it.
 `@hexagen-monaco/sync` also contains the template files in
 `packages/template-engine/templates`.
 
+Everything inside a published npm package, including the compiled code and
+template files listed above, is licensed under that package's licence
+(FSL-1.1-ALv2) in the form in which it is published. The source of those
+packages in this repository stays in the proprietary tier. This describes each
+version as published and does not change any published version's licence.
+
 ## Licence texts
 
 The FSL-1.1-ALv2 text is the unmodified Functional Source License template from

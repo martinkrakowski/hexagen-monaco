@@ -1228,4 +1228,6 @@ Licensed under the Functional Source License, Version 1.1, ALv2 Future License (
 
 This package also contains compiled code from these packages of the same repository: `@hexagen/project-configuration`, `@hexagen/shared` and `@hexagen/template-engine`, and the template files of the template engine. In the repository they are in the tier "Platform and generator packs" (see [LICENSING.md](https://github.com/martinkrakowski/hexagen-monaco/blob/main/LICENSING.md#what-the-npm-packages-contain)).
 
+Everything inside a published version of this package, including that compiled code and those template files, is licensed under FSL-1.1-ALv2 in the form in which it is published; the source of those packages in the repository stays in the proprietary tier. This describes each version as published and does not change any published version's licence.
+
 The Hexagen-Monaco name is a trademark of Krakowski Cloud Solutions, LLC.
