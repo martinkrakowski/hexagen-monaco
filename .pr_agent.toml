@@ -80,10 +80,11 @@ max_model_tokens = 70000
 # and falls back to patch_extra_lines_before when that line is not found.
 #
 # The 70000 prompt budget above is unchanged, so the window arithmetic still
-# holds. At most 39 lines per hunk are new (30 before, 9 after), roughly 400
-# tokens at 10 tokens a line. 100 hunks on a ~20k diff plus ~12k of context
-# files is ~71k: over budget, and PR-Agent then drops ALL extra lines and works
-# from the plain diff before it prunes any file.
+# holds. At most 44 lines per hunk are new: 35 before (the header was beyond the
+# old 10-line search, which fell back to 5) and 9 after, roughly 440 tokens at
+# 10 tokens a line. 100 hunks on a ~20k diff plus ~12k of context files is
+# ~76k: over budget, and PR-Agent then drops ALL extra lines and works from the
+# plain diff before it prunes any file.
 max_extra_lines_before_dynamic_context = 40
 patch_extra_lines_before = 10
 patch_extra_lines_after = 10
