@@ -338,7 +338,8 @@ function lineTooLong(): Result<string> {
 }
 
 /** Waits `ms` milliseconds, or rejects as soon as the signal aborts. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+async function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
@@ -387,7 +388,8 @@ async function* streamProvider(
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
   // Ends the request, its response included. The provider's own time limit
-  // covers the wait for the headers only; the caller's signal covers it all.
+  // covers the wait for the headers of a usable response, repeated requests
+  // included, and not its body; the caller's signal covers it all.
   const abortController = new AbortController();
   const timeout = setTimeout(
     () => abortController.abort(),

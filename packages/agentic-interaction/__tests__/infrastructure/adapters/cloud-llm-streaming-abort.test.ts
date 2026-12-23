@@ -174,6 +174,20 @@ describe("cloud-llm-streaming — the request's signal", () => {
     assert.equal(vi.getTimerCount(), 0);
   });
 
+  it("does not start that wait when the abort came with the answer", async () => {
+    vi.useFakeTimers();
+    const abort = new AbortController();
+    const fetchMock = vi.fn(async () => {
+      abort.abort();
+      return new Response("slow down", { status: 429 });
+    });
+    const seen = collect(fetchMock, abort.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(vi.getTimerCount(), 0);
+    assert.deepEqual(await seen, ["failure"]);
+    assert.equal(fetchMock.mock.calls.length, 1);
+  });
+
   it("sends nothing when the signal has aborted already", async () => {
     const fetchMock = stallingFetch([]);
     assert.deepEqual(await collect(fetchMock, AbortSignal.abort()), [
