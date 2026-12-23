@@ -180,11 +180,21 @@ export function createMCPServer(root: MCPCompositionRoot): MCPServerAdapter {
     root.manifestDiffPort,
   );
   const initializeFeatureWorktreeToolUseCase =
-    new InitializeFeatureWorktreeToolUseCase(root.reportGovernancePort);
+    new InitializeFeatureWorktreeToolUseCase(
+      root.reportGovernancePort,
+      root.traceWritePort,
+      root.grantSignaturePort,
+    );
   const submitArchitecturalSpecToolUseCase =
-    new SubmitArchitecturalSpecToolUseCase(root.reportGovernancePort);
+    new SubmitArchitecturalSpecToolUseCase(
+      root.reportGovernancePort,
+      root.traceWritePort,
+      root.grantSignaturePort,
+    );
   const logAgentRemediationToolUseCase = new LogAgentRemediationToolUseCase(
     root.reportGovernancePort,
+    root.traceWritePort,
+    root.grantSignaturePort,
   );
   const getTransactionToolUseCase = new GetTransactionToolUseCase(
     root.transactionManagerPort,
