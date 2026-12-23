@@ -53,6 +53,13 @@ interface PendingBarrelWrite {
   isNew: boolean;
 }
 
+/** The `src/` folders that get barrels; what lies outside is not re-exported. */
+export const BARRELLED_LAYERS: readonly string[] = [
+  "domain",
+  "application",
+  "infrastructure",
+];
+
 /**
  * Recursively generate barrels for a package's src directory.
  *
@@ -80,7 +87,6 @@ export async function generateRecursiveBarrels(
 ): Promise<GeneratorResult> {
   const result = createEmptyResult();
   const srcDir = path.join(moduleDir, "src");
-  const layers = ["domain", "application", "infrastructure"];
 
   const pendingWrites: PendingBarrelWrite[] = [];
   const preserved: string[] = [];
@@ -88,7 +94,7 @@ export async function generateRecursiveBarrels(
 
   // Process each layer
   const layersWithContent: string[] = [];
-  for (const layer of layers) {
+  for (const layer of BARRELLED_LAYERS) {
     const layerDir = path.join(srcDir, layer);
 
     try {

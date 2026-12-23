@@ -607,8 +607,9 @@ export class SyncEngine {
       this.noteFailure("Apps", appsResult);
       // Cross-context transport (Phase 3a): bespoke event-bus ports + adapters +
       // shared contracts. Runs after apps and before the pass-2 barrels (disk-based,
-      // so they re-export the emitted files). Sole writer of these files — they are
-      // not declared in the manifest layers, so generateStubs cannot clobber them.
+      // so they re-export the emitted files). A context may declare the same port
+      // or adapter in its layers: generateStubs reads the same plan and does not
+      // write a stub that would export its name a second time.
       const crossContextResult = await generateCrossContext(
         this.fullConfig,
         this.report,
