@@ -70,6 +70,53 @@ describe("hexagen-lint — linter-config.yaml", () => {
     assert.match(refused.stderr, /larger than 1048576 bytes/);
   });
 
+  /** Names that every JavaScript object also answers to. */
+  const RESERVED = ["__proto__", "constructor", "prototype"];
+  const SERVICE = {
+    "packages/billing/src/application/service.ts":
+      'import * as used from "zod";\nexport const a = used;\n',
+  };
+
+  it.each(RESERVED)(
+    "exits 2 for %s inside the two keys, so it sets nothing",
+    async (name) => {
+      for (const [yaml, field] of [
+        [
+          `application_packages: { ${name}: { enforce: true } }`,
+          "application_packages",
+        ],
+        [
+          `application_packages: { enforce: true }\napplication_package_allowlist: [{ package: billing, ${name}: { allowed_packages: [zod] } }]`,
+          "application_package_allowlist.0",
+        ],
+      ]) {
+        const root = await lintFixture({
+          ...SERVICE,
+          [LINTER_CONFIG]: `${yaml}\n`,
+        });
+        const result = await runLint(root, "--json");
+        assert.equal(result.code, 2, result.stderr);
+        assert.ok(result.stderr.includes(` ${field}: `), result.stderr);
+      }
+    },
+  );
+
+  it.each(RESERVED)(
+    "takes no switch and no grant from a top-level %s key",
+    async (name) => {
+      const off = await lintFixture({
+        ...SERVICE,
+        [LINTER_CONFIG]: `${name}: { application_packages: { enforce: true } }\n`,
+      });
+      assert.equal((await runLint(off)).code, 0);
+      const ungranted = await lintFixture({
+        ...SERVICE,
+        [LINTER_CONFIG]: `application_packages: { enforce: true }\n${name}: { application_package_allowlist: [{ package: billing, allowed_packages: [zod] }] }\n`,
+      });
+      assert.equal((await runLint(ungranted)).code, 1);
+    },
+  );
+
   it("leaves every other key as it was, whatever its shape", () => {
     const config = {
       global_whitelist: "x",

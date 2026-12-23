@@ -26,15 +26,20 @@ const DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 function computeUsedBytes(): number {
   if (typeof window === "undefined") return 0;
 
-  let total = 0;
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key === null) continue;
-    const value = localStorage.getItem(key);
-    if (value === null) continue;
-    total += new Blob([key]).size + new Blob([value]).size;
+  try {
+    let total = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key === null) continue;
+      const value = localStorage.getItem(key);
+      if (value === null) continue;
+      total += new Blob([key]).size + new Blob([value]).size;
+    }
+    return total;
+  } catch {
+    // Site data blocked: the same as nothing stored.
+    return 0;
   }
-  return total;
 }
 
 export function createStorageQuotaMonitor(): StorageQuotaMonitor {
@@ -90,31 +95,42 @@ export function createStorageQuotaMonitor(): StorageQuotaMonitor {
     let trimmed = 0;
     const keysToRemove: string[] = [];
 
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key === null) continue;
-      if (
-        !key.startsWith(WORKSPACE_KEY_PREFIX) &&
-        !key.startsWith(IDB_WORKSPACE_KEY_PREFIX)
-      )
-        continue;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key === null) continue;
+        if (
+          !key.startsWith(WORKSPACE_KEY_PREFIX) &&
+          !key.startsWith(IDB_WORKSPACE_KEY_PREFIX)
+        )
+          continue;
 
-      const raw = localStorage.getItem(key);
-      if (raw === null) continue;
+        const raw = localStorage.getItem(key);
+        if (raw === null) continue;
 
-      try {
-        const parsed = JSON.parse(raw) as { updatedAt?: number };
-        if (typeof parsed.updatedAt === "number" && parsed.updatedAt < cutoff) {
-          keysToRemove.push(key);
+        try {
+          const parsed = JSON.parse(raw) as { updatedAt?: number };
+          if (
+            typeof parsed.updatedAt === "number" &&
+            parsed.updatedAt < cutoff
+          ) {
+            keysToRemove.push(key);
+          }
+        } catch {
+          continue;
         }
-      } catch {
-        continue;
       }
+    } catch {
+      // What was read before the failure can still be trimmed; the rest is left.
     }
 
     for (const key of keysToRemove) {
-      localStorage.removeItem(key);
-      trimmed++;
+      try {
+        localStorage.removeItem(key);
+        trimmed++;
+      } catch {
+        // Best effort. Only sessions that were really removed are counted.
+      }
     }
 
     if (trimmed > 0) {
@@ -127,12 +143,12 @@ export function createStorageQuotaMonitor(): StorageQuotaMonitor {
   function getLruSavedProjectIds(): string[] {
     if (typeof window === "undefined") return [];
 
-    const raw =
-      localStorage.getItem(SAVED_PROJECTS_IDB_KEY) ??
-      localStorage.getItem(SAVED_PROJECTS_LS_KEY);
-    if (!raw) return [];
-
     try {
+      const raw =
+        localStorage.getItem(SAVED_PROJECTS_IDB_KEY) ??
+        localStorage.getItem(SAVED_PROJECTS_LS_KEY);
+      if (!raw) return [];
+
       const parsed = JSON.parse(raw) as Array<{
         id: string;
         updatedAt: number;

@@ -3,8 +3,13 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { ManifestRatificationPayload } from "../ManifestRatify/manifest-draft";
+import { CSRF_ERROR_CODE } from "../../../lib/csrf";
 import { ManifestBootstrap } from "./ManifestBootstrap";
-import { BOOTSTRAP_ENDPOINT, MANIFEST_FILE_PATH } from "./bootstrap-request";
+import {
+  BOOTSTRAP_CLIENT_TIMEOUT_MS,
+  BOOTSTRAP_ENDPOINT,
+  MANIFEST_FILE_PATH,
+} from "./bootstrap-request";
 
 // No jest-dom matchers, and React is not imported; see Report.test.tsx.
 
@@ -77,6 +82,7 @@ describe("ManifestBootstrap", () => {
     expect(text).toMatch(/layout\.yaml is not created here/);
     expect(text).toMatch(/belongs to the layout step/);
     expect(text).toMatch(/gate bundle works without/);
+    expect(text).toMatch(/already exists there, this one replaces it/);
   });
 
   it("posts the ratified answers, then downloads only on a second press", async () => {
@@ -192,6 +198,97 @@ describe("ManifestBootstrap", () => {
     unmount();
 
     expect(init.signal?.aborted).toBe(true);
+  });
+
+  describe("the time limit", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Rejects the way `fetch` does when its signal ends it. */
+    const endedBy = (init: RequestInit | undefined) =>
+      new Promise<never>((_, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+
+    it.each([
+      ["no headers arrive", (init?: RequestInit) => endedBy(init)],
+      [
+        "the body never ends",
+        async (init?: RequestInit) => {
+          const response = created();
+          response.json = () => endedBy(init);
+          return response;
+        },
+      ],
+    ])("stops waiting when %s, and can be retried", async (_, respond) => {
+      fetchMock.mockImplementationOnce((_url: string, init?: RequestInit) =>
+        respond(init),
+      );
+      render(<ManifestBootstrap payload={PAYLOAD} />);
+      act(() => createButton().click());
+
+      await act(() =>
+        vi.advanceTimersByTimeAsync(BOOTSTRAP_CLIENT_TIMEOUT_MS - 1),
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /did not answer in time/,
+      );
+
+      fetchMock.mockResolvedValueOnce(created());
+      await act(async () => {
+        screen.getByRole("button", { name: "Try again" }).click();
+      });
+      expect(
+        screen.getByRole("button", { name: "Download manifest.yaml" }),
+      ).toBeTruthy();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it("stops waiting when the token request before a retry gets no answer", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation((url: string) =>
+        url === BOOTSTRAP_ENDPOINT
+          ? Promise.resolve(
+              Response.json({ error: CSRF_ERROR_CODE }, { status: 403 }),
+            )
+          : answerLater,
+      );
+      let answer: (response: Response) => void = () => {};
+      const answerLater = new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+      render(<ManifestBootstrap payload={PAYLOAD} />);
+      act(() => createButton().click());
+
+      await act(() => vi.advanceTimersByTimeAsync(BOOTSTRAP_CLIENT_TIMEOUT_MS));
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /did not answer in time/,
+      );
+
+      // A late token changes nothing on screen.
+      await act(async () => {
+        answer(Response.json({ token: "t" }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /did not answer in time/,
+      );
+      // And anything still sent after it carries the ended signal.
+      const [url, init] = fetchMock.mock.lastCall as [string, RequestInit];
+      expect(url).toBe(BOOTSTRAP_ENDPOINT);
+      expect(init.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the text on screen when the browser refuses the download", async () => {

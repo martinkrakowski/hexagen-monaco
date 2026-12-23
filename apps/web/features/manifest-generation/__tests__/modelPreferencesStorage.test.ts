@@ -5,6 +5,9 @@ import {
   getModelPreferences,
   saveModelPreferences,
   clearModelPreferences,
+  clearModelCacheMetadata,
+  getModelCacheMetadata,
+  updateModelCacheMetadata,
 } from "../ModelSelectionFlow/modelPreferencesStorage";
 import { DomainModelId } from "@hexagen/local-llm";
 
@@ -74,6 +77,28 @@ describe("modelPreferencesStorage", () => {
       assert.strictEqual(prefs.rememberApiKey, false);
       assert.strictEqual(prefs.skipAiSetup, false);
       assert.strictEqual(prefs.rememberChoice, false);
+    });
+
+    it("answers the defaults and never throws when every access is refused", () => {
+      const defaults = getModelPreferences();
+      const denied = () => {
+        throw new DOMException("denied", "SecurityError");
+      };
+      Object.defineProperty(globalThis, "localStorage", {
+        value: { getItem: denied, setItem: denied, removeItem: denied },
+        configurable: true,
+        writable: true,
+      });
+
+      assert.deepStrictEqual(getModelPreferences(), defaults);
+      assert.deepStrictEqual(getModelCacheMetadata("m"), {
+        verifiedAt: null,
+        downloadCompleted: false,
+      });
+      saveModelPreferences({ skipAiSetup: true, lastModelId: null });
+      updateModelCacheMetadata("m", { downloadCompleted: true });
+      clearModelCacheMetadata("m");
+      clearModelPreferences();
     });
 
     it("should read stored values", () => {

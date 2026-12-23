@@ -50,7 +50,18 @@ export class MigrationOrchestrator {
   }
 
   private async executePending(): Promise<MigrationResult[]> {
-    const status = this.getStatus();
+    const stored = this.readStoredStatus();
+    if (!stored.readable) {
+      // Which steps are done is unknown, so none is run and none is recorded.
+      return [
+        {
+          success: false,
+          recordsMigrated: 0,
+          errors: ["Migration status could not be read from browser storage"],
+        },
+      ];
+    }
+    const status = this.parseStatus(stored.raw);
     const pending = this.steps.filter(
       (step) => !status.completedSteps.includes(step.id),
     );
@@ -87,7 +98,22 @@ export class MigrationOrchestrator {
       };
     }
 
-    const raw = localStorage.getItem(this.statusKey);
+    // Unreadable reports every step as pending, never as complete.
+    const stored = this.readStoredStatus();
+    return this.parseStatus(stored.readable ? stored.raw : null);
+  }
+
+  private readStoredStatus():
+    | { readable: true; raw: string | null }
+    | { readable: false } {
+    try {
+      return { readable: true, raw: localStorage.getItem(this.statusKey) };
+    } catch {
+      return { readable: false };
+    }
+  }
+
+  private parseStatus(raw: string | null): MigrationStatus {
     if (!raw) {
       return {
         completedSteps: [],
@@ -125,18 +151,35 @@ export class MigrationOrchestrator {
   private markComplete(stepId: string): void {
     if (typeof window === "undefined") return;
 
-    const status = this.getStatus();
-    if (!status.completedSteps.includes(stepId)) {
-      status.completedSteps.push(stepId);
-    }
-    localStorage.setItem(this.statusKey, JSON.stringify(status));
+    this.updateStoredStatus((status) => {
+      if (!status.completedSteps.includes(stepId)) {
+        status.completedSteps.push(stepId);
+      }
+    });
   }
 
   private updateLastRun(): void {
     if (typeof window === "undefined") return;
 
-    const status = this.getStatus();
-    status.lastRunAt = Date.now();
-    localStorage.setItem(this.statusKey, JSON.stringify(status));
+    this.updateStoredStatus((status) => {
+      status.lastRunAt = Date.now();
+    });
+  }
+
+  /**
+   * Best effort, and never blind: a status that cannot be read is not replaced,
+   * because that would drop the steps already recorded in it. A step whose
+   * completion could not be stored stays pending and runs again next time.
+   */
+  private updateStoredStatus(change: (status: MigrationStatus) => void): void {
+    const stored = this.readStoredStatus();
+    if (!stored.readable) return;
+    const status = this.parseStatus(stored.raw);
+    change(status);
+    try {
+      localStorage.setItem(this.statusKey, JSON.stringify(status));
+    } catch {
+      // Not recorded, so not complete.
+    }
   }
 }

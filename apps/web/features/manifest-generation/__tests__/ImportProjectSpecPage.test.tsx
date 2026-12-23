@@ -1,6 +1,14 @@
 import React from "react";
 import { fileURLToPath } from "node:url";
-import { describe, it, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import {
+  describe,
+  it,
+  beforeAll,
+  afterAll,
+  afterEach,
+  beforeEach,
+  vi,
+} from "vitest";
 import assert from "node:assert";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -91,6 +99,54 @@ afterAll(() => {
 beforeEach(() => {
   server.resetHandlers();
   routerPush.mockClear();
+});
+
+describe("ImportProjectSpecPage in a browser that refuses session storage", () => {
+  const denied = () => {
+    throw new DOMException("denied", "SecurityError");
+  };
+  const upload = async (user: ReturnType<typeof userEvent.setup>) => {
+    render(<ImportProjectSpecPage />);
+    await user.upload(
+      screen.getByLabelText(/upload manifest or spec/i),
+      new File(["Build a SaaS app"], "description.txt", { type: "text/plain" }),
+    );
+    await screen.findByText(/description detected/i);
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
+  });
+
+  it("opens, takes an upload and goes back", async () => {
+    vi.stubGlobal("sessionStorage", {
+      getItem: denied,
+      setItem: denied,
+      removeItem: denied,
+    });
+    const user = userEvent.setup();
+    await upload(user);
+
+    await user.click(screen.getByRole("button", { name: /back/i }));
+    await waitFor(() =>
+      assert.strictEqual(screen.queryByText(/description detected/i), null),
+    );
+  });
+
+  it("leaves no earlier text behind when the new one does not fit", async () => {
+    const stored = new Map([
+      ["import_spec_original_content", "an earlier upload"],
+    ]);
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: denied,
+      removeItem: (key: string) => void stored.delete(key),
+    });
+    await upload(userEvent.setup());
+
+    assert.deepStrictEqual([...stored], []);
+  });
 });
 
 describe("ImportProjectSpecPage", () => {

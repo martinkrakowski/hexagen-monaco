@@ -21,8 +21,23 @@ const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 
 const STORAGE_KEY = "hexagen-theme";
 
+/**
+ * The theme picked in this visit when the browser would not store it. Without
+ * it the next snapshot would read the old value back and undo the toggle.
+ */
+let unstoredTheme: Theme | null = null;
+
+function readStoredTheme(): Theme | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY) as Theme | null;
+  } catch {
+    // Site data blocked: the same as nothing stored.
+    return null;
+  }
+}
+
 function getSnapshot(): Theme {
-  const stored = localStorage.getItem(STORAGE_KEY) as Theme | null;
+  const stored = unstoredTheme ?? readStoredTheme();
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   return stored || (prefersDark ? "dark" : "light");
 }
@@ -59,7 +74,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   const applyTheme = useCallback((newTheme: Theme) => {
-    localStorage.setItem(STORAGE_KEY, newTheme);
+    try {
+      localStorage.setItem(STORAGE_KEY, newTheme);
+      unstoredTheme = null;
+    } catch {
+      unstoredTheme = newTheme;
+    }
     if (newTheme === "dark") {
       document.documentElement.classList.add("dark");
     } else {

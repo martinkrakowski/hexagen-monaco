@@ -42,6 +42,16 @@ export class InvalidZipError extends Error {
   }
 }
 
+/** A folder layout the scanner does not accept. Mapped like any unreadable zip. */
+export class UnsupportedZipLayoutError extends InvalidZipError {
+  constructor() {
+    super();
+    this.name = "UnsupportedZipLayoutError";
+    this.message =
+      "The zip has a folder layout that cannot be scanned and was rejected";
+  }
+}
+
 export type ZipUnpackLimitKind =
   | "entries"
   | "entry-bytes"
@@ -122,13 +132,47 @@ export function assertSafeZipEntry(destRoot: string, entryName: string): void {
   }
 }
 
+/**
+ * Folders that belong to the machine a project came from, not to its source.
+ * They are left out at any depth, whatever their case.
+ */
+const LEFT_OUT = new Set(["node_modules", ".git"]);
+
 function shouldSkipEntry(name: string): boolean {
   const posix = name.replace(/\\/g, "/");
   return (
+    posix.split("/").some((part) => LEFT_OUT.has(part.toLowerCase())) ||
     posix.startsWith("__MACOSX/") ||
     posix.endsWith("/.DS_Store") ||
     posix === ".DS_Store"
   );
+}
+
+/** True when the archive has a folder layout the scanner does not accept. */
+function hasBareRepositoryLayout(
+  entries: ReadonlyArray<{ readonly name: string; readonly dir: boolean }>,
+): boolean {
+  const files = new Set<string>();
+  const folders = new Set<string>();
+  for (const entry of entries) {
+    const full = path.posix
+      .resolve("/", entry.name.replace(/\\/g, "/"))
+      .toLowerCase();
+    (entry.dir ? folders : files).add(full);
+    for (let up = path.posix.dirname(full); up !== "/"; ) {
+      folders.add(up);
+      up = path.posix.dirname(up);
+    }
+  }
+  return [...files].some((file) => {
+    if (path.posix.basename(file) !== "head") return false;
+    const beside = (name: string) =>
+      path.posix.join(path.posix.dirname(file), name);
+    return (
+      files.has(beside("commondir")) ||
+      (folders.has(beside("objects")) && folders.has(beside("refs")))
+    );
+  });
 }
 
 /**
@@ -170,6 +214,10 @@ export async function unpackZipToDir(
       throw new DuplicateZipEntryError(resolved);
     }
     seenNormalizedPaths.add(resolved);
+  }
+
+  if (hasBareRepositoryLayout(entries)) {
+    throw new UnsupportedZipLayoutError();
   }
 
   let filesWritten = 0;
