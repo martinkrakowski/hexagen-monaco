@@ -199,6 +199,29 @@ describe("HttpOrgsAdapter", () => {
     }
   });
 
+  it("cancelInvite DELETEs the encoded handle and treats 204 as success", async () => {
+    const { fetchImpl, calls } = recordingFetch(
+      () => new Response(null, { status: 204 }),
+    );
+    const gateway = new HttpOrgsAdapter(fetchImpl);
+    const cancelled = await gateway.cancelInvite("org-1", "octo-cat");
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.url, "/api/orgs/org-1/invites/octo-cat");
+    assert.equal(calls[0]?.init?.method, "DELETE");
+    assert.equal(cancelled.success, true);
+  });
+
+  it("cancelInvite maps a refusal to a forbidden result", async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({ error: "forbidden", message: "no", statusCode: 403 }, 403),
+    );
+    const gateway = new HttpOrgsAdapter(fetchImpl);
+    const cancelled = await gateway.cancelInvite("org-1", "ada");
+    assert.equal(cancelled.success, false);
+    if (!cancelled.success) assert.equal(cancelled.error.kind, "forbidden");
+  });
+
   it("changeRole PATCHes by immutable userId and maps the last-owner 409", async () => {
     const { fetchImpl, calls } = recordingFetch((url, init) =>
       init?.method === "PATCH" && url === "/api/orgs/org-1/members/user-9"
