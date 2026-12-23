@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimit } from "../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../lib/enforce-quota";
+import { longOptionMessage } from "../../../../lib/quota-store";
 import { GenerateManifestFromDescriptionUseCase } from "@hexagen/agentic-interaction";
 import {
   createProjectDescription,
@@ -126,6 +127,34 @@ export async function POST(
     );
   }
 
+  const tooLong = longOptionMessage(body);
+  if (tooLong) {
+    return NextResponse.json(
+      { success: false, error: tooLong },
+      { status: 400 },
+    );
+  }
+
+  // Create project description value object
+  let projectDescription: ProjectDescription;
+  try {
+    projectDescription = createProjectDescription(body.description, {
+      language: body.language,
+      platform: body.platform,
+      deployment: body.deployment,
+      additionalContext: body.additionalContext,
+    });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Invalid project description",
+        details: error instanceof Error ? error.message : "Validation failed",
+      },
+      { status: 400 },
+    );
+  }
+
   // Free-tier daily quota (per anonymous session). The per-IP check above is the
   // burst backstop; this is the durable daily cap.
   const quota = await enforceDailyQuota(request, "generation");
@@ -133,26 +162,6 @@ export async function POST(
     return quota.response as NextResponse<GenerateManifestResponse>;
 
   try {
-    // Create project description value object
-    let projectDescription: ProjectDescription;
-    try {
-      projectDescription = createProjectDescription(body.description, {
-        language: body.language,
-        platform: body.platform,
-        deployment: body.deployment,
-        additionalContext: body.additionalContext,
-      });
-    } catch (error) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Invalid project description",
-          details: error instanceof Error ? error.message : "Validation failed",
-        },
-        { status: 400 },
-      );
-    }
-
     // Dependencies come from the composition root (HEX-003). This route used
     // to `new` its own secret vault, selector adapter and transaction manager,
     // and carried a SECOND hard-coded fallback chain (openai → anthropic only)
