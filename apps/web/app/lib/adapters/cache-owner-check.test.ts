@@ -354,10 +354,10 @@ describe("project purge: the workspace owner is checked", () => {
         value: (idb.store.get(`hexagen:governance:${key}`) ??
           []) as GovernanceEntry[],
       }),
-      saveGovernanceThread: async () => ({
-        success: true as const,
-        value: undefined,
-      }),
+      saveGovernanceThread: async (key: string, entries: GovernanceEntry[]) => {
+        idb.store.set(`hexagen:governance:${key}`, entries);
+        return { success: true as const, value: undefined };
+      },
       purgeProjectData: async (
         id: string,
         options?: { keepWorkspace?: boolean },
@@ -439,12 +439,25 @@ describe("project purge: the workspace owner is checked", () => {
     assert.deepEqual(idb.store.get(WS_KEY), { files: "newer" });
   });
 
-  it("still puts back another sign-in's thread and keeps the workspace", async () => {
+  it("removes a workspace first written while the purge runs, when none was cached at the check", async () => {
+    const { port, hooks } = purgeSetup(ALICE);
+    idb.store.delete(WS_KEY);
+    user = BOB;
+    hooks.duringPurge = async () => {
+      idb.store.set(WS_KEY, { files: "late" });
+    };
+    await port.purgeProjectData(ID);
+    // Accepted: the check found nothing to keep, so the purge removes it.
+    assert.equal(idb.store.has(WS_KEY), false);
+  });
+
+  it("puts back another sign-in's thread and keeps the workspace", async () => {
     const { port } = purgeSetup(ALICE);
     user = BOB;
     idb.store.set(`hexagen:governance-owner:${ID}-a`, ALICE);
     const purged = await port.purgeProjectData(ID);
     assert.equal(purged.success, true);
     assert.deepEqual(idb.store.get(WS_KEY), CACHED);
+    assert.deepEqual(idb.store.get(`hexagen:governance:${ID}-a`), [entry("g")]);
   });
 });
