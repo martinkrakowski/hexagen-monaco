@@ -228,3 +228,61 @@ Add an explicit "preview" phase where patches are displayed but not stored.
 - `useArchitectureModification` hook — Frontend React hook
 - `packages/transaction-system` — Transaction state management
 - `packages/reconciliation-engine` — Patch reconciliation with lint filtering
+
+---
+
+## Amendment 2026-12-23: Changes apply to the user's saved project
+
+The text above stays as the record of the first decision. This amendment replaces its target and its addresses. The feature is off until it is complete.
+
+### Kept
+
+- Two steps: propose, then accept or reject. Nothing changes the project until the user accepts.
+- The proposal is streamed as server-sent events with the same event names as above.
+
+### Replaced
+
+- **Target.** A change applies to the signed-in user's saved project, not to a manifest file. `manifestPath` and `lineage` leave the request; the project is named by `projectId` in the address.
+- **Proposals.** A proposal is a list of commands taken from a fixed list. A command outside the list is refused. Each proposal is stored in the database with the version of the project it was made against.
+- **Undo.** Undo restores the stored earlier project. It does not use git, and `restoreFromGit` has no part in it.
+- **Lint.** Accept checks the project after the commands are applied; if the check fails, nothing is saved and the change stays `proposed`.
+
+### Addresses
+
+| Step    | Address                                                    |
+| ------- | ---------------------------------------------------------- |
+| Propose | `POST /api/projects/[projectId]/changes` (stream)          |
+| Accept  | `POST /api/projects/[projectId]/changes/[changeId]/accept` |
+| Reject  | `POST /api/projects/[projectId]/changes/[changeId]/reject` |
+| Undo    | `POST /api/projects/[projectId]/changes/[changeId]/undo`   |
+
+The same four exist below `/api/tenants/[ownerId]/projects/[projectId]/` for a project owned by another account the caller may act for.
+
+The request body of the propose step holds `intent` only. Accept, reject and undo take no body except an optional `reason` on reject. The propose stream ends with `pipeline_complete` carrying `changeId`, the project `version` and the `commands`.
+
+### States
+
+```
+proposed → accepted → undone
+proposed → rejected
+proposed → expired
+```
+
+| State      | Meaning                                                                   |
+| ---------- | ------------------------------------------------------------------------- |
+| `proposed` | Commands stored, project unchanged, awaiting the user                     |
+| `accepted` | Commands applied to the saved project; the earlier project is kept        |
+| `undone`   | The earlier project is restored; final                                    |
+| `rejected` | The user declined; the project is unchanged; final                        |
+| `expired`  | Not decided in time, or the project moved to a newer version first; final |
+
+Accept answers `409` unless the change is `proposed` and its stored version still equals the project's version. Undo answers `409` unless the change is `accepted` and is the latest accepted change of the project. Other errors keep the codes above: `404` for an unknown change or a project the caller may not see, `400` for a malformed request.
+
+### Old addresses
+
+`/api/architecture/modify/stream`, `/accept` and `/reject` answer `404` while the feature is switched off, and are deleted in a later change.
+
+### Consequences
+
+- Transaction states `speculative`, `committed` and `rolled_back` are not used by the new flow.
+- The expiry of a hanging proposal, named under Negative consequences above, is now a state.
