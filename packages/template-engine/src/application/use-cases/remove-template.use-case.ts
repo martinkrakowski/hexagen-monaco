@@ -100,11 +100,6 @@ export class RemoveTemplateUseCase {
     // Step 1. `absent` is a refusal unless --force, and even then there is
     // nothing to remove. A schema fault from loadState propagates: the
     // command exits 1 on it.
-    if (!this.configStore.loadState) {
-      throw new Error(
-        "the config store does not implement loadState: a missing registry cannot be told from an empty one",
-      );
-    }
     const state = await this.configStore.loadState(projectRoot);
     if (state.state === "absent") {
       return force

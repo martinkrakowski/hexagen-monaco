@@ -1,6 +1,7 @@
 import type { NextAuthOptions, Profile } from "next-auth";
 import GitHubProvider from "next-auth/providers/github";
 import { createNextAuthAdapter, getPlatformStore } from "../../lib/platform";
+import { canPublishWith, SIGN_IN_SCOPE } from "./github-scopes";
 
 // GitHub's OAuth profile includes `login` (username) in addition to `name`
 // (display name). NextAuth's base Profile type does not model this field.
@@ -86,11 +87,10 @@ export const authOptions: NextAuthOptions = {
       issuer: "https://github.com/login/oauth",
       authorization: {
         params: {
-          // `workflow` is required so published trees may contain
-          // .github/workflows/* (the injected sync-integrity CI workflow).
-          // The token still never reaches the browser — see the session
-          // callback below, which is unchanged.
-          scope: "read:user user:email repo workflow",
+          // Identity only. Publishing asks for repository access when the user
+          // starts it: `signIn("github", …, { scope: PUBLISH_SCOPE })` puts the
+          // wider scope on that one authorization request.
+          scope: SIGN_IN_SCOPE,
         },
       },
     }),
@@ -102,6 +102,9 @@ export const authOptions: NextAuthOptions = {
       if (account?.provider === "github" && profile) {
         const githubProfile = profile as GitHubProfile;
         token.accessToken = account.access_token;
+        // Always a string from here on: an absent `githubScope` marks a session
+        // from before the scopes were recorded, never a new sign-in.
+        token.githubScope = account.scope ?? "";
         token.login = githubProfile.login;
 
         // P-A1: persist the handle, then redeem invitations addressed to it
@@ -137,12 +140,13 @@ export const authOptions: NextAuthOptions = {
     },
     async session({ session, token }) {
       // The GitHub access token is deliberately NOT copied onto the session:
-      // it carries `repo` scope and must never reach the browser. Server routes
-      // read it from the JWT via `getToken()`. Only non-sensitive identity
-      // (login/sub) is exposed to the client.
+      // it can carry `repo` scope and must never reach the browser. Server
+      // routes read it from the JWT via `getToken()`. Only non-sensitive
+      // identity (login/sub) and whether publishing is authorized are exposed.
       if (session.user) {
         session.user.login = token.login;
         session.user.sub = token.sub;
+        session.user.canPublish = canPublishWith(token.githubScope);
       }
       return session;
     },

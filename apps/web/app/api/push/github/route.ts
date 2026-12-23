@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import type { RepositoryLink } from "@hexagen/external-integration";
 import { getRepositoryWriter } from "@/lib/wire.server";
+import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import { guardBrownfieldProject } from "../../../../lib/platform/brownfield-guard";
 
 export const runtime = "nodejs";
@@ -42,6 +43,10 @@ export async function POST(request: NextRequest) {
         },
         { status: 401 },
       );
+    }
+
+    if (!canPublishWith(token?.githubScope)) {
+      return NextResponse.json(PUBLISH_ACCESS_REQUIRED, { status: 403 });
     }
 
     const { githubLink, files, message } = body;

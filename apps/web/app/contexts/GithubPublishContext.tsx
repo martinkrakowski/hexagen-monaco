@@ -81,7 +81,8 @@ export interface GithubPublishContextValue {
   isPublishing: boolean;
 
   /**
-   * Entry path for the GitHub button. Not linked → create dialog. Linked with a
+   * Entry path for the GitHub button. Repository access not authorized yet →
+   * GitHub's authorization page. Not linked → create dialog. Linked with a
    * remembered preference → run it directly. Linked without one → settings modal.
    */
   requestGithubExport: () => Promise<void>;
@@ -107,8 +108,8 @@ export interface GithubPublishContextValue {
   /**
    * Re-run the GitHub OAuth round-trip. A fresh sign-in is the ONLY
    * token-refresh path (the jwt callback stores the access token only on
-   * sign-in), so this is how a user upgrades a token minted before the app
-   * requested the `workflow` scope. The in-flight redirect abandons dialog
+   * sign-in), so this is how a user authorizes publishing, or upgrades a token
+   * minted before the app requested the `workflow` scope. The in-flight redirect abandons dialog
    * state by design.
    */
   reconnectGithub: () => void;
@@ -141,7 +142,7 @@ export function GithubPublishProvider({
   onEditorPushed?: () => void;
   children: ReactNode;
 }) {
-  const { isAuthenticated, signIn } = useExternalIntegration();
+  const { isAuthenticated, canPublish, signIn } = useExternalIntegration();
   const {
     githubLink,
     publishPrefs,
@@ -333,7 +334,9 @@ export function GithubPublishProvider({
   }, [projectId, githubLink, publishPrefs]);
 
   const requestGithubExport = useCallback(async () => {
-    if (!isAuthenticated) {
+    // Signing in to the app does not cover publishing, so a signed-in user
+    // without repository access goes through the authorization step too.
+    if (!isAuthenticated || !canPublish) {
       await signIn();
       return;
     }
@@ -353,6 +356,7 @@ export function GithubPublishProvider({
     await openSettingsModal();
   }, [
     isAuthenticated,
+    canPublish,
     signIn,
     projectId,
     githubLink,

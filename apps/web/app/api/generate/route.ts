@@ -7,6 +7,7 @@ import { getGenerateProject } from "@/lib/wire.server";
 import { wizardToManifest } from "@hexagen/wizard-orchestration";
 import type { ExportConfig } from "@hexagen/project-generation";
 import { readAddOnAnswers } from "@/lib/add-on-answers";
+import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import { getToken } from "next-auth/jwt";
 import { guardBrownfieldProject } from "../../../lib/platform/brownfield-guard";
 
@@ -75,6 +76,10 @@ export async function POST(request: NextRequest) {
           { error: "Unauthorized: GitHub session token not found" },
           { status: 401 },
         );
+      }
+
+      if (!canPublishWith(token?.githubScope)) {
+        return NextResponse.json(PUBLISH_ACCESS_REQUIRED, { status: 403 });
       }
 
       if (!owner) {
