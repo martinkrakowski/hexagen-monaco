@@ -238,6 +238,12 @@ async function* tryStreamProvider(
       if (!result.success) {
         const error = yieldedError(result.error);
         state.lastError = error;
+        if (request.signal?.aborted) {
+          // The caller ended the request: report it, also after partial output,
+          // so that a cut-off answer is not taken for a complete one.
+          yield result;
+          return "stop";
+        }
         const action = failureAction(error, hadSuccess);
         if (action === "record-and-stop") {
           usageHolder.streamError = error;
@@ -331,6 +337,21 @@ function lineTooLong(): Result<string> {
   };
 }
 
+/** Waits `ms` milliseconds, or rejects as soon as the signal aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function* streamProvider(
   fetchFn: typeof fetch,
   provider: ResolvedProvider,
@@ -365,17 +386,23 @@ async function* streamProvider(
   let rateLimitRetries = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
-  try {
-    const abortController = new AbortController();
-    const timeout = setTimeout(
-      () => abortController.abort(),
-      provider.timeoutMs ?? 60000,
-    );
+  // Ends the request, its response included. The provider's own time limit
+  // covers the wait for the headers only; the caller's signal covers it all.
+  const abortController = new AbortController();
+  const timeout = setTimeout(
+    () => abortController.abort(),
+    provider.timeoutMs ?? 60000,
+  );
+  const requestAbortHandler = () => abortController.abort();
+  request.signal?.addEventListener("abort", requestAbortHandler);
+  if (request.signal?.aborted) requestAbortHandler();
 
+  try {
     let httpResponse: Response;
 
     // Retry loop for rate limiting (429 responses)
     while (rateLimitRetries <= MAX_RATE_LIMIT_RETRIES) {
+      abortController.signal.throwIfAborted();
       httpResponse = await fetchFn(`${provider.baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
@@ -403,7 +430,7 @@ async function* streamProvider(
           1000 * Math.pow(2, rateLimitRetries - 1),
           30000,
         );
-        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        await sleep(backoffMs, abortController.signal);
         continue;
       }
 
@@ -506,6 +533,8 @@ async function* streamProvider(
       error: error instanceof Error ? error : new Error(String(error)),
     };
   } finally {
+    clearTimeout(timeout);
+    request.signal?.removeEventListener("abort", requestAbortHandler);
     // A consumer may stop early, at a length limit for example: end the
     // response too. After a complete read this does nothing.
     reader?.cancel().catch(() => {});
