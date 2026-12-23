@@ -11,6 +11,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Generated SQL now covers the link tables of many-to-many links.
+
 Source maps keep line numbers but no longer contain source text.
 
 Exit codes and the keys of the JSON line are unchanged. A project that passes with 0.20.0 passes with this version, unless its `linter-config.yaml` is larger than 1 MiB: that is now the same error as a file that does not parse (exit 2).
