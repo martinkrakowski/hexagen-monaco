@@ -9,7 +9,10 @@ import {
   createFeatureId,
   featureIdValue,
 } from "../../domain/value-objects/feature-id.js";
-import { isReportPhase } from "../../domain/value-objects/report-phase.js";
+import {
+  isReportPhase,
+  type ReportPhase,
+} from "../../domain/value-objects/report-phase.js";
 import {
   DamagedFeatureReportError,
   FeatureReportExistsError,
@@ -20,6 +23,17 @@ import { isFeatureReport } from "./report-shape.js";
 const REPORTS_DIR = ".reports";
 const MANIFEST_FILE = "manifest.json";
 const REPORT_FILE = "report.md";
+
+/** The file a feature's manifest is written to, relative to the project root. */
+export const reportManifestPath = (featureId: FeatureId): string =>
+  `${REPORTS_DIR}/${featureIdValue(featureId)}/${MANIFEST_FILE}`;
+
+/** The file a phase report is appended to, relative to the project root. */
+export const phaseReportPath = (
+  featureId: FeatureId,
+  phase: ReportPhase,
+): string =>
+  `${REPORTS_DIR}/${featureIdValue(featureId)}/${phase}/${REPORT_FILE}`;
 
 // Never write through a link at the file itself (0 where the flag is absent).
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;

@@ -27,6 +27,10 @@ Exit codes and the keys of the JSON line are unchanged. A project that passes wi
 
 **Changed: `hexagen arch refactor` no longer commits by default.** Pass `--auto-commit` to commit; only the files the rename wrote are staged and committed, and a commit that fails ends the run with exit 1. The command now needs a git repository with no uncommitted changes (untracked files count). If the rename or its validation fails, only the files the rename wrote are restored. The diff of what was changed, or rolled back, is saved under `.hexagen/refactor/`, which is added to the repository's `info/exclude`, and its path is printed. A rename that changes no file, or that would move a file onto an existing one, is an error.
 
+### Breaking
+
+The MCP tools `hexagen_initialize_feature_worktree`, `hexagen_submit_architectural_spec` and `hexagen_log_agent_remediation` take a `grant`: a signed grant of mode `write` that names the tool and covers the files under `.reports/<feature_id>/`. The remediation entry records the grant's `agent`; `agent_id` is now optional and, when sent, must equal it.
+
 ## 0.20.0
 
 Exit codes are unchanged, and JSON output only gained the key `protectedRoot`. A project that passes with 0.19.0 passes with this version. An existing project gets no changed file unless it sets the new manifest key.
