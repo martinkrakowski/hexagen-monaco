@@ -1,0 +1,79 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createServerPathHider, type HideServerPaths } from "../server-paths";
+
+describe("createServerPathHider", () => {
+  let root = "";
+  let linked = "";
+  let hide: HideServerPaths;
+
+  beforeAll(async () => {
+    root = await realpath(await mkdtemp(path.join(tmpdir(), "server-paths-")));
+    await mkdir(path.join(root, "app", "work", "repo"), { recursive: true });
+    linked = path.join(root, "linked");
+    await symlink(path.join(root, "app"), linked);
+    hide = await createServerPathHider(
+      [path.join(linked, "work", "repo"), path.join(linked, "work")],
+      [linked],
+    );
+  });
+  afterAll(() => rm(root, { recursive: true, force: true }));
+
+  it("writes every folder as a dot, as given and as resolved", () => {
+    for (const app of [linked, path.join(root, "app")]) {
+      expect(hide(`Workspace: ${app}/work/repo\nnext`)).toBe(
+        "Workspace: .\nnext",
+      );
+      expect(hide(`(${app}/work/repo/src/a.ts:3)`)).toBe("(./src/a.ts:3)");
+      expect(hide(`HOME=${app}/work/home`)).toBe("HOME=./home");
+      expect(hide(`Command failed: ${app}/node_modules/.bin/lint`)).toBe(
+        "Command failed: ./node_modules/.bin/lint",
+      );
+      expect(hide(`file://${app}/work/repo/a.ts, "${app}".`)).toBe(
+        'file://./a.ts, ".".',
+      );
+    }
+  });
+
+  it("leaves a folder that only shares the beginning of the name", () => {
+    for (const text of [
+      `${linked}-old/a.ts`,
+      `${linked}2`,
+      `${linked}.bak`,
+      `${linked}é/a.ts`,
+    ]) {
+      expect(hide(text)).toBe(text);
+    }
+  });
+
+  it("leaves a path of the repository that ends like a short folder", async () => {
+    const short = await createServerPathHider([], ["/app"]);
+    for (const text of [
+      "src/app/page.tsx",
+      "./app/page.tsx",
+      "@/app/page",
+      "**/app/**",
+      "[slug]/app",
+      "",
+      "# Report\n\nAll good.",
+    ]) {
+      expect(short(text)).toBe(text);
+    }
+    expect(short("at /app/server.js")).toBe("at ./server.js");
+  });
+
+  it("drops the start of a folder that a cut text ends with", () => {
+    const whole = `see ${linked}/work/repo`;
+    for (let length = 5; length < whole.length; length += 1) {
+      expect(hide(whole.slice(0, length), true)).toBe("see ");
+    }
+    expect(hide("see this", true)).toBe("see this");
+  });
+
+  it("does not treat the filesystem root as a folder to hide", async () => {
+    const none = await createServerPathHider(["/"], ["/"]);
+    expect(none("/usr/bin and /")).toBe("/usr/bin and /");
+  });
+});

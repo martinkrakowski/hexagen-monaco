@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { safeParseScanEnvelope } from "@hexagen/shared";
 import { guardMutation } from "@/lib/request-guards";
@@ -23,6 +24,7 @@ import {
   SCAN_TIMEOUT_MS,
 } from "@/lib/project-scan/limits";
 import { forwardScanFindings } from "@/lib/project-scan/scan-findings";
+import { createServerPathHider } from "@/lib/project-scan/server-paths";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
 import {
   cloneRepository,
@@ -594,7 +596,14 @@ async function runHexagenScan(
     };
   }
 
-  const layout = envelope?.layout ?? null;
+  // Before any clip: a path that the limit cut in two would no longer match.
+  const hide = await createServerPathHider(
+    [repoDir, path.dirname(repoDir)],
+    [resolveInstallationRoot()],
+  );
+  const shown = (text: string | null | undefined) =>
+    typeof text === "string" ? hide(text) : null;
+  const layout = shown(envelope?.layout);
   // The linter may resolve links, so the checkout can go by two names.
   const resolvedDir = await realpath(repoDir).catch(() => repoDir);
 
@@ -609,11 +618,15 @@ async function runHexagenScan(
         layout !== null && layout.length > MAX_SCAN_LAYOUT_EXCERPT_CHARS,
       filesScanned: envelope?.filesScanned ?? null,
       reportMarkdown: clip(
-        envelope?.reportMarkdown ?? null,
+        shown(envelope?.reportMarkdown),
         MAX_SCAN_REPORT_CHARS,
       ),
-      errorMessage: clip(envelope?.error ?? null, MAX_SCAN_ERROR_CHARS),
-      findings: forwardScanFindings(envelope?.findings, [resolvedDir, repoDir]),
+      errorMessage: clip(shown(envelope?.error), MAX_SCAN_ERROR_CHARS),
+      findings: forwardScanFindings(
+        envelope?.findings,
+        [resolvedDir, repoDir],
+        hide,
+      ),
     },
   };
 }

@@ -1,0 +1,85 @@
+import { realpath } from "node:fs/promises";
+import path from "node:path";
+
+/**
+ * Scan text -> the same text with folders of this server written as ".".
+ *
+ * The CLI prints for the terminal of the machine it ran on, so its report names
+ * the folder it scanned. On a page that folder means nothing: it was a working
+ * copy that is already gone. Inside it, "." is the root of the repository.
+ */
+
+/** Built once per scan, while the working folder still exists. */
+export type HideServerPaths = (
+  text: string,
+  /** `true` when `text` is only the start of a longer one. */
+  isCut?: boolean,
+) => string;
+
+/** A character after a folder name that makes it a longer, different name. */
+const NAME_GOES_ON = "(?![\\p{L}\\p{N}_@+~$-]|\\.[\\p{L}\\p{N}_-])";
+
+/**
+ * A character before a path that makes it the tail of another one, such as
+ * `src/app`, `./app`, `@/app` or `**` + `/app`. Only for folders whose name may
+ * be this short; the working folder of a scan has a random part.
+ */
+const PATH_STARTED_EARLIER = "(?<![\\p{L}\\p{N}_.@~*)\\]}$%+])";
+
+function escapeForRegExp(text: string): string {
+  return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+}
+
+/** Each folder as given and as the filesystem resolves it, "/" left out. */
+async function namesOf(dirs: readonly string[]): Promise<string[]> {
+  const resolved = await Promise.all(
+    dirs.map((dir) => realpath(dir).catch(() => dir)),
+  );
+  return [...dirs, ...resolved]
+    .map((dir) => path.resolve(dir))
+    .filter((dir) => dir !== path.parse(dir).root);
+}
+
+/**
+ * @param workspaceDirs  folders made for this scan alone
+ * @param sharedDirs     folders that were there before, such as the application
+ */
+export async function createServerPathHider(
+  workspaceDirs: readonly string[],
+  sharedDirs: readonly string[],
+): Promise<HideServerPaths> {
+  const workspace = new Set(await namesOf(workspaceDirs));
+  const all = [...new Set([...workspace, ...(await namesOf(sharedDirs))])]
+    // The longest first: a folder inside another one is replaced as a whole.
+    .sort((a, b) => b.length - a.length);
+  if (all.length === 0) return (text) => text;
+
+  const pattern = new RegExp(
+    all
+      .map(
+        (dir) =>
+          (workspace.has(dir) ? "" : PATH_STARTED_EARLIER) +
+          escapeForRegExp(dir) +
+          NAME_GOES_ON,
+      )
+      .join("|"),
+    "gu",
+  );
+
+  return (text, isCut = false) =>
+    (isCut ? withoutCutPath(text, all) : text).replace(pattern, ".");
+}
+
+/** Drops the start of a folder name that the end of a cut text broke off. */
+function withoutCutPath(text: string, dirs: readonly string[]): string {
+  let drop = 0;
+  for (const dir of dirs) {
+    for (let length = dir.length; length > drop; length -= 1) {
+      if (text.endsWith(dir.slice(0, length))) {
+        drop = length;
+        break;
+      }
+    }
+  }
+  return drop === 0 ? text : text.slice(0, -drop);
+}
