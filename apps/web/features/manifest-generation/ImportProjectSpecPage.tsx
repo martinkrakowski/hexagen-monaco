@@ -12,6 +12,13 @@ import { useStagedSpecGeneration } from "./useStagedSpecGeneration";
 import { useStagedManifestGeneration } from "./useStagedManifestGeneration";
 import type { StageValidationReport } from "../../app/lib/useStagedGenerationStream";
 import { useLooseSpecConversion } from "./useLooseSpecConversion";
+import {
+  clearImportSpec,
+  readImportSpec,
+  readOriginalImportSpec,
+  storeImportSpec,
+  storeOriginalImportSpec,
+} from "./import-spec-session";
 import { Button } from "@hexagen/ui";
 import { ArrowLeft, ArrowRight, RefreshCw } from "lucide-react";
 import { ProjectsShellWithFreeTier } from "@/ProjectsShellWithFreeTier";
@@ -136,7 +143,7 @@ export default function ImportProjectSpecPage() {
   } = useLooseSpecConversion();
 
   useEffect(() => {
-    const saved = sessionStorage.getItem("import_spec_content");
+    const saved = readImportSpec();
     if (saved && !specContent) {
       handleFileLoaded(saved, { rehydratedFromSession: true });
     }
@@ -155,7 +162,7 @@ export default function ImportProjectSpecPage() {
       try {
         const parsed = JSON.parse(result.convertedConfig);
         setSpecContent(result.convertedConfig);
-        sessionStorage.setItem("import_spec_content", result.convertedConfig);
+        storeImportSpec(result.convertedConfig);
         setSpecSummary(extractSpecSummary(parsed));
         setPageState("SPEC_REVIEW");
       } catch {
@@ -191,8 +198,7 @@ export default function ImportProjectSpecPage() {
       // yet, so acceptManifest's closure still sees the PREVIOUS upload's text —
       // and an earlier abandoned generation run could have left a stale Stage-6
       // report on the hooks that must not attach to this hand-uploaded manifest.
-      sessionStorage.removeItem("import_spec_content");
-      sessionStorage.removeItem("import_spec_original_content");
+      clearImportSpec();
       setOriginalSpecText(null);
       acceptManifest(content, null, null);
       return;
@@ -202,17 +208,15 @@ export default function ImportProjectSpecPage() {
     // accept screen; persisting it would let the accept screen's Back rehydrate
     // this page from sessionStorage and immediately re-fast-path — an infinite
     // Back→Accept loop.
-    sessionStorage.setItem("import_spec_content", content);
+    storeImportSpec(content);
     if (options?.rehydratedFromSession) {
       // On reload, import_spec_content may hold the post-conversion JSON (the
       // conversion overwrites it so this step rehydrates correctly). The user's
       // ORIGINAL words live under the dedicated key; fall back to the current
       // content only when it's absent (pre-key session).
-      setOriginalSpecText(
-        sessionStorage.getItem("import_spec_original_content") ?? content,
-      );
+      setOriginalSpecText(readOriginalImportSpec() ?? content);
     } else {
-      sessionStorage.setItem("import_spec_original_content", content);
+      storeOriginalImportSpec(content);
       setOriginalSpecText(content);
     }
 
@@ -537,8 +541,7 @@ export default function ImportProjectSpecPage() {
       setSpecSummary(null);
       setSpecContent("");
       setOriginalSpecText(null);
-      sessionStorage.removeItem("import_spec_content");
-      sessionStorage.removeItem("import_spec_original_content");
+      clearImportSpec();
     } else {
       router.push("/projects/new/import");
     }
@@ -556,8 +559,7 @@ export default function ImportProjectSpecPage() {
     setOriginalSpecText(null);
     setCameFromConversion(false);
     setIsJsonDisclosed(false);
-    sessionStorage.removeItem("import_spec_content");
-    sessionStorage.removeItem("import_spec_original_content");
+    clearImportSpec();
   };
 
   const generationError =
@@ -644,8 +646,7 @@ export default function ImportProjectSpecPage() {
               setSpecContent("");
               setOriginalSpecText(null);
               setCameFromConversion(false);
-              sessionStorage.removeItem("import_spec_content");
-              sessionStorage.removeItem("import_spec_original_content");
+              clearImportSpec();
             }}
           >
             Cancel

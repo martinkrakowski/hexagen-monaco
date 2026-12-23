@@ -67,6 +67,22 @@ vi.mock("@hexagen/manifest-generation", async (importOriginal) => ({
   parseYamlToViewData: () => mockViewData.current,
 }));
 
+// The global stub hands out a new `push` on every render; this one can be read.
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: routerPush,
+    replace: vi.fn(),
+    prefetch: vi.fn(),
+    back: vi.fn(),
+    forward: vi.fn(),
+    refresh: vi.fn(),
+  }),
+  usePathname: () => "/",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({}),
+}));
+
 const saveProject = vi.hoisted(() =>
   // Variadic so mock.calls[i][3] (the initialLayers argument) is indexable.
   vi.fn(async (...args: unknown[]) => {
@@ -87,6 +103,7 @@ import {
   seedGenesisFormValues,
 } from "../genesis-workbench/genesisProjectSettingsStore";
 
+const originalSessionStorage = sessionStorage;
 const YAML = "bounded_contexts:\n  - name: core\n";
 
 function clickButton(name: RegExp) {
@@ -105,8 +122,37 @@ describe("ManifestAcceptPage — provenance capture at accept-save", () => {
   beforeEach(() => {
     cleanup();
     saveProject.mockClear();
+    routerPush.mockClear();
     usePendingManifest.getState().clear();
     mockViewData.current = mockViewData.defaults();
+  });
+
+  it("a finished save still opens the wizard when session storage is refused", async () => {
+    const denied = vi.fn(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    vi.stubGlobal("sessionStorage", {
+      getItem: denied,
+      setItem: denied,
+      removeItem: denied,
+    });
+    try {
+      usePendingManifest
+        .getState()
+        .set(YAML, {} as never, "Vellum", "/projects/new/import/spec", null);
+      render(<ManifestAcceptPage />);
+      approve();
+
+      // The clean-up is the last step before leaving the page.
+      await waitFor(() =>
+        assert.deepStrictEqual(routerPush.mock.calls, [
+          ["/wizard/1?project=project-1"],
+        ]),
+      );
+      assert.ok(denied.mock.calls.length > 0);
+    } finally {
+      vi.stubGlobal("sessionStorage", originalSessionStorage);
+    }
   });
 
   it("stamps the produced-manifest link on the initial layer when an origin spec exists", async () => {
