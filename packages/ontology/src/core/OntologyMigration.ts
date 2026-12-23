@@ -46,6 +46,7 @@ import {
   policyStatements,
   rowSecurityStatements,
 } from "./LinkTables.js";
+import { uniqueIndexName } from "./UniqueIndexNames.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -426,6 +427,15 @@ class SqlNameRegistry {
       );
     }
     this.sqlNames.set(id, kind);
+  }
+
+  /**
+   * Hold the name of an unnamed constraint's index: a later `claim` of it is
+   * refused. A name already taken is no error, as PostgreSQL then picks
+   * another one for the constraint.
+   */
+  reserve(id: string, kind: string): void {
+    if (!this.sqlNames.has(id)) this.sqlNames.set(id, kind);
   }
 }
 
@@ -973,16 +983,21 @@ function reserveUnchangedLinkNames(
     const fromTableId = snakeCase(fromLink.from);
     const toTableId = snakeCase(fromLink.to);
     if (fromLink.cardinality === "many_to_many") {
-      const { tableId: junctionId } = linkTableFor(
-        fromLink,
-        fromTableId,
-        toTableId,
-      );
+      const {
+        tableId: junctionId,
+        fromColumn,
+        toColumn,
+      } = linkTableFor(fromLink, fromTableId, toTableId);
       // No `registry.has` guard here: this pre-pass runs BEFORE any new
       // entity table claims its name, so any prior registration (the
       // from-schema seed) is a genuine conflicting table claim and the
       // later claimant is refused as a collision.
       registry.claim(junctionId, path, "junction table");
+      registry.claim(
+        uniqueIndexName(junctionId, [fromColumn, toColumn]),
+        path,
+        "unique index",
+      );
       continue;
     }
     const placement = foreignKeyPlacement(fromLink, fromTableId, toTableId);
@@ -1073,13 +1088,9 @@ function diffLinks(
           path,
           `junction column name "${safeEcho(toColumn)}"`,
         );
-        const indexName = `${junctionId}_tenant_id_${fromColumn}_${toColumn}_key`;
-        checkSqlIdentifier(
-          indexName,
-          path,
-          `junction index name "${safeEcho(indexName)}"`,
-        );
+        const indexName = uniqueIndexName(junctionId, [fromColumn, toColumn]);
         registry.claim(junctionId, path, "junction table");
+        registry.claim(indexName, path, "unique index");
         // Link ADDs are held apart from entity creates/alters so the final
         // statement list can order every link DROP before every link ADD
         // (a replaced link may reuse the dropped link's junction table or
@@ -1286,6 +1297,12 @@ function emitCreateTable(
       `  UNIQUE ("tenant_id", ${entity.identity_keys
         .map((key) => `"${key}"`)
         .join(", ")})`,
+    );
+  }
+  if (entity.identity_keys.length > 0) {
+    registry.reserve(
+      uniqueIndexName(tableId, entity.identity_keys),
+      "unique index",
     );
   }
   statements.push(`CREATE TABLE "${tableId}" (\n${lines.join(",\n")}\n);`);
@@ -1636,6 +1653,14 @@ function buildPlan(
         );
       }
     }
+  }
+
+  for (const entity of fromCanonical.entities) {
+    if (entity.identity_keys.length === 0) continue;
+    registry.reserve(
+      uniqueIndexName(snakeCase(entity.name), entity.identity_keys),
+      "unique index",
+    );
   }
 
   // -- index entities by tableId, sorted by code point ----------------------
