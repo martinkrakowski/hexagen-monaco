@@ -466,7 +466,10 @@ describe("generating from the summary step", () => {
 
     assert.deepStrictEqual(store.state.projects, []);
     assert.strictEqual(store.state.creates, 0);
-    assert.match(screen.getByRole("alert").textContent!, /may have been deleted/);
+    assert.match(
+      screen.getByRole("alert").textContent!,
+      /may have been deleted/,
+    );
     assert.strictEqual(onViewModeChange.mock.calls.length, 0);
   });
 

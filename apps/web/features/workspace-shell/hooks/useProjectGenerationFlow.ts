@@ -127,7 +127,8 @@ export function useProjectGenerationFlow(
             return read.reason === "failed"
               ? {
                   kind: "network-error",
-                  message: "The saved project could not be read. Generate again.",
+                  message:
+                    "The saved project could not be read. Generate again.",
                 }
               : saveError(read.reason);
           }
