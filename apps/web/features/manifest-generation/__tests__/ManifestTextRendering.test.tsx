@@ -53,6 +53,30 @@ describe("manifest text outside the validation report", () => {
     assert.equal(source.match(/^\s*\}$/gm)?.length, 1);
   });
 
+  it("adds no directive to the diagram source from a name", () => {
+    const names = [
+      '%%{init: {"theme":"forest"}}%%',
+      "%%%%{{init}}%%",
+      "%%\\n%{init}%%",
+    ];
+    const viewData = parseYamlToViewData(
+      [
+        "bounded_contexts:",
+        "  - name: billing",
+        "    layers:",
+        "      application:",
+        "        ports:",
+        `          in: [${names.map((n) => JSON.stringify(n)).join(", ")}]`,
+        `          out: [${JSON.stringify(names[0])}]`,
+        "      infrastructure:",
+        `        adapters: [${JSON.stringify(names[0])}]`,
+      ].join("\n"),
+    );
+    const source = generateMermaidDiagram(viewData);
+    // The only directive is the one the generator writes on the first line.
+    assert.equal(source.match(/%%\{/g)?.length, 1);
+  });
+
   it("is rendered by the diagram library in strict mode", async () => {
     const initialize = vi.fn();
     window.mermaid = {
