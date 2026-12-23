@@ -6,3 +6,16 @@ export type { StructuredConfigContext, StructuredConfig } from "./types.js";
 export { parseStructuredConfig } from "./parse.js";
 export { StructuredConfigShapeError } from "./shape.js";
 export { normalizeDialect } from "./dialect.js";
+export { buildNormalizedPromptFromConfig } from "./normalized-prompt.js";
+export { buildDomainAnalysisFromConfig } from "./domain-analysis.js";
+export {
+  inferContextTypeWithConfidence,
+  inferContextType,
+  buildClassificationFromConfig,
+} from "./classification.js";
+export { buildContextMappingsFromConfig } from "./context-mappings.js";
+export {
+  inferInboundPortType,
+  inferOutboundPortType,
+  deriveOutboundPortsFromConfig,
+} from "./port-inference.js";
