@@ -205,7 +205,7 @@ describe("H1.2 — POST /api/orgs/[orgId]/members", () => {
     assert.equal(pending.length, 1);
   });
 
-  it("re-inviting an existing member is still a uniform 202, and touches no role", async () => {
+  it("409 when the person is already a member, and nothing changes", async () => {
     const store = await seedOrg("owner", "founder");
     const ada = await seedUser("ada");
     await store.orgs.addMember(ORG, ada, "owner");
@@ -215,12 +215,35 @@ describe("H1.2 — POST /api/orgs/[orgId]/members", () => {
       postMember({ githubLogin: "ada", role: "member" }),
       orgParams,
     );
-    assert.equal(res.status, 202);
+    assert.equal(res.status, 409);
     assert.equal(
       await store.orgs.memberRole(ORG, ada),
       "owner",
       "an invite must never demote a live membership",
     );
+    assert.deepEqual(await store.orgs.listPendingInvites(ORG), []);
+    assert.equal(await store.audit.countFor("org.invite", ORG), 0);
+  });
+
+  it("a removed member is invited again and joins with the new role at sign-in", async () => {
+    const store = await seedOrg("owner", "founder");
+    const ada = await seedUser("ada");
+    signedInAs("founder");
+    const first = await addMember(
+      postMember({ githubLogin: "ada", role: "member" }),
+      orgParams,
+    );
+    assert.equal(first.status, 202);
+    await store.orgs.acceptInvitesForLogin(ada, "ada");
+    await store.orgs.removeMember(ORG, ada, { actorId: "founder" });
+
+    const second = await addMember(
+      postMember({ githubLogin: "ada", role: "owner" }),
+      orgParams,
+    );
+    assert.equal(second.status, 202);
+    await store.orgs.acceptInvitesForLogin(ada, "ada");
+    assert.equal(await store.orgs.memberRole(ORG, ada), "owner");
   });
 });
 

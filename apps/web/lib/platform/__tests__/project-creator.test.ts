@@ -180,6 +180,31 @@ describe.each(BACKENDS)("project creator and roles (%s)", (kind) => {
     }
   });
 
+  it("an invitation accepts the workspace admin role and refuses an unknown one", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const orgs = backend.store.orgs;
+      const org = await orgs.createOrg({
+        slug: "acme",
+        name: "Acme",
+        createdBy: "u-owner",
+      });
+      await orgs.addMember(org.id, "u-owner", "owner");
+      const invite = await orgs.invite(org.id, "newcomer", "workspace_admin", {
+        actorId: "u-owner",
+      });
+      assert.equal(invite.role, "workspace_admin");
+      await assert.rejects(
+        orgs.invite(org.id, "other", "superuser" as never, {
+          actorId: "u-owner",
+        }),
+        /invalid org role/,
+      );
+    } finally {
+      await backend.close();
+    }
+  });
+
   it("the last owner still cannot be removed or changed to workspace admin", async () => {
     const backend = await openBackend(kind);
     try {

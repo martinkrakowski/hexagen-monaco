@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { guardMutation, readJsonBody } from "../../../../lib/request-guards";
 import { getPlatformStore } from "../../../../../lib/platform";
 import {
+  AlreadyMemberError,
   isOrgRole,
   type OrgRole,
 } from "../../../../../lib/platform/orgs-store";
@@ -24,7 +25,8 @@ export const dynamic = "force-dynamic";
  * rule protects is the shape of REFUSALS: an unknown handle must be
  * indistinguishable from any other refusal, so an outsider cannot use this
  * endpoint to test whether a name has an account here. Note the consequence
- * for a *successful* call below (201 vs 202).
+ * for a *successful* call below (202 for every handle that is not a present
+ * member).
  */
 
 function requireOwnerRole(access: string): NextResponse | null {
@@ -156,9 +158,30 @@ export async function POST(
   // about whether a handle has been seen here (resolving the D-A4 judgment
   // the earlier 201/202 split left open). An already-signed-in invitee can
   // force redemption by re-authenticating.
-  const invite = await store.orgs.invite(orgId, githubLogin, role as OrgRole, {
-    actorId: tenant.userId,
-  });
+  //
+  // The one exception is a handle that already belongs to a present member
+  // of THIS org: that is a 409. It goes only to an org admin (the owner gate
+  // above) and says only that the login is already a member of the admin's
+  // own org. It says nothing about accounts outside the org: any other handle,
+  // signed in here or not, still gets the same 202.
+  let invite;
+  try {
+    invite = await store.orgs.invite(orgId, githubLogin, role as OrgRole, {
+      actorId: tenant.userId,
+    });
+  } catch (err) {
+    if (err instanceof AlreadyMemberError) {
+      return NextResponse.json(
+        {
+          error: "conflict",
+          message: "That person is already a member of this org.",
+          statusCode: 409,
+        },
+        { status: 409 },
+      );
+    }
+    throw err;
+  }
   // 202: nothing addressable exists yet — the membership arrives when the
   // invitee next signs in.
   return NextResponse.json(
