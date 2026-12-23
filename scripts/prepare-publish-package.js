@@ -26,6 +26,9 @@
  *   5. Copies `<package>/LICENSE`. A missing package-local LICENSE is a hard
  *      error — the repo-root LICENSE is the proprietary platform license and
  *      must not be silently shipped into a published tarball.
+ *   6. Refuses the staged folder when a `.map` carries source text or an
+ *      absolute path, or when it holds a test file (outside dist/templates/),
+ *      a `.tsbuildinfo` or an `.env*` file that is not an `.example`.
  *
  * Usage:
  *   node scripts/prepare-publish-package.js [package-dir]
@@ -40,7 +43,7 @@
  * Exit codes:
  *   0  Success
  *   1  Invalid package dir, missing dist/, a missing/invalid `files` entry, or
- *      missing package-local LICENSE
+ *      missing package-local LICENSE, or a staged file that step 6 refuses
  *   2  Package.json malformed or missing required fields
  */
 
@@ -140,6 +143,61 @@ function countFiles(dir) {
     else if (entry.isFile()) n += 1;
   }
   return n;
+}
+
+// Template files are payload for generated projects, so their tests ship.
+const TEMPLATES_PREFIX = "dist/templates/";
+
+/** Why a source map may not be published, or null when it may. */
+function sourceMapProblem(filePath) {
+  let map;
+  try {
+    map = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return "source map is not valid JSON";
+  }
+  const content = map?.sourcesContent ?? [];
+  if (!Array.isArray(content) || content.some((c) => c !== null && c !== "")) {
+    return "source map contains source text";
+  }
+  const sources = [map?.sourceRoot, ...(map?.sources ?? [])];
+  const isAbsolute = (s) =>
+    typeof s === "string" &&
+    (path.posix.isAbsolute(s) ||
+      path.win32.isAbsolute(s) ||
+      s.startsWith("file:"));
+  return sources.some(isAbsolute) ? "source map has an absolute path" : null;
+}
+
+/** Why one staged file may not be published, or null when it may. */
+function stagedFileProblem(filePath, rel) {
+  const name = path.basename(rel);
+  if (name.startsWith(".env") && !name.endsWith(".example")) {
+    return "environment file";
+  }
+  if (name.endsWith(".tsbuildinfo")) return "TypeScript build info";
+  if (
+    !rel.startsWith(TEMPLATES_PREFIX) &&
+    /\.test\.|(^|\/)(__tests__|__snapshots__)\//.test(rel)
+  ) {
+    return "test file";
+  }
+  return name.endsWith(".map") ? sourceMapProblem(filePath) : null;
+}
+
+function findStagedProblems(root, dir = root) {
+  const problems = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const filePath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      problems.push(...findStagedProblems(root, filePath));
+      continue;
+    }
+    const rel = path.relative(root, filePath).split(path.sep).join("/");
+    const problem = stagedFileProblem(filePath, rel);
+    if (problem) problems.push(`${rel}: ${problem}`);
+  }
+  return problems;
 }
 
 function prepare(packageDir) {
@@ -292,6 +350,16 @@ function prepare(packageDir) {
     process.exit(1);
   }
   fs.copyFileSync(packageLicense, path.join(publishDir, "LICENSE"));
+
+  // 5. Check what was staged. A refused folder is removed so it cannot be packed.
+  const problems = findStagedProblems(publishDir);
+  if (problems.length > 0) {
+    fs.rmSync(publishDir, { recursive: true, force: true });
+    console.error(
+      `❌ Staged files that must not be published:\n   ${problems.join("\n   ")}`,
+    );
+    process.exit(1);
+  }
 
   // Summary
   const fileCount = countFiles(publishDir);

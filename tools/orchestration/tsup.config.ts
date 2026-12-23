@@ -64,5 +64,7 @@ export default defineConfig({
 
   esbuildOptions(options) {
     options.charset = "utf8";
+    // Maps keep file names and line numbers, not the source text (ADR-0068).
+    options.sourcesContent = false;
   },
 });
