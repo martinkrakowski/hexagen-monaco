@@ -190,7 +190,7 @@ describe("useGithubScan — streaming", () => {
       expect(settled.phase).toBe("complete");
     });
 
-    it("counts a result that ends inside the limit, in a chunk that runs past it", async () => {
+    it("still counts a result that ends inside the limit, in a chunk that runs past it", async () => {
       const body = streamOf([
         `${" ".repeat(MAX_SCAN_REPLY_CHARS - DONE.length - 1)}\n${DONE}${" ".repeat(100)}`,
       ]);
