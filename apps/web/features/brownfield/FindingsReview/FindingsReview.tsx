@@ -47,7 +47,7 @@ import { useFindingsReview } from "./useFindingsReview";
 export interface FindingsReviewProps {
   /**
    * The scan's `findings` field, straight off the wire and UNNORMALISED — the
-   * three-way collected / could-not-collect / never-reported distinction is
+   * collected / could-not-collect / too-many / never-reported distinction is
    * resolved in one place, inside the hook.
    */
   findings: ScanFindings | null | undefined;

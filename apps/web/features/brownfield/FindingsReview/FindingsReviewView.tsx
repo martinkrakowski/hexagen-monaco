@@ -53,10 +53,10 @@ import type {
  * The clearing direction (`Leave all enforced`, and `Clear every baseline` in
  * the summary bar) needs no justification and is always one click.
  *
- * ## The three-way source distinction is visible, not swallowed
+ * ## The source distinction is visible, not swallowed
  *
- * `unavailable` non-null means the findings were NOT read — either the CLI
- * tried and failed, or it never reported a list at all. That renders as an
+ * `unavailable` non-null means there is no list to show: the CLI tried and
+ * failed, it never reported one, or it is too long. That renders as an
  * `EmptyState` carrying the reason, NOT as "0 findings", and `validation`
  * blocks Continue. A scan that never ran must never be ratifiable as a clean
  * tree; that is the whole reason `ScanFindings` is a discriminated union.
