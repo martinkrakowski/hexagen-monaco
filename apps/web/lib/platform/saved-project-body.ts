@@ -32,5 +32,10 @@ export function parseSavedProjectBody(
   if (!parsed.success) {
     return { ok: false, message: "Invalid saved project payload" };
   }
-  return { ok: true, project: parsed.data as SavedProject };
+  // The creator is recorded in its own column from the session; a creator in
+  // the body must not survive into the stored payload.
+  const data: Record<string, unknown> = { ...parsed.data };
+  delete data.created_by;
+  delete data.createdBy;
+  return { ok: true, project: data as unknown as SavedProject };
 }

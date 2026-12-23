@@ -92,6 +92,25 @@ function parsePayload(row: ProjectRow): Result<SavedProject, PersistenceError> {
 
 export interface SavedProjectsStore extends SavedProjectsPersistencePort {
   /**
+   * Insert one new project. `creatorUserId` is recorded as the project's
+   * creator and never changes afterwards; it comes from the session, never
+   * from the request body. Without it the creator stays empty.
+   */
+  createProjectRecord(
+    project: SavedProject,
+    creatorUserId?: string,
+  ): Promise<Result<SavedProject, PersistenceError>>;
+
+  /**
+   * Replace the whole list. Rows that already exist keep their stored
+   * creator; rows this call inserts take `creatorUserId`.
+   */
+  saveProjects(
+    projects: SavedProject[],
+    creatorUserId?: string,
+  ): Promise<Result<void, PersistenceError>>;
+
+  /**
    * Replace one row. When `expectedUpdatedAt` is set, the write is rejected
    * with `Conflict` unless that value still matches the stored row (If-Match).
    */
@@ -134,18 +153,19 @@ export function createSavedProjectsStore(
   const minOrd =
     "SELECT COALESCE(MIN(ord), 0) AS min_ord FROM saved_projects WHERE owner_id = ?";
   const insert = `
-    INSERT INTO saved_projects (id, owner_id, name, payload, created_at, updated_at, ord)
-    VALUES (@id, @owner_id, @name, @payload, hx_ts(@created_at), hx_ts(@updated_at), @ord)
+    INSERT INTO saved_projects (id, owner_id, name, payload, created_at, updated_at, ord, created_by)
+    VALUES (@id, @owner_id, @name, @payload, hx_ts(@created_at), hx_ts(@updated_at), @ord, @created_by)
   `;
   /**
    * Bulk replace used to DELETE + INSERT, which reset `rev` to the column
    * default of 1 (ABA: a stale `rev:1` If-Match became valid again). UPSERT
    * increments existing rows and inserts new ids at 1. `updated_by` is left
-   * alone: this path has no actor.
+   * alone: this path has no actor. `created_by` is not in the DO UPDATE list,
+   * so an existing row keeps its creator.
    */
   const upsert = `
-    INSERT INTO saved_projects (id, owner_id, name, payload, created_at, updated_at, ord)
-    VALUES (@id, @owner_id, @name, @payload, hx_ts(@created_at), hx_ts(@updated_at), @ord)
+    INSERT INTO saved_projects (id, owner_id, name, payload, created_at, updated_at, ord, created_by)
+    VALUES (@id, @owner_id, @name, @payload, hx_ts(@created_at), hx_ts(@updated_at), @ord, @created_by)
     ON CONFLICT (owner_id, id) DO UPDATE SET
       name = excluded.name,
       payload = excluded.payload,
@@ -190,7 +210,10 @@ export function createSavedProjectsStore(
       await tx.run(remove, [ownerId, id]);
     });
 
-  const replaceAll = (projects: SavedProject[]): Promise<void> =>
+  const replaceAll = (
+    projects: SavedProject[],
+    creatorUserId: string | null,
+  ): Promise<void> =>
     db.transaction(async (tx) => {
       // Grants on projects that do NOT survive the replacement are revoked in
       // the same transaction; surviving ids keep their grants. Without this a
@@ -233,6 +256,7 @@ export function createSavedProjectsStore(
           created_at: project.createdAt,
           updated_at: project.updatedAt,
           ord: i,
+          created_by: creatorUserId,
         });
       }
     });
@@ -291,9 +315,9 @@ export function createSavedProjectsStore(
       }
     },
 
-    async saveProjects(projects) {
+    async saveProjects(projects, creatorUserId) {
       try {
-        await replaceAll(projects);
+        await replaceAll(projects, creatorUserId ?? null);
         return { success: true, value: undefined };
       } catch (cause) {
         return {
@@ -307,7 +331,7 @@ export function createSavedProjectsStore(
       }
     },
 
-    async createProjectRecord(project) {
+    async createProjectRecord(project, creatorUserId) {
       try {
         // One transaction: the existence check, the position read and the
         // insert ran back to back on the synchronous driver, so nothing could
@@ -338,6 +362,7 @@ export function createSavedProjectsStore(
             created_at: project.createdAt,
             updated_at: project.updatedAt,
             ord: min_ord - 1,
+            created_by: creatorUserId ?? null,
           });
           return false;
         });

@@ -50,7 +50,8 @@ export interface PipelineGenerationResponse {
   totalPorts: number;
   totalAdapters: number;
   diagnostics: Array<{ code: string; message: string; path?: string }>;
-  registeredInManifest: boolean;
+  /** The contexts of the draft, for the caller to propose. Nothing is written. */
+  contexts: Array<{ name: string; type?: string }>;
 }
 
 export interface ManifestGenerationOrchestrationPort {

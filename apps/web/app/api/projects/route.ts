@@ -83,7 +83,7 @@ export async function PUT(request: NextRequest) {
 
   const written = await getPlatformStore()
     .projectsFor(owner.ownerId)
-    .saveProjects(projects);
+    .saveProjects(projects, owner.ownerId);
   if (!written.success) {
     return NextResponse.json(
       {

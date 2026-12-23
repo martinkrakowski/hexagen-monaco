@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { guardMutation, readJsonBody } from "../../../../../lib/request-guards";
 import { getPlatformStore } from "../../../../../../lib/platform";
-import { LastOwnerError } from "../../../../../../lib/platform/orgs-store";
+import {
+  isOrgRole,
+  LastOwnerError,
+} from "../../../../../../lib/platform/orgs-store";
 import {
   ORG_MUTATION_GUARD,
   requireTenant,
@@ -78,11 +81,11 @@ export async function PATCH(
   const parsed = await readJsonBody(request);
   if (!parsed.ok) return parsed.response;
   const body = (parsed.body ?? {}) as { role?: unknown };
-  if (body.role !== "owner" && body.role !== "member") {
+  if (!isOrgRole(body.role)) {
     return NextResponse.json(
       {
         error: "validation",
-        message: 'role must be "owner" or "member"',
+        message: 'role must be "owner", "workspace_admin" or "member"',
         statusCode: 400,
       },
       { status: 400 },
