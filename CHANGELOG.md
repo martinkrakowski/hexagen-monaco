@@ -13,6 +13,8 @@ is the guard working, not a fault to bypass.
 
 `hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings.
 
+`hexagen sync` and `hexagen manifest split` write only inside the workspace, with links resolved. A manifest name or a `generator.sync.stubs.naming` template that does not fit this ends the run with an error that names it. A naming template may still add a subfolder.
+
 ## 0.20.0
 
 Exit codes are unchanged, and JSON output only gained the key `protectedRoot`. A project that passes with 0.19.0 passes with this version. An existing project gets no changed file unless it sets the new manifest key.

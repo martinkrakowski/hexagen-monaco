@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { SyncConfig } from "../config.js";
 import type { ReportRecorder } from "../domain/types.js";
+import { assertInside } from "../path-containment.js";
 
 /**
  * Removes legacy layer directories (domain, application, infrastructure) if they are empty.
@@ -41,6 +42,7 @@ export async function reapLegacyFolders(
           // so "reap only ever removes EMPTY directories" is a property of the
           // syscall itself — not just of the readdir guard above — even if the
           // guard drifts or an external writer races the check-then-delete.
+          await assertInside(config.workspaceRoot, layerPath);
           await fs.rmdir(layerPath);
           logger.info(`deleted empty folder ${relativePath}`);
           if (report) report.record("deleted", layerPath);
