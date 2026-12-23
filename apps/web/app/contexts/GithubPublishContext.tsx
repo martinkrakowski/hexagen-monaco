@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -151,20 +152,52 @@ export function GithubPublishProvider({
     persistGithubLink,
     persistPublishPrefs,
   } = useProjectExportRecord();
-  const [state, setState] = useState<GithubPublishState>({ kind: "idle" });
+  // Dialog state belongs to the project it was raised for. Work that finishes
+  // after a switch changes nothing on the next project's screen.
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+  const [held, setHeld] = useState<{
+    projectId: string | undefined;
+    state: GithubPublishState;
+  }>({ projectId, state: { kind: "idle" } });
+  const state: GithubPublishState =
+    held.projectId === projectId ? held.state : { kind: "idle" };
+  const setState = useCallback(
+    (next: GithubPublishState) => {
+      if (projectIdRef.current !== projectId) return;
+      setHeld({ projectId, state: next });
+    },
+    [projectId],
+  );
+  // Leaving a project also discards its dialog, so coming back starts clean.
+  useEffect(() => {
+    setHeld({ projectId, state: { kind: "idle" } });
+    lastOperationRef.current = null;
+  }, [projectId]);
 
   // Replayed by Retry; the latest editor clearUnpushed kept in a ref so the
   // push callbacks stay referentially stable.
-  const lastOperationRef = useRef<LastOperation | null>(null);
+  const lastOperationRef = useRef<
+    (LastOperation & { projectId: string }) | null
+  >(null);
+  // A run that reaches this after a switch leaves the current project's
+  // operation in place.
+  const rememberOperation = useCallback(
+    (operation: LastOperation) => {
+      if (!projectId || projectIdRef.current !== projectId) return;
+      lastOperationRef.current = { ...operation, projectId };
+    },
+    [projectId],
+  );
   const onEditorPushedRef = useRef(onEditorPushed);
   onEditorPushedRef.current = onEditorPushed;
 
-  // Re-publish the regenerated scaffold. `owner` present → reuse the linked
-  // repo (createRepo is idempotent on "already exists"); absent → create.
+  // Re-publish the regenerated scaffold. `owner` present → publish into the
+  // linked repo, which the server never creates; absent → create.
   const runScaffoldPublish = useCallback(
     async (args: ScaffoldPublishArgs) => {
       if (!projectId) return;
-      lastOperationRef.current = { kind: "scaffold", args };
+      rememberOperation({ kind: "scaffold", args });
       // Same fail-closed imported-manifest resolution as the ZIP path, from the
       // one shared resolver (REA-005). lastOperationRef stays set so Retry
       // re-checks after a fix.
@@ -244,6 +277,8 @@ export function GithubPublishProvider({
       savedFormState,
       savedManifestYaml,
       persistGithubLink,
+      setState,
+      rememberOperation,
     ],
   );
 
@@ -251,7 +286,7 @@ export function GithubPublishProvider({
   const runEditorPush = useCallback(
     async (commitMessage: string) => {
       if (!projectId || !githubLink) return;
-      lastOperationRef.current = { kind: "editor", message: commitMessage };
+      rememberOperation({ kind: "editor", message: commitMessage });
 
       const files = await loadEditorFiles(projectId);
       if (Object.keys(files).length === 0) {
@@ -282,7 +317,7 @@ export function GithubPublishProvider({
 
       // Sync the live editor "unpushed" flag, then record the new commit sha
       // (in-memory immediately, IDB best-effort).
-      onEditorPushedRef.current?.();
+      if (projectIdRef.current === projectId) onEditorPushedRef.current?.();
       const nextLink = { ...githubLink, lastCommitSha: result.data.commitSha };
       await persistGithubLink(nextLink);
       setState({
@@ -292,7 +327,7 @@ export function GithubPublishProvider({
         githubLink: nextLink,
       });
     },
-    [projectId, githubLink, persistGithubLink],
+    [projectId, githubLink, persistGithubLink, setState, rememberOperation],
   );
 
   // Dispatch a chosen publish mode against the linked repo.
@@ -306,7 +341,8 @@ export function GithubPublishProvider({
         await runScaffoldPublish({
           owner: githubLink.owner,
           repoName: githubLink.repo,
-          isPrivate: false,
+          // Unused for a linked repository; private if it ever were.
+          isPrivate: true,
           commitMessage: message,
         });
       } else if (mode === "editor") {
@@ -316,7 +352,7 @@ export function GithubPublishProvider({
         setState({ kind: "dialog-open" });
       }
     },
-    [githubLink, runScaffoldPublish, runEditorPush],
+    [githubLink, runScaffoldPublish, runEditorPush, setState],
   );
 
   const openSettingsModal = useCallback(async () => {
@@ -331,7 +367,7 @@ export function GithubPublishProvider({
       defaultRemember: publishPrefs?.remember ?? false,
       hasEditorEdits: Object.keys(files).length > 0,
     });
-  }, [projectId, githubLink, publishPrefs]);
+  }, [projectId, githubLink, publishPrefs, setState]);
 
   const requestGithubExport = useCallback(async () => {
     // Signing in to the app does not cover publishing, so a signed-in user
@@ -363,13 +399,14 @@ export function GithubPublishProvider({
     publishPrefs,
     runMode,
     openSettingsModal,
+    setState,
   ]);
 
   // Return to the editable create form (e.g. after an error) without re-running
   // the auth guard — the user already authenticated to get here.
   const showGithubDialog = useCallback(() => {
     setState({ kind: "dialog-open" });
-  }, []);
+  }, [setState]);
 
   const submitGithubExport = useCallback(
     async ({
@@ -402,18 +439,18 @@ export function GithubPublishProvider({
 
   const retryGithubExport = useCallback(async () => {
     const op = lastOperationRef.current;
-    if (!op) return;
+    if (!op || op.projectId !== projectId) return;
     if (op.kind === "scaffold") {
       await runScaffoldPublish(op.args);
     } else {
       await runEditorPush(op.message);
     }
-  }, [runScaffoldPublish, runEditorPush]);
+  }, [projectId, runScaffoldPublish, runEditorPush]);
 
   const closeDialog = useCallback(() => {
     lastOperationRef.current = null;
     setState({ kind: "idle" });
-  }, []);
+  }, [setState]);
 
   const value = useMemo<GithubPublishContextValue>(
     () => ({

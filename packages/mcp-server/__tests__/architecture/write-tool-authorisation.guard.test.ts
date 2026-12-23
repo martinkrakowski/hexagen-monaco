@@ -25,8 +25,8 @@ const AUTHORISATION: Readonly<Record<string, string>> = {
   hexagen_remove_dependency: "accept",
   hexagen_remove_context: "accept",
   hexagen_create_context: "accept",
-  // Writes the manifest once it passes validation.
-  hexagen_generate_manifest_pipeline: "validation",
+  // The manifest generation pipeline.
+  hexagen_generate_manifest_pipeline: "pipeline",
   // Writes no file.
   hexagen_audit_boundaries: "read",
   hexagen_diff_manifest: "read",

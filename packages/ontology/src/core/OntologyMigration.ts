@@ -39,6 +39,13 @@ import {
   validatedBrand,
 } from "./OntologyAst.js";
 import type { EmittedFile } from "./TargetEmitterPort.js";
+import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
+import {
+  linkTableFor,
+  listLinkTables,
+  policyStatements,
+  rowSecurityStatements,
+} from "./LinkTables.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -902,25 +909,6 @@ function foreignKeyPlacement(
   };
 }
 
-function junctionIdentifier(
-  link: OntologyLink,
-  fromTableId: string,
-  toTableId: string,
-): {
-  readonly junctionId: string;
-  readonly fromColumn: string;
-  readonly toColumn: string;
-} {
-  const selfLinked = fromTableId === toTableId;
-  return {
-    junctionId: selfLinked
-      ? `${fromTableId}_${toTableId}_${snakeCase(link.name)}`
-      : `${fromTableId}_${toTableId}`,
-    fromColumn: selfLinked ? `${fromTableId}_left_id` : `${fromTableId}_id`,
-    toColumn: selfLinked ? `${toTableId}_right_id` : `${toTableId}_id`,
-  };
-}
-
 /** Module-level FK-column occupancy check (mirrors the emitter's helper). */
 function claimFkColumn(
   usedColumns: ReadonlyMap<string, Set<string>>,
@@ -985,7 +973,7 @@ function reserveUnchangedLinkNames(
     const fromTableId = snakeCase(fromLink.from);
     const toTableId = snakeCase(fromLink.to);
     if (fromLink.cardinality === "many_to_many") {
-      const { junctionId } = junctionIdentifier(
+      const { tableId: junctionId } = linkTableFor(
         fromLink,
         fromTableId,
         toTableId,
@@ -1065,11 +1053,11 @@ function diffLinks(
         );
       }
       if (toLink.cardinality === "many_to_many") {
-        const { junctionId, fromColumn, toColumn } = junctionIdentifier(
-          toLink,
-          fromTableId,
-          toTableId,
-        );
+        const {
+          tableId: junctionId,
+          fromColumn,
+          toColumn,
+        } = linkTableFor(toLink, fromTableId, toTableId);
         checkSqlIdentifier(
           junctionId,
           path,
@@ -1183,7 +1171,7 @@ function diffLinks(
       );
     }
     if (prevLink.cardinality === "many_to_many") {
-      const { junctionId } = junctionIdentifier(
+      const { tableId: junctionId } = linkTableFor(
         prevLink,
         fromTableId,
         toTableId,
@@ -1750,6 +1738,20 @@ function buildPlan(
     fromByTableId,
     toByTableId,
   );
+  // -- row-level policies of added link tables ------------------------------
+  const addedLinkTables = listLinkTables([...toLinks.values()]).filter(
+    (table) => !fromLinks.has(table.linkName),
+  );
+  if (addedLinkTables.length > 0) {
+    const rls = compilePostgresRlsPolicies(toNormalized, { isProxy });
+    if (!rls.success) throw rls.error;
+    for (const { tableId } of addedLinkTables) {
+      linkAddStatements.push(
+        ...rowSecurityStatements(rls.value, tableId),
+        ...policyStatements(rls.value, tableId),
+      );
+    }
+  }
   // Final statement order: existing-enum operations (their pre-link-drop
   // position is unchanged), then link drops (junction tables and FK-column
   // drops — redundant FK-column drops on dropped holder tables already

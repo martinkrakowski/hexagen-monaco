@@ -1150,7 +1150,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@hexagen/layout-engine@workspace:*, @hexagen/layout-engine@workspace:packages/layout-engine":
+"@hexagen/layout-engine@workspace:packages/layout-engine":
   version: 0.0.0-use.local
   resolution: "@hexagen/layout-engine@workspace:packages/layout-engine"
   dependencies:
@@ -1274,7 +1274,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@hexagen/monaco-orchestration@workspace:*, @hexagen/monaco-orchestration@workspace:packages/monaco-orchestration":
+"@hexagen/monaco-orchestration@workspace:packages/monaco-orchestration":
   version: 0.0.0-use.local
   resolution: "@hexagen/monaco-orchestration@workspace:packages/monaco-orchestration"
   dependencies:
@@ -13209,12 +13209,10 @@ __metadata:
     "@hexagen/eslint-plugin-ui": "workspace:*"
     "@hexagen/external-integration": "workspace:*"
     "@hexagen/governance": "workspace:*"
-    "@hexagen/layout-engine": "workspace:*"
     "@hexagen/local-llm": "workspace:*"
     "@hexagen/manifest-generation": "workspace:*"
     "@hexagen/messaging": "workspace:*"
     "@hexagen/model-settings": "workspace:*"
-    "@hexagen/monaco-orchestration": "workspace:*"
     "@hexagen/project-configuration": "workspace:*"
     "@hexagen/project-generation": "workspace:*"
     "@hexagen/prompt-compiler": "workspace:*"

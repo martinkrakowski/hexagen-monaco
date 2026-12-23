@@ -66,7 +66,7 @@ export const LAYOUT_CONFIG = {
   SOUTH_OFFSET_ADDITIONAL: 80,
   SOUTH_OFFSET_STEP: 180,
 
-  // Default dimensions for adapter nodes (matches useElkLayout default)
+  // Default dimensions for adapter nodes
   ADAPTER_NODE_WIDTH: 180,
 
   WEST_PORT_OFFSET_X: -550, // Increased from -480 to push further out

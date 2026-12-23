@@ -10,7 +10,8 @@ export function registerRenameUseCaseCommand(parent: Command): void {
     .argument("<new-name>", "New use case class name")
     .option("--dry-run", "Preview changes without applying them")
     .option("--skip-validation", "Skip validation suite (not recommended)")
-    .option("--no-auto-commit", "Don't auto-commit on success")
+    .option("--auto-commit", "Commit the renamed files on success")
+    .option("--no-auto-commit", "Leave the changes uncommitted (default)")
     .action(async (currentName: string, newName: string, options) => {
       try {
         await runRefactoring(
@@ -22,7 +23,7 @@ export function registerRenameUseCaseCommand(parent: Command): void {
           {
             dryRun: options.dryRun,
             skipValidation: options.skipValidation,
-            autoCommit: options.autoCommit ?? true,
+            autoCommit: options.autoCommit ?? false,
           },
         );
       } catch (error) {

@@ -5,9 +5,10 @@ import type { SavedProject } from "../../domain/saved-project.js";
 export interface SavedProjectsPersistencePort {
   loadProjects(): Promise<Result<SavedProject[], PersistenceError>>;
   /**
-   * Whole-array replace. MIGRATION STEPS ONLY (the LS→IDB copy and the schema
-   * version stamps, which by design rewrite every record from a just-loaded
-   * array). Application writers must NOT call this: a whole-array save from a
+   * Whole-array replace. For the browser cache of the server list ONLY (the
+   * cached adapter, which refreshes the cache from a just-loaded array and
+   * fills a server list that was never written). Application writers must NOT
+   * call this: a whole-array save from a
    * possibly-stale in-memory snapshot silently reverts every concurrent
    * record-level write (the pre-Phase-3 clobber class, ADR-0045). Use
    * `createProjectRecord` / `updateProjectRecord` / `deleteProjectRecord`.
