@@ -2,6 +2,8 @@ import type {
   EditorWorkspacePersistencePort,
   PersistedEditorWorkspace,
   PersistenceDomainRegistryPort,
+  PersistenceError,
+  Result,
 } from "@hexagen/shared";
 import type {
   MigrationStep,
@@ -19,10 +21,17 @@ const messageOf = (error: unknown, fallback: string): string =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const isWorkspaceFile = (value: unknown): boolean =>
+  isRecord(value) &&
+  typeof value.content === "string" &&
+  typeof value.isNew === "boolean" &&
+  typeof value.dirty === "boolean" &&
+  Number.isFinite(value.updatedAt);
+
 /**
- * The value as a workspace; throws with the reason when it is not one. It checks
- * what the editor needs to open a workspace. The editor checks each file entry
- * itself and skips a bad one, so a bad entry does not hold back the others here.
+ * The value as a workspace; throws with the reason when it is not one. The
+ * editor leaves out a file entry it cannot read, so a workspace with such an
+ * entry is not moved: its old copy may be the only one.
  */
 function asWorkspace(
   value: unknown,
@@ -46,7 +55,13 @@ function asWorkspace(
   ) {
     throw new Error("selectedFileId is neither text nor null");
   }
-  if (!isRecord(value.files)) throw new Error("files is not an object");
+  if (
+    !isRecord(value.files) ||
+    Object.hasOwn(value.files, "__proto__") ||
+    !Object.values(value.files).every(isWorkspaceFile)
+  ) {
+    throw new Error("files is not a set of stored files");
+  }
   return value as PersistedEditorWorkspace;
 }
 
@@ -58,16 +73,27 @@ function parseOldCopy(
   return asWorkspace(JSON.parse(raw), sessionId);
 }
 
+/** Where the workspaces go: the port, plus a read that hides nothing. */
+export interface EditorWorkspaceMigrationTarget extends EditorWorkspacePersistencePort {
+  /**
+   * The stored value as it is, null only when there is none. `loadWorkspace`
+   * also answers null for a value of another schema version.
+   */
+  loadStoredWorkspace(
+    sessionId: string,
+  ): Promise<Result<unknown, PersistenceError>>;
+}
+
 export class EditorWorkspaceMigrationStep implements MigrationStep {
   id = "editor-workspace-ls-to-idb";
   description =
     "Migrate editor workspace sessions from localStorage to IndexedDB";
 
-  private editorWorkspacePersistence: EditorWorkspacePersistencePort;
+  private editorWorkspacePersistence: EditorWorkspaceMigrationTarget;
   private domainRegistry: PersistenceDomainRegistryPort;
 
   constructor(
-    editorWorkspacePersistence: EditorWorkspacePersistencePort,
+    editorWorkspacePersistence: EditorWorkspaceMigrationTarget,
     domainRegistry: PersistenceDomainRegistryPort,
   ) {
     this.editorWorkspacePersistence = editorWorkspacePersistence;
@@ -193,7 +219,7 @@ export class EditorWorkspaceMigrationStep implements MigrationStep {
     sessionId: string,
   ): Promise<PersistedEditorWorkspace | null> {
     const loaded =
-      await this.editorWorkspacePersistence.loadWorkspace(sessionId);
+      await this.editorWorkspacePersistence.loadStoredWorkspace(sessionId);
     if (!loaded.success) throw new Error("failed to read from IndexedDB");
     if (loaded.value === null) return null;
     try {

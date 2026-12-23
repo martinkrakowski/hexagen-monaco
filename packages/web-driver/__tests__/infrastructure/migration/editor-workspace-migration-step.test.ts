@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 
 import type {
-  EditorWorkspacePersistencePort,
   PersistedEditorWorkspace,
   PersistenceDomainRegistryPort,
   PersistenceError,
   Result,
 } from "@hexagen/shared";
-import { EditorWorkspaceMigrationStep } from "../../../src/infrastructure/migration/editor-workspace-migration-step.js";
+import {
+  EditorWorkspaceMigrationStep,
+  type EditorWorkspaceMigrationTarget,
+} from "../../../src/infrastructure/migration/editor-workspace-migration-step.js";
 
 const PREFIX = "hexagen-editor-workspace-";
 const failure: Result<never, PersistenceError> = {
@@ -31,7 +33,7 @@ function workspace(
 }
 
 /** In-memory IndexedDB side; values are cloned as IndexedDB does. */
-class FakePort implements EditorWorkspacePersistencePort {
+class FakePort implements EditorWorkspaceMigrationTarget {
   records = new Map<string, unknown>();
   saves: string[] = [];
   failLoad = new Set<string>();
@@ -45,11 +47,21 @@ class FakePort implements EditorWorkspacePersistencePort {
     return { success: true as const, value: undefined };
   }
 
-  async loadWorkspace(id: string) {
+  async loadStoredWorkspace(id: string) {
     if (this.failLoad.has(id)) return failure;
-    const value = (this.records.get(id) ??
-      null) as PersistedEditorWorkspace | null;
-    return { success: true as const, value: structuredClone(value) };
+    const value = structuredClone(this.records.get(id) ?? null);
+    return { success: true as const, value };
+  }
+
+  /** Hides a value of another schema version, as the real adapter does. */
+  async loadWorkspace(id: string) {
+    const stored = await this.loadStoredWorkspace(id);
+    if (!stored.success) return stored;
+    const value = stored.value as PersistedEditorWorkspace | null;
+    return {
+      success: true as const,
+      value: value?.schemaVersion === 1 ? value : null,
+    };
   }
 
   async clearWorkspace(id: string) {
@@ -257,6 +269,19 @@ describe("EditorWorkspaceMigrationStep", () => {
     assert.deepEqual(port.records.get("p1"), damaged);
   });
 
+  it("does not write over an IndexedDB copy of another schema version", async () => {
+    const other = { ...workspace("p1", 9), schemaVersion: 2 };
+    putOld("p1", workspace("p1", 5));
+    port.records.set("p1", other);
+
+    const result = await start();
+
+    assert.match(result.errors[0] ?? "", /IndexedDB: expected schemaVersion 1/);
+    assert.deepEqual(port.saves, []);
+    assert.deepEqual(port.records.get("p1"), other);
+    assert.deepEqual(oldIds(), ["p1"]);
+  });
+
   it("removes an empty value and is done", async () => {
     putOld("p1", "");
 
@@ -275,6 +300,17 @@ describe("EditorWorkspaceMigrationStep", () => {
     ["another session's copy", JSON.stringify(workspace("p2", 5))],
     ["no files", JSON.stringify({ ...workspace("p1", 5), files: undefined })],
     ["files as a list", JSON.stringify({ ...workspace("p1", 5), files: [] })],
+    [
+      "a workspace with a file entry without content",
+      JSON.stringify({
+        ...workspace("p1", 5),
+        files: { "a.ts": { isNew: false, dirty: true, updatedAt: 5 } },
+      }),
+    ],
+    [
+      "a workspace with a reserved file key",
+      JSON.stringify(workspace("p1", 5)).replace('"a.ts":{', '"__proto__":{'),
+    ],
     [
       "a number as selected file",
       JSON.stringify({ ...workspace("p1", 5), selectedFileId: 3 }),
