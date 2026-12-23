@@ -180,6 +180,56 @@ describe.each(BACKENDS)("project creator and roles (%s)", (kind) => {
     }
   });
 
+  it("an unknown org role with a team row gets no shared-project access", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const { orgs, teams, shares } = backend.store;
+      const org = await orgs.createOrg({
+        slug: "acme",
+        name: "Acme",
+        createdBy: "u-owner",
+      });
+      await orgs.addMember(org.id, "u-owner", "owner");
+      await orgs.addMember(org.id, "u-mate", "member");
+      const team = await teams.createTeam({
+        orgId: org.id,
+        slug: "t",
+        name: "T",
+        createdBy: "u-owner",
+      });
+      await teams.addMember(team.id, "u-mate", { actorId: "u-owner" });
+      must(
+        await backend.store
+          .projectsFor("other-user")
+          .createProjectRecord(project("shared-1"), "other-user"),
+      );
+      await shares.grant({
+        ownerId: "other-user",
+        projectId: "shared-1",
+        granteeType: "team",
+        granteeId: team.id,
+        role: "read",
+        grantedBy: "other-user",
+      });
+      const access = async () =>
+        shares.selectSharedWith({
+          userId: "u-mate",
+          orgIds: await orgs.listOrgIdsForUser("u-mate"),
+          teamIds: await teams.listTeamIdsForUser("u-mate"),
+        });
+      // Non-vacuity: with a known role the team grant reaches the user.
+      assert.equal((await access()).length, 1);
+      await backend.db.run(
+        "UPDATE org_members SET role = ? WHERE org_id = ? AND user_id = ?",
+        ["superuser", org.id, "u-mate"],
+      );
+      assert.deepEqual(await teams.listTeamIdsForUser("u-mate"), []);
+      assert.deepEqual(await access(), []);
+    } finally {
+      await backend.close();
+    }
+  });
+
   it("an invitation accepts the workspace admin role and refuses an unknown one", async () => {
     const backend = await openBackend(kind);
     try {
@@ -194,6 +244,14 @@ describe.each(BACKENDS)("project creator and roles (%s)", (kind) => {
         actorId: "u-owner",
       });
       assert.equal(invite.role, "workspace_admin");
+      const stored = await backend.db.get<{ role: string }>(
+        "SELECT role FROM org_invites WHERE org_id = ? AND github_login = ?",
+        [org.id, "newcomer"],
+      );
+      assert.equal(stored?.role, "workspace_admin");
+      const joined = await orgs.acceptInvitesForLogin("u-new", "newcomer");
+      assert.deepEqual(joined, [org.id]);
+      assert.equal(await orgs.memberRole(org.id, "u-new"), "workspace_admin");
       await assert.rejects(
         orgs.invite(org.id, "other", "superuser" as never, {
           actorId: "u-owner",

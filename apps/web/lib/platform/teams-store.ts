@@ -157,8 +157,11 @@ export function createTeamsRepository(db: PlatformDb): TeamsRepository {
     "DELETE FROM team_members WHERE team_id = ? AND user_id = ?";
   const selectMember =
     "SELECT 1 FROM team_members WHERE team_id = ? AND user_id = ?";
-  const selectTeamIds =
-    "SELECT team_id FROM team_members WHERE user_id = ? ORDER BY team_id";
+  const selectTeamIds = `SELECT tm.team_id FROM team_members tm
+       INNER JOIN teams t ON t.id = tm.team_id
+       INNER JOIN org_members m ON m.org_id = t.org_id AND m.user_id = tm.user_id
+      WHERE tm.user_id = ? AND m.role IN ('owner', 'workspace_admin', 'member')
+      ORDER BY tm.team_id`;
   const deleteTeamRow = "DELETE FROM teams WHERE id = ?";
   const deleteAllMembers = "DELETE FROM team_members WHERE team_id = ?";
 

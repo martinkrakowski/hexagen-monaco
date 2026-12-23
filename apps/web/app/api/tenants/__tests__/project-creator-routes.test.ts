@@ -70,6 +70,21 @@ async function seed() {
 
 let dbPath = "";
 
+async function payloadOf(owner: string, id: string): Promise<string> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const row = db
+      .prepare(
+        "SELECT payload FROM saved_projects WHERE owner_id = ? AND id = ?",
+      )
+      .get(owner, id) as { payload: string } | undefined;
+    assert.ok(row, "the project row exists");
+    return row.payload;
+  } finally {
+    db.close();
+  }
+}
+
 async function creatorOf(owner: string, id: string) {
   const db = new Database(dbPath, { readonly: true });
   try {
@@ -83,6 +98,10 @@ async function creatorOf(owner: string, id: string) {
   } finally {
     db.close();
   }
+}
+
+async function store_list() {
+  return getPlatformStore().projectsFor(ORG).loadProjects();
 }
 
 const tenant = { params: Promise.resolve({ ownerId: ORG }) };
@@ -115,6 +134,10 @@ describe("the creator of a project, at the routes", () => {
     );
     assert.equal(res.status, 201);
     assert.equal(await creatorOf(ORG, P1), MEMBER);
+    // Nor is it kept in the stored payload or sent back on load.
+    assert.ok(!(await payloadOf(ORG, P1)).includes("mallory"));
+    const list = await store_list();
+    assert.ok(!JSON.stringify(list).includes("mallory"));
   });
 
   it("creating through PUT in an org records the session user, and ignores a creator in the body", async () => {
@@ -130,6 +153,7 @@ describe("the creator of a project, at the routes", () => {
     );
     assert.equal(res.status, 201);
     assert.equal(await creatorOf(ORG, P1), MEMBER);
+    assert.ok(!(await payloadOf(ORG, P1)).includes("mallory"));
   });
 
   it("an update by another member keeps the creator", async () => {
@@ -150,6 +174,7 @@ describe("the creator of a project, at the routes", () => {
     );
     assert.equal(res.status, 200);
     assert.equal(await creatorOf(ORG, P1), MEMBER);
+    assert.ok(!(await payloadOf(ORG, P1)).includes("mallory"));
   });
 
   it("the bulk replace records the session user for new rows and keeps it for old ones", async () => {
@@ -166,5 +191,6 @@ describe("the creator of a project, at the routes", () => {
     );
     assert.equal(await creatorOf(MEMBER, P1), MEMBER);
     assert.equal(await creatorOf(MEMBER, P2), MEMBER);
+    assert.ok(!(await payloadOf(MEMBER, P1)).includes("mallory"));
   });
 });
