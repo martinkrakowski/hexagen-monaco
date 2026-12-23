@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { GenerateTopologyToolUseCase } from "../../src/application/use-cases/generate-topology-tool.use-case.js";
 import { GenerateAdaptersToolUseCase } from "../../src/application/use-cases/generate-adapters-tool.use-case.js";
 import { GenerateManifestPipelineToolUseCase } from "../../src/application/use-cases/generate-manifest-pipeline-tool.use-case.js";
-import type { ManifestGenerationPort } from "../../src/application/ports/out/manifest-generation.port.js";
+import type { ManifestGenerationOrchestrationPort } from "../../src/application/ports/out/manifest-generation-orchestration.port.js";
 const stubTopology = {
   workspace: { name: "test-app", description: "A test app" },
   boundedContexts: [
@@ -31,7 +31,7 @@ const stubTopology = {
   ],
 };
 
-const stubPort: ManifestGenerationPort = {
+const stubPort: ManifestGenerationOrchestrationPort = {
   generateTopology: async () => ({
     topology: stubTopology,
     clarificationTriggers: [],

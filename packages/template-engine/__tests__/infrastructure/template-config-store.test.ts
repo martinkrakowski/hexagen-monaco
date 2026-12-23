@@ -186,3 +186,17 @@ describe("InMemoryTemplateConfigStore", () => {
     assert.deepStrictEqual(await inMemory.loadState(), { state: "absent" });
   });
 });
+
+describe("TemplateConfigStorePort", () => {
+  // A compile-time check, enforced by `typecheck:test`: if loadState were
+  // optional again, the directive below would be unused and fail the run.
+  it("does not accept a store that only loads and saves", () => {
+    // @ts-expect-error loadState is a required member of the port
+    const partial: TemplateConfigStorePort = {
+      load: async () => emptyConfig(),
+      save: async () => {},
+    };
+
+    assert.equal("loadState" in partial, false);
+  });
+});

@@ -79,7 +79,7 @@ export interface TransactionLifecycleToolDependencies {
  * generate-manifest-pipeline.
  *
  * Only the *inbound* half moves here. Driven collaborators stay outbound:
- * `TransactionManagerPort` (scaffold) and `ManifestGenerationPort` (the three
+ * `TransactionManagerPort` (scaffold) and `ManifestGenerationOrchestrationPort` (the three
  * generate tools). They remain constructor dependencies of the use cases and
  * are deliberately absent from this bag — a handler holding either would drive
  * the collaborator past the use case.

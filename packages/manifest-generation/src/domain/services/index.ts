@@ -1,8 +1,4 @@
 export {
-  isModelRecentlyVerified,
-  createSmokeTestPredicate,
-} from "./model-verification-service";
-export {
   validateApiKeyFormat,
   isValidProvider,
 } from "./api-key-validation-service";
