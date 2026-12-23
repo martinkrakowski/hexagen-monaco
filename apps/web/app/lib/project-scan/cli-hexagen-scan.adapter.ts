@@ -246,9 +246,7 @@ export class CliHexagenScanAdapter {
   }): Promise<ScanZipOutcome> {
     let dir: string;
     try {
-      // Under the application root, never `os.tmpdir()`: `hexagen scan` finds
-      // `hexagen-lint` by walking UP from `--root`, and from /tmp that walk
-      // never reaches the app's node_modules. See `workspace-root.ts`.
+      // Under the application root, never `os.tmpdir()`. See `workspace-root.ts`.
       dir = await mkdtemp(path.join(scanWorkspaceBaseDir(), "hexagen-scan-"));
     } catch (error) {
       return {
