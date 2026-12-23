@@ -2,9 +2,31 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderOntologyGenerate } from "../../../src/commands/ontology/index.js";
 import { runOntologyGenerate } from "../../../src/commands/ontology/generate.js";
+
+// The real writers, with a hook that runs between the check and the write.
+const race = vi.hoisted(() => ({
+  before: undefined as (() => Promise<void>) | undefined,
+}));
+vi.mock("../../../src/commands/shared/sidecar-write.js", async (original) => {
+  const real =
+    await original<
+      typeof import("../../../src/commands/shared/sidecar-write.js")
+    >();
+  const raced =
+    (write: typeof real.writeFileReplace): typeof real.writeFileReplace =>
+    async (...args) => {
+      await race.before?.();
+      return write(...args);
+    };
+  return {
+    ...real,
+    writeFileReplace: raced(real.writeFileReplace),
+    writeFileExclusive: raced(real.writeFileExclusive),
+  };
+});
 
 const COMMANDS = fileURLToPath(new URL("../../../src/", import.meta.url));
 const OUT = "packages/db/src/generated";
@@ -54,6 +76,7 @@ const list = (rel: string): Promise<string[] | null> =>
   );
 
 beforeEach(async () => {
+  race.before = undefined;
   base = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-ontology-")),
   );
@@ -149,6 +172,18 @@ describe("runOntologyGenerate", () => {
     expect(await read("model/schema.ts")).toBe(SOURCE);
   });
 
+  it("knows the ontology source under another name", async () => {
+    await fs.mkdir(path.join(root, OUT), { recursive: true });
+    await fs.link(
+      path.join(root, ".architecture/ontology.yaml"),
+      path.join(root, OUT, "schema.ts"),
+    );
+    const outcome = await runOntologyGenerate({ root, force: true });
+    expect(outcome.exitCode).toBe(1);
+    expect(outcome.refused[0]?.reason).toBe("is the ontology source itself");
+    expect(await read(`${OUT}/schema.ts`)).toBe(SOURCE);
+  });
+
   it("could not run without the manifest key, and says which key", async () => {
     await put(".architecture/manifest.yaml", manifest(""));
     const outcome = await runOntologyGenerate({ root });
@@ -172,6 +207,47 @@ describe("runOntologyGenerate", () => {
     expect(outcome.reason).toContain(`[${code}]`);
     expect(await list("packages")).toBeNull();
   });
+});
+
+describe("a change between the check and the write", () => {
+  it("does not replace a file edited in between", async () => {
+    await runOntologyGenerate({ root });
+    await fs.appendFile(path.join(root, OUT, "schema.ts"), "// stale\n");
+    race.before = () => put(`${OUT}/schema.ts`, "export const mine = 1;\n");
+    const outcome = await runOntologyGenerate({ root });
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.reason).toContain("changed while the command was running");
+    expect(await read(`${OUT}/schema.ts`)).toBe("export const mine = 1;\n");
+    expect(await list(OUT)).toEqual(NAMES);
+  });
+
+  it("does not replace a file that appeared in between", async () => {
+    race.before = () => put(`${OUT}/contracts.ts`, "export const mine = 1;\n");
+    const outcome = await runOntologyGenerate({ root });
+    expect(outcome.exitCode).toBe(2);
+    expect(await read(`${OUT}/contracts.ts`)).toBe("export const mine = 1;\n");
+  });
+
+  it.each(["create", "update"])(
+    "does not follow an out_dir that became a link before a %s",
+    async (action) => {
+      const outside = path.join(base, "outside");
+      await fs.mkdir(outside);
+      if (action === "update") {
+        await runOntologyGenerate({ root });
+        await fs.appendFile(path.join(root, OUT, "contracts.ts"), "// stale\n");
+      }
+      race.before = async () => {
+        await fs.rm(path.join(root, OUT), { recursive: true, force: true });
+        await fs.mkdir(path.dirname(path.join(root, OUT)), { recursive: true });
+        await fs.symlink(outside, path.join(root, OUT), "junction");
+      };
+      const outcome = await runOntologyGenerate({ root });
+      expect(outcome.exitCode).toBe(2);
+      expect(outcome.reason).toContain("is a symbolic link");
+      expect(await fs.readdir(outside)).toEqual([]);
+    },
+  );
 });
 
 describe("paths in the ontology key", () => {
