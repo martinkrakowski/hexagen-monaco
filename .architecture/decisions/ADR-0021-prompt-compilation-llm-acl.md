@@ -154,3 +154,7 @@ See `.architecture/plans/phase-3-7-execution-plan-v1.md` Phase 5 atomic units.
 
 - ADR 0019: Execution DAG Architecture
 - ADR 0020: Transaction Lifecycle & Speculative State Semantics
+
+## Amendment — 2026-12-23: unused prompt-compiler parts removed
+
+Under the consumer audit of ADR-0058, the parts of `prompt-compiler` named in 5.A that nothing outside the package imported are removed: the `SystemInstruction`, `StructuredOutputSchema` and `PromptCacheKey` value objects, the `BuildSystemInstructionPort`, `GenerateZodSchemaPort` and `CachePromptPort` inbound ports, the `PromptCachePort` outbound port, the three use cases, and their adapters. `GroundedPromptAdapter`, `DefaultPromptCompilerAdapter` and `WizardContextSerializerAdapter` are removed with them. The package stays. `PromptCompilerPort`, `PromptTemplate`, the governance question templates, `serializeWizardContext` and the app compatibility functions remain. The text above stays as written, as a record.
