@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createWebLogger } from "@/lib/wire.shared";
 import { getGenerateProject } from "@/lib/wire.server";
 import { wizardToManifest } from "@hexagen/wizard-orchestration";
-import type { ExportConfig } from "@hexagen/project-generation";
+import { ExportError, type ExportConfig } from "@hexagen/project-generation";
 import { readAddOnAnswers } from "@/lib/add-on-answers";
 import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import { getToken } from "next-auth/jwt";
@@ -121,7 +121,13 @@ export async function POST(request: NextRequest) {
     if (!result.success) {
       return NextResponse.json(
         { error: result.error.message },
-        { status: 500 },
+        {
+          status:
+            result.error instanceof ExportError &&
+            result.error.code === "manifest-invalid"
+              ? 400
+              : 500,
+        },
       );
     }
 

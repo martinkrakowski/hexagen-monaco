@@ -110,13 +110,13 @@ A run judges the tree by the rules as they are now, so a change that edits the
 rules is judged by its own edit. Under `--pr-diff` the linter also compares the
 rules with the base ref and lists what they permit that the base's did not:
 
-| `kind`            | Reported when                                                                                                                                            |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allow-list`      | An entry was added to `global_whitelist`, `package_rules`, `domain_package_allowlist`, a convention's consumers or the marker exclusions, or was widened |
-| `edge-permitted`  | A context gained a `depends_on` target, a context became a shared kernel, or a layer's `allowed_imports` grew                                            |
-| `rule-off`        | An opt-in rule, a convention, a `cannot_import` or a required transport was dropped, or a directory left the domain or application layer                 |
-| `path-excluded`   | An `ignore` pattern was added, or a context left the manifest or moved while its directory is still there                                                |
-| `baseline-growth` | A baseline entry was added, or its expiry was moved later or dropped                                                                                     |
+| `kind`            | Reported when                                                                                                                                                                             |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allow-list`      | An entry was added to `global_whitelist`, `package_rules`, `domain_package_allowlist`, `application_package_allowlist`, a convention's consumers or the marker exclusions, or was widened |
+| `edge-permitted`  | A context gained a `depends_on` target, a context became a shared kernel, or a layer's `allowed_imports` grew                                                                             |
+| `rule-off`        | An opt-in rule, a convention, a `cannot_import` or a required transport was dropped, or a directory left the domain or application layer                                                  |
+| `path-excluded`   | An `ignore` pattern was added, or a context left the manifest or moved while its directory is still there                                                                                 |
+| `baseline-growth` | A baseline entry was added, or its expiry was moved later or dropped                                                                                                                      |
 
 These are not violations and do not change the exit code; a new dependency is
 ordinary work. They are warnings, a section of the `--comment-file` body, and
@@ -287,21 +287,21 @@ cannot fail. It can only fail a repo that opted in _and_ made a claim.
 ### Layer purity
 
 Beyond `allowed_imports`, `domain/` and `application/` files are held to three
-purity rules (ADR-0054 §2):
+purity rules (ADR-0054 §2), and a fourth that a project turns on:
 
 | Rule                          | What fails                                                                      | Layers              |
 | ----------------------------- | ------------------------------------------------------------------------------- | ------------------- |
 | `cross-layer-relative-import` | a relative import that resolves into a different layer the rules do not allow   | domain, application |
 | `node-builtin-in-layer`       | `node:fs`, `fs`, `path`, … — Node builtins have no business inside these layers | domain, application |
 | `npm-package-in-domain`       | a bare npm package specifier, unless allowlisted for that bounded context       | domain only         |
+| `npm-package-in-application`  | the same, against `application_package_allowlist`. **Opt-in**                   | application only    |
 
 Same-layer relative imports are always legal, and a relative import whose target
-sits in no layer at all is not this rule's business. Application-layer npm
-packages are deliberately unrestricted — application is the composition seam.
+sits in no layer at all is not this rule's business.
 
-Test files are outside `node-builtin-in-layer` and `npm-package-in-domain`
+Test files are outside `node-builtin-in-layer` and the two npm-package rules
 only: files named `*.test.ts` / `*.test.tsx` / `*.spec.ts` / `*.spec.tsx` are
-never checked by these two rules, whatever the configuration; files under
+never checked by these rules, whatever the configuration; files under
 `__tests__/` are skipped (by every import check) only when
 `test_double_rules.allowed_cross_package_imports` is `true`. The reason: a unit
 test's own `vitest` and `node:assert/strict` imports are the harness, not a
@@ -319,6 +319,49 @@ domain_package_allowlist:
 ```
 
 The list is **empty by default**: a scaffolded project inherits no exceptions.
+
+#### npm packages in the application layer
+
+By default the application layer may use any npm package; it is the composition
+seam. A project that wants packages behind ports there as well turns the fourth
+rule on, with an allow-list of the same shape:
+
+```yaml
+application_packages:
+  enforce: true
+application_package_allowlist:
+  - package: billing # bounded context ('*' for all)
+    allowed_packages:
+      - zod
+```
+
+Until `enforce` is `true` the allow-list has no effect. A
+type-only import counts, as it does in the domain. An alias from `tsconfig`
+`paths` that resolves to a source file of the project is not a package. A finding
+on a re-export, a dynamic import or another [import form](#import-forms) is a
+warning unless `import_forms.enforce` is on too.
+
+### Browser globals in the domain
+
+`dom-global-in-domain` is **opt-in**:
+
+```yaml
+domain_globals:
+  enforce: true
+```
+
+It reports `window`, `document`, `localStorage`, `sessionStorage`, `navigator`,
+`indexedDB`, `XMLHttpRequest` and `location` used as a value in a `domain/` file,
+once per name and file. `typeof window === "undefined"`, `globalThis.document`,
+`globalThis["document"]` and destructuring from `globalThis` (`const { document } =
+globalThis`, a parameter default, an assignment) are uses. A name the
+file binds itself (a variable, a parameter, an import), a property called
+`location`, a type, a comment and a string are not; `declare const window` binds
+nothing. The project's `lib` setting makes no difference. `*.test.*` and `*.spec.*`
+files are exempt. There is no allow-list; existing uses go into the baseline.
+
+Not read: a global reached through another name for the global object, such as
+`self`, or a variable that holds `globalThis`.
 
 ### The ratchet baseline
 
@@ -340,13 +383,13 @@ be parsed is a fatal error, for the same reason a malformed config is.
 
 ## Required project files
 
-| Path                                          | Required | Purpose                                                                                                          |
-| --------------------------------------------- | :------: | ---------------------------------------------------------------------------------------------------------------- |
-| `.architecture/manifest.yaml`                 |    ✅    | The architecture definition the linter validates against                                                         |
-| `tsconfig.base.json`                          |    ✅    | Resolves TypeScript sources and path aliases                                                                     |
-| `.architecture/invariants/layer-rules.yaml`   | optional | Per-layer access rules + shared-kernel layer allowance                                                           |
-| `.architecture/invariants/linter-config.yaml` | optional | Cross-package `package_rules`, `global_whitelist`, `domain_package_allowlist`, subpath/server-marker conventions |
-| `.architecture/arch-lint-baseline.json`       | optional | Accepted, pre-existing violations — the ratchet only fails on new ones                                           |
+| Path                                          | Required | Purpose                                                                                                                                           |
+| --------------------------------------------- | :------: | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.architecture/manifest.yaml`                 |    ✅    | The architecture definition the linter validates against                                                                                          |
+| `tsconfig.base.json`                          |    ✅    | Resolves TypeScript sources and path aliases                                                                                                      |
+| `.architecture/invariants/layer-rules.yaml`   | optional | Per-layer access rules + shared-kernel layer allowance                                                                                            |
+| `.architecture/invariants/linter-config.yaml` | optional | Cross-package `package_rules`, `global_whitelist`, `domain_package_allowlist`, `application_package_allowlist`, subpath/server-marker conventions |
+| `.architecture/arch-lint-baseline.json`       | optional | Accepted, pre-existing violations — the ratchet only fails on new ones                                                                            |
 
 A project scaffolded by `@hexagen-monaco/sync` already ships all of these.
 
@@ -356,6 +399,11 @@ exists but cannot be read or parsed is a **fatal error** (exit 2) — defaulting
 there would silently disable every rule that file declares while the run still
 reported "Architecture is compliant". An empty or comments-only file parses
 cleanly and is treated as a legitimate empty config, not an error.
+
+A `linter-config.yaml` larger than 1 MiB (1,048,576 bytes) is the same fatal error.
+So is a wrong type or an unknown key inside `application_packages`,
+`application_package_allowlist` or `domain_globals`. A key no rule reads elsewhere in the file is still
+only listed under `assumptions.unknownConfigKeys`.
 
 ---
 

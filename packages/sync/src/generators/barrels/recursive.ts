@@ -10,6 +10,7 @@ import {
   type GeneratorResult,
 } from "../../results.js";
 import { safeWriteFileAtomic } from "../../fs-utils.js";
+import { assertInside } from "../../path-containment.js";
 import { isExcludedDirectory } from "../../config/barrel-exclusions.js";
 import {
   isGeneratedFile,
@@ -177,6 +178,7 @@ export async function generateRecursiveBarrels(
         // run can restore the deleted barrel. The read-first also keeps the
         // ENOENT semantics identical to the bare unlink: a file that is
         // already gone short-circuits to the catch below either way.
+        await assertInside(config.workspaceRoot, pending.filePath);
         const preContent = await fs.readFile(pending.filePath, "utf8");
         config.journal?.recordDelete(pending.filePath, preContent);
         await fs.unlink(pending.filePath);

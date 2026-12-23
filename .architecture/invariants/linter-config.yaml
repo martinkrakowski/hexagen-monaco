@@ -100,6 +100,57 @@ domain_package_allowlist:
       # as local-llm's, one stage earlier in the pipeline.
       - 'zod'
 
+# Turns on `npm-package-in-application`: the same check for `application/`
+# layers. It is opt-in, because ADR-0054 §2c leaves npm packages to the
+# application layer by default. The entries below are the uses this repository
+# had when the rule was turned on; a new one needs an entry and a reason here.
+application_packages:
+  enforce: true
+
+application_package_allowlist:
+  - package: 'sync'
+    allowed_packages:
+      # `migrate-manifest` and `stamp-generator-identity` edit the text of
+      # `manifest.yaml` in place and re-parse the result to prove that only the
+      # intended keys changed. The YAML text is what these use cases work on.
+      - 'js-yaml'
+
+  - package: 'wizard-orchestration'
+    allowed_packages:
+      # `manifest-parser.ts` turns manifest text a user supplies into wizard
+      # data; the YAML parse is its first step.
+      - 'js-yaml'
+
+  - package: 'agentic-interaction'
+    allowed_packages:
+      # `structured-config/parse.ts` parses the YAML a model returns.
+      - 'js-yaml'
+      # The staged-generation use cases, `llm-retry.ts` and
+      # `modify-architecture` pass the response schema with each model request.
+      # The same carrier role as this context's domain entry above.
+      - 'zod'
+      # `execute-loose-spec-conversion` repairs malformed JSON in a model's
+      # answer before validating it.
+      - 'jsonrepair'
+
+  - package: 'local-llm'
+    allowed_packages:
+      # `send-structured-request.port.ts` exports the schema for a free-form
+      # string response, the counterpart of the schema in `llm-request.vo.ts`.
+      - 'zod'
+
+  - package: 'manifest-generation'
+    allowed_packages:
+      # Type-only: two ports take the response schema as a `ZodSchema`, because
+      # the local-llm request they are built on carries one.
+      - 'zod'
+
+# Turns on `dom-global-in-domain`: no `window`, `document`, `localStorage` or
+# other browser global used as a value in a `domain/` layer. There were none when
+# the rule was turned on.
+domain_globals:
+  enforce: true
+
 test_double_rules:
   allowed_cross_package_imports: true
 

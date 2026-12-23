@@ -159,6 +159,9 @@ const SUBPATH_SHAPE: KeyShape = {
 const LINTER_CONFIG_SHAPE: KeyShape = {
   global_whitelist: true,
   domain_package_allowlist: [{ package: true, allowed_packages: true }],
+  application_packages: { enforce: true },
+  domain_globals: { enforce: true },
+  application_package_allowlist: [{ package: true, allowed_packages: true }],
   package_rules: [
     {
       name: true,
@@ -223,11 +226,19 @@ export function collectAllowListEntries(
     add("global_whitelist", null, strings(config.global_whitelist));
   }
 
-  for (const raw of asList(config.domain_package_allowlist)) {
-    const entry = asMapping(raw);
-    const context = typeof entry.package === "string" ? entry.package : null;
-    if (context === null) continue;
-    add("domain_package_allowlist", context, strings(entry.allowed_packages));
+  // An allow-list of a rule that is off excepts nothing, so it is not listed.
+  const packageLists = [
+    "domain_package_allowlist",
+    ...(asMapping(config.application_packages).enforce === true
+      ? ["application_package_allowlist"]
+      : []),
+  ];
+  for (const list of packageLists) {
+    for (const raw of asList(config[list])) {
+      const entry = asMapping(raw);
+      if (typeof entry.package !== "string") continue;
+      add(list, entry.package, strings(entry.allowed_packages));
+    }
   }
 
   // The linter applies the FIRST rule with a given name, so later ones are
@@ -288,6 +299,18 @@ export function collectRulesOff(linterConfig: unknown): RuleOff[] {
     off.push({
       rule: "import rules on forms other than import declarations",
       enabledBy: "import_forms.enforce: true",
+    });
+  }
+  if (asMapping(config.application_packages).enforce !== true) {
+    off.push({
+      rule: "npm-package-in-application",
+      enabledBy: "application_packages.enforce: true",
+    });
+  }
+  if (asMapping(config.domain_globals).enforce !== true) {
+    off.push({
+      rule: "dom-global-in-domain",
+      enabledBy: "domain_globals.enforce: true",
     });
   }
   for (const kind of ["server", "client"] as const) {

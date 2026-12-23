@@ -12,6 +12,7 @@
  * row's finding attributable to the row and not to the setup.
  */
 import type { Manifest } from "@hexagen/sync";
+import { DOM_GLOBALS } from "../../src/dom-global-violation.js";
 
 export interface PlantedViolation {
   /** Rule id, as the linter reports it in `--json` (`fresh[].rule`). */
@@ -120,7 +121,8 @@ function ordersPackageJson(serverTypes: string): string {
  *
  * Some rules are opt-in and a generated project ships with them off:
  * `subpath-convention`, the two server-marker rules,
- * `context-declaration-drift`, and the import rules on forms other than import
+ * `context-declaration-drift`, `npm-package-in-application`,
+ * `dom-global-in-domain`, and the import rules on forms other than import
  * declarations. The setup switches them on and gives the tree a
  * correct server barrel and a correct registry, so they run and find nothing.
  */
@@ -148,6 +150,12 @@ context_declarations:
   enforce: true
 
 import_forms:
+  enforce: true
+
+application_packages:
+  enforce: true
+
+domain_globals:
   enforce: true
 `,
   },
@@ -271,6 +279,27 @@ export const PLANTED_VIOLATIONS: readonly PlantedViolation[] = [
     file: DOMAIN_FILE,
     specifier: "zod",
   },
+  ...Object.entries({
+    "imports an npm package": importing("zod"),
+    "re-exports an npm package": `export * from "zod";\n`,
+    "loads an npm package with a dynamic import": `export const load = () => import("zod");\n`,
+    "requires an npm package": `declare const require: (id: string) => unknown;\nexport const loaded = require("zod");\n`,
+    "names an npm package in an import type": `export type Planted = typeof import("zod");\n`,
+    "names an npm package in an import equals": `import planted = require("zod");\nexport const used = planted;\n`,
+  }).map(([what, text]) => ({
+    rule: "npm-package-in-application",
+    title: `an application file ${what}`,
+    files: { [APPLICATION_FILE]: text },
+    file: APPLICATION_FILE,
+    specifier: "zod",
+  })),
+  ...DOM_GLOBALS.map((name) => ({
+    rule: "dom-global-in-domain",
+    title: `a domain file uses the browser global ${name}`,
+    files: { [DOMAIN_FILE]: `export const planted = () => ${name};\n` },
+    file: DOMAIN_FILE,
+    specifier: name,
+  })),
   {
     rule: "in-port-unknown",
     title: "an in-port method takes an unknown parameter",

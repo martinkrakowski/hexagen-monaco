@@ -136,6 +136,12 @@ export async function POST(request: NextRequest) {
           { status: 403 },
         );
       }
+      if (
+        result.error instanceof ExportError &&
+        result.error.code === "manifest-invalid"
+      ) {
+        return NextResponse.json({ error: message }, { status: 400 });
+      }
       // Map a downstream GitHub auth failure (revoked/expired token → 401/403)
       // to reauth_required so the UI prompts a re-login, mirroring
       // /api/push/github. The "(401)"/"(403)" shape is emitted by
