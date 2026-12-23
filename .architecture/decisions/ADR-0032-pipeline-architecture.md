@@ -8,6 +8,8 @@ Accepted
 
 2026-04-26
 
+> Note: the accept and reject flow is amended by ADR-0028 (2026-12-23 amendment).
+
 ## Context
 
 Phase C code review identified that `ManifestPatchPort` in `reconciliation-engine` is declared in manifest.yaml but never implemented or wired into the active pipeline.
