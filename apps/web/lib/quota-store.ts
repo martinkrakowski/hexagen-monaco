@@ -111,12 +111,39 @@ export interface QuotaStore {
    * counting either) once one of the two limits is reached. `now` is injectable
    * for tests. */
   consume(subject: string, kind: QuotaKind, now?: number): QuotaResult;
+  /** Give back one counted request of `subject`, and of the total when no model
+   * call was made for it. `now` names the day it was counted on. */
+  refund(
+    subject: string,
+    kind: QuotaKind,
+    options: { includeTotal: boolean },
+    now?: number,
+  ): void;
   /** Current usage for one kind, without counting. */
   peek(subject: string, kind: QuotaKind, now?: number): QuotaResult;
   /** The subject's own usage across every kind — for the quota-status
    * endpoint. The total is not part of it. */
   snapshot(subject: string, now?: number): Record<QuotaKind, QuotaResult>;
   close(): void;
+}
+
+/** Longest optional text a generation request may carry into a prompt. */
+const OPTION_MAX_CHARS = {
+  additionalContext: 10_000,
+  platform: 200,
+  deployment: 200,
+} as const;
+
+/** The refusal for an over-long option, or null. Check before counting. */
+export function longOptionMessage(body: object): string | null {
+  for (const [field, max] of Object.entries(OPTION_MAX_CHARS)) {
+    const value: unknown = (body as Record<string, unknown>)[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string" || value.length > max) {
+      return `${field} must be text of at most ${max.toLocaleString("en-US")} characters.`;
+    }
+  }
+  return null;
 }
 
 /** `YYYY-MM-DD` in UTC — the daily bucket key. */
@@ -171,6 +198,10 @@ export function createQuotaStore(dbPath: string): QuotaStore {
     `INSERT INTO quota_usage (session_id, day, kind, count) VALUES (?, ?, ?, 1)
        ON CONFLICT(session_id, day, kind) DO UPDATE SET count = count + 1`,
   );
+  const decrementStmt = db.prepare(
+    `UPDATE quota_usage SET count = count - 1
+       WHERE session_id = ? AND day = ? AND kind = ? AND count > 0`,
+  );
   const pruneStmt = db.prepare("DELETE FROM quota_usage WHERE day < ?");
 
   // Drop stale buckets the first time any read or write sees a new day — bounds
@@ -217,7 +248,17 @@ export function createQuotaStore(dbPath: string): QuotaStore {
     },
   );
 
+  const refundTxn = db.transaction(
+    (subject: string, day: string, kind: QuotaKind, includeTotal: boolean) => {
+      decrementStmt.run(subject, day, kind);
+      if (includeTotal) decrementStmt.run(TOTAL_SUBJECT, day, kind);
+    },
+  );
+
   return {
+    refund(subject, kind, { includeTotal }, now = Date.now()) {
+      refundTxn.immediate(subject, utcDay(now), kind, includeTotal);
+    },
     consume(subject, kind, now = Date.now()) {
       const day = utcDay(now);
       pruneIfNewDay(day);
@@ -248,18 +289,21 @@ export function createQuotaStore(dbPath: string): QuotaStore {
   };
 }
 
-/** Where the durable DB lives in prod; in-memory elsewhere so dev/test leave no
- * file behind. Overridable via `QUOTA_DB_PATH` (the prod volume mount). */
-const DEFAULT_DB_PATH =
-  process.env.NODE_ENV === "production" ? "/data/quota.db" : ":memory:";
+/** Where the durable DB lives: `QUOTA_DB_PATH` (the prod volume mount), else
+ * `/data` in prod and in-memory elsewhere so dev/test leave no file behind. An
+ * empty setting counts as unset: SQLite would open a temporary database. */
+export function quotaDbPath(): string {
+  return (
+    process.env.QUOTA_DB_PATH?.trim() ||
+    (process.env.NODE_ENV === "production" ? "/data/quota.db" : ":memory:")
+  );
+}
 
 let singleton: QuotaStore | null = null;
 
 /** Process-wide store bound to the configured path. Routes use this; tests call
  * `createQuotaStore(":memory:")` directly for isolation. */
 export function getQuotaStore(): QuotaStore {
-  if (!singleton) {
-    singleton = createQuotaStore(process.env.QUOTA_DB_PATH ?? DEFAULT_DB_PATH);
-  }
+  if (!singleton) singleton = createQuotaStore(quotaDbPath());
   return singleton;
 }

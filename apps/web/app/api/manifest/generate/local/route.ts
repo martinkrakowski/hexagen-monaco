@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimit } from "../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../lib/enforce-quota";
+import { longOptionMessage } from "../../../../../lib/quota-store";
 import { GenerateManifestFromDescriptionUseCase } from "@hexagen/agentic-interaction";
 import {
   createProjectDescription,
@@ -124,6 +125,34 @@ export async function POST(
     );
   }
 
+  const tooLong = longOptionMessage(body);
+  if (tooLong) {
+    return NextResponse.json(
+      { success: false, error: tooLong },
+      { status: 400 },
+    );
+  }
+
+  // Create project description value object
+  let projectDescription: ProjectDescription;
+  try {
+    projectDescription = createProjectDescription(body.description, {
+      language: body.language,
+      platform: body.platform,
+      deployment: body.deployment,
+      additionalContext: body.additionalContext,
+    });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Invalid project description",
+        details: error instanceof Error ? error.message : "Validation failed",
+      },
+      { status: 400 },
+    );
+  }
+
   // Free-tier daily quota (per anonymous session). preferLocal can't run WebLLM
   // server-side, so this route falls back to the cloud chain — i.e. it consumes
   // the free-tier model and counts like any other generation.
@@ -132,26 +161,6 @@ export async function POST(
     return quota.response as NextResponse<GenerateManifestResponse>;
 
   try {
-    // Create project description value object
-    let projectDescription: ProjectDescription;
-    try {
-      projectDescription = createProjectDescription(body.description, {
-        language: body.language,
-        platform: body.platform,
-        deployment: body.deployment,
-        additionalContext: body.additionalContext,
-      });
-    } catch (error) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Invalid project description",
-          details: error instanceof Error ? error.message : "Validation failed",
-        },
-        { status: 400 },
-      );
-    }
-
     // Dependencies come from the composition root (HEX-003). The WebLLM load,
     // the secret vault, the selector adapter's second hard-coded fallback chain
     // (openai → anthropic only, blind to the LLM_API_KEY / Inception providers
