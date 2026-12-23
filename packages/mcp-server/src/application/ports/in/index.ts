@@ -6,6 +6,7 @@ export * from "./create-adapter-tool.port.js";
 export * from "./create-context-tool.port.js";
 export * from "./create-port-tool.port.js";
 export * from "./diff-manifest-tool.port.js";
+export * from "./feature-report-tools.port.js";
 export * from "./generate-adapters-tool.port.js";
 export * from "./generate-manifest-pipeline-tool.port.js";
 export * from "./generate-topology-tool.port.js";
