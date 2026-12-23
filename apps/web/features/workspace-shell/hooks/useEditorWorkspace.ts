@@ -208,30 +208,62 @@ export function useEditorWorkspace() {
     };
   }, [unconfirmed, loadWorkspace]);
 
-  const flushToStorage = useCallback(
-    async (sessionId: string, nextState: EditorWorkspaceState) => {
+  // The last write of each project; the next write of that project starts
+  // only when it has settled, so an older copy can never land after a newer one.
+  const writeChainsRef = useRef(new Map<string, Promise<boolean>>());
+
+  const saveNow = useCallback(
+    async (
+      sessionId: string,
+      nextState: EditorWorkspaceState,
+    ): Promise<boolean> => {
       const workspace = buildWorkspace(sessionId, nextState);
       const persistence = getEditorWorkspacePersistence();
-      let result: Awaited<ReturnType<typeof persistence.saveWorkspace>>;
+      let ok = false;
       try {
-        result = await persistence.saveWorkspace(sessionId, workspace);
+        const result = await persistence.saveWorkspace(sessionId, workspace);
+        ok = result.success;
+        if (!result.success) {
+          getLogger().warn(
+            `Failed to persist workspace: ${result.error.message}`,
+          );
+        }
       } catch (error) {
         getLogger().warn(
           `Failed to persist workspace: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
-        return false;
       }
-      if (sessionIdRef.current === sessionId) setNotSaving(!result.success);
-      if (!result.success) {
-        getLogger().warn(
-          `Failed to persist workspace: ${result.error.message}`,
+      // A failure is recorded against the project that was being saved.
+      if (!ok) {
+        setUnsavedSessionId(sessionId);
+        setNotSaving(true);
+      } else if (sessionIdRef.current === sessionId) {
+        setNotSaving(false);
+        setUnsavedSessionId((current) =>
+          current === sessionId ? null : current,
         );
       }
-      return result.success;
+      return ok;
     },
     [],
+  );
+
+  const flushToStorage = useCallback(
+    (sessionId: string, nextState: EditorWorkspaceState): Promise<boolean> => {
+      const chains = writeChainsRef.current;
+      const previous = chains.get(sessionId);
+      const run = previous
+        ? previous.then(() => saveNow(sessionId, nextState))
+        : saveNow(sessionId, nextState);
+      chains.set(sessionId, run);
+      void run.finally(() => {
+        if (chains.get(sessionId) === run) chains.delete(sessionId);
+      });
+      return run;
+    },
+    [saveNow],
   );
 
   const trackFlush = useCallback((write: Promise<unknown>) => {
@@ -304,14 +336,8 @@ export function useEditorWorkspace() {
       setUnsavedSessionId(null);
       try {
         // The change just taken for the outgoing project.
-        const failed: { id: string | null } = { id: null };
         if (pending !== null) {
-          const write = flushToStorage(pending.sessionId, pending.state).then(
-            (ok) => {
-              if (!ok) failed.id = pending.sessionId;
-            },
-          );
-          trackFlush(write);
+          trackFlush(flushToStorage(pending.sessionId, pending.state));
         }
         // Every write in flight, including one started by an earlier switch
         // or by the debounce timer; but never for longer than the limit.
@@ -328,8 +354,7 @@ export function useEditorWorkspace() {
         ]);
         clearTimeout(timer);
         if (generation === sessionGenerationRef.current) {
-          if (failed.id !== null) setUnsavedSessionId(failed.id);
-          if (failed.id !== null || timedOut) setNotSaving(true);
+          if (timedOut) setNotSaving(true);
         }
         // A later switch or a discard took over during the write.
         if (generation !== sessionGenerationRef.current) return;
