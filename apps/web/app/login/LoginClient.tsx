@@ -4,26 +4,14 @@ import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LoginScreen } from "@/account-onboarding/LoginScreen";
 import { signInToApp, useAppSession } from "@/account-onboarding/useAppSession";
+import { safeRelativePath } from "../lib/safe-redirect";
 
 /**
- * Only same-origin relative paths may be followed after sign-in. The
- * middleware always builds `callbackUrl` from a pathname, so a legitimate
- * value starts with a single "/"; anything else ("//evil.host", an absolute
- * URL, garbage) is an open-redirect attempt and falls back to the front door.
+ * Only same-site relative paths may be followed after sign-in; anything else
+ * falls back to the front door.
  */
 export function safeCallbackUrl(raw: string | null): string {
-  // Backslashes are refused outright: browsers normalize "\" to "/" during
-  // URL parsing, so "/\evil.example" would become protocol-relative
-  // "//evil.example" after the check that only looks at the first two chars.
-  if (
-    raw &&
-    raw.startsWith("/") &&
-    !raw.startsWith("//") &&
-    !raw.includes("\\")
-  ) {
-    return raw;
-  }
-  return "/projects/new";
+  return safeRelativePath(raw) ?? "/projects/new";
 }
 
 interface LoginClientProps {

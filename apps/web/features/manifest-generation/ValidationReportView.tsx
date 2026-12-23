@@ -14,6 +14,14 @@ interface ValidationReportViewProps {
   onRequestFix?: (violation: ValidationItem) => void;
 }
 
+/** Text with `backtick` spans shown as code. */
+function InlineCodeText({ text }: { readonly text: string }) {
+  // Splitting on a capture group puts the code spans at the odd indexes.
+  return text
+    .split(/`([^`]+)`/)
+    .map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part));
+}
+
 export function ValidationReportView({
   viewData,
   onRequestFix,
@@ -111,15 +119,9 @@ export function ValidationReportView({
                 )}
                 <div>
                   <div className="text-sm font-semibold">{v.title}</div>
-                  <div
-                    className="text-xs mt-1 text-muted-foreground leading-relaxed [&_code]:font-mono [&_code]:text-primary"
-                    dangerouslySetInnerHTML={{
-                      __html: v.description.replace(
-                        /`([^`]+)`/g,
-                        "<code>$1</code>",
-                      ),
-                    }}
-                  />
+                  <div className="text-xs mt-1 text-muted-foreground leading-relaxed [&_code]:font-mono [&_code]:text-primary">
+                    <InlineCodeText text={v.description} />
+                  </div>
                 </div>
                 {!isPass && onRequestFix && (
                   <button
