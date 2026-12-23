@@ -353,11 +353,11 @@ describe("hexagen_propose_patch", () => {
     expect(denied(await propose(modify("src/a.ts"), unsigned)).code).toBe(
       "grant_denied",
     );
-    expect(trace().map((l) => l.halt_reason)).toEqual([
-      "grant_denied",
+    expect(trace().map((l) => l.halt_reason ?? l.kind)).toEqual([
+      "grant_missing",
       "grant_expired",
       "grant_revoked",
-      "grant_denied",
+      "grant_missing",
     ]);
     expect(proposals()).toEqual([]);
   });

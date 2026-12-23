@@ -11,7 +11,7 @@ export interface ProposePatchToolInput {
    * traced refusal, not a crash.
    */
   patch: unknown;
-  /** The signed Grant for this call; absent or id-less is a `grant_missing` denial. */
+  /** The signed Grant for this call; one that cannot be verified is a `grant_missing` denial. */
   grant?: Grant;
   /** Used for the trace only when `.hexagen/slice.json` gives no slice id. */
   goal_id?: string;
@@ -34,6 +34,8 @@ export type ProposePatchToolResult =
       readonly allowed: false;
       readonly code: string;
       readonly reason: string;
+      /** Set when the refusal left no record in the trace. */
+      readonly trace_note?: string;
       /** Set when the denial's own evidence line could not be written. */
       readonly trace_write_error?: string;
     };
