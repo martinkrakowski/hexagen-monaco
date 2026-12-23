@@ -158,10 +158,7 @@ describe("the creator of a project, at the routes", () => {
       ALIAS_BULK_PUT(
         send("PUT", "http://localhost/api/projects", { projects }),
       );
-    assert.equal(
-      (await put([sample(P1, "p", BODY_CREATOR)])).status,
-      200,
-    );
+    assert.equal((await put([sample(P1, "p", BODY_CREATOR)])).status, 200);
     assert.equal(await creatorOf(MEMBER, P1), MEMBER);
     assert.equal(
       (await put([sample(P1, "again", BODY_CREATOR), sample(P2)])).status,
