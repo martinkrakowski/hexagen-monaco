@@ -14,3 +14,4 @@ export * from "./execute-structured-config-generation.use-case.js";
 export * from "./execute-validation-review.use-case.js";
 export * from "./retry-with-escalation.js";
 export * from "./stage-timeout.js";
+export * from "./structured-config/index.js";

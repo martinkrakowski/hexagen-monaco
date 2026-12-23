@@ -4,6 +4,8 @@ import type { ProjectScanResponse } from "@/lib/project-scan/types";
 import type { ScanTrendPoint } from "../../../lib/platform/scan-records-store";
 import type { BrownfieldGateInstallMode } from "../BrownfieldFlow/types";
 import { GateInstall } from "../GateInstall/GateInstall";
+import { ManifestBootstrap } from "../ManifestBootstrap/ManifestBootstrap";
+import type { ManifestRatificationPayload } from "../ManifestRatify/manifest-draft";
 import { BrownfieldScreenFrame } from "../views/BrownfieldScreenFrame";
 import { ReportFooterActions, ReportView } from "./ReportView";
 import { useScanReport } from "./useScanReport";
@@ -42,6 +44,11 @@ export interface ReportProps {
   scan: ProjectScanResponse;
   /** BF-7.1's `trend()` output, oldest first. Absent until a route exposes it. */
   trend?: readonly ScanTrendPoint[];
+  /**
+   * The answers ratified on S4, in the bootstrap route's body shape. When
+   * present the screen offers to create `manifest.yaml` from them.
+   */
+  manifest?: ManifestRatificationPayload | null;
   /** Correlation id — names the downloaded bundle. See `deriveScanId`. */
   scanId: string;
   /** Raised on the click that opens the installer, so the flow enters S7. */
@@ -55,6 +62,7 @@ export interface ReportProps {
 export function Report({
   scan,
   trend,
+  manifest = null,
   scanId,
   onInstallGate,
   onGateDelivered,
@@ -82,6 +90,7 @@ export function Report({
   return (
     <BrownfieldScreenFrame measure="wide" footer={footer}>
       <ReportView model={model} />
+      {manifest === null ? null : <ManifestBootstrap payload={manifest} />}
       <GateInstall
         open={report.gateOpen}
         scanId={scanId}
