@@ -53,7 +53,10 @@ import {
 } from "./CertificationCertificate.js";
 import { diffOntologyMigrations } from "./OntologyMigration.js";
 import { planOntologyChange } from "./OntologyChangePlan.js";
-import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
+import {
+  compilePostgresRlsPolicies,
+  POLICY_TENANT_SUFFIX,
+} from "./PostgresRlsPolicies.js";
 import { rowSecurityStatements } from "./LinkTables.js";
 import {
   compileMcpReadTools,
@@ -1939,7 +1942,7 @@ function deployPhase(
   const phase = (n: number): string => `p${String(n).padStart(2, "0")}`;
   if (kind === "mcp_tool") return phase(change === "removed" ? 10 : 60);
   if (kind === "rls_policy") {
-    const tenant = policyName?.endsWith("_tenant_isolation") === true;
+    const tenant = policyName?.endsWith(POLICY_TENANT_SUFFIX) === true;
     if (change === "removed") return phase(tenant ? 21 : 20);
     return phase(tenant ? 50 : 51);
   }
