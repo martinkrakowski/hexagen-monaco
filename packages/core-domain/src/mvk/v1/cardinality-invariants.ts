@@ -44,6 +44,3 @@ export type CardinalityInvariants =
         max: number;
       };
     };
-
-// Runtime type guards moved to @hexagen/runtime
-// Use isExactlyInvariant(), isAtLeastInvariant(), isAtMostInvariant(), isBetweenInvariant() from @hexagen/runtime instead

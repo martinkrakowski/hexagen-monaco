@@ -40,7 +40,6 @@
     { "path": "./packages/prompt-compiler" },
     { "path": "./packages/reconciliation-engine" },
     { "path": "./packages/report-governance" },
-    { "path": "./packages/runtime" },
     { "path": "./packages/shared" },
     { "path": "./packages/sync" },
     { "path": "./packages/template-engine" },

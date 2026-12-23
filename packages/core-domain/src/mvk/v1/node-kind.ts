@@ -38,6 +38,3 @@ export enum NodeKind {
   // Extensibility point
   Extension = "Extension",
 }
-
-// Runtime type guard moved to @hexagen/runtime
-// Use isNodeKind() from @hexagen/runtime instead
