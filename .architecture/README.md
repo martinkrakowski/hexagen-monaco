@@ -486,7 +486,6 @@ Keep types in their owning package when:
 | -------------------------------------- | -------------------------------------------------- |
 | Only one context uses the type         | `WizardStep` (only used in `wizard-orchestration`) |
 | It's an internal implementation detail | `YamlParserOptions` (internal to `sync`)           |
-| It's a context-specific value object   | `EditorTheme` (internal to `web-driver`)           |
 
 ### Adding a New Shared Type
 
