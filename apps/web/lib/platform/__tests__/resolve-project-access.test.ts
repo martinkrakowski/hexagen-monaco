@@ -49,6 +49,8 @@ function buildReaders(backend: Backend): ProjectAccessReaders {
       backend.store.teams.listTeamIdsForUser(userId),
     accessFor: (ownerId, projectId, identity) =>
       backend.store.shares.accessFor(ownerId, projectId, identity),
+    projectCreator: (ownerId, projectId) =>
+      backend.store.projectsFor(ownerId).getCreator(projectId),
   };
 }
 

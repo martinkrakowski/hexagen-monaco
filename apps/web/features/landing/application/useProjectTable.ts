@@ -23,6 +23,7 @@ export function useProjectTable(
   projects: SavedProject[],
   onDeleteProject: (id: string) => void,
   onRenameProject: (id: string, newName: string) => void,
+  canDeleteProject: (id: string) => boolean = () => true,
 ) {
   const { sort, toggleSort } = useProjectSort();
   const selection = useProjectSelection();
@@ -68,15 +69,17 @@ export function useProjectTable(
   );
 
   const handleDeleteSelected = useCallback(() => {
-    for (const id of selection.selectedIds) {
+    const deletable = [...selection.selectedIds].filter(canDeleteProject);
+    for (const id of deletable) {
       onDeleteProject(id);
     }
     selection.clearSelection();
+    if (deletable.length === 0) return;
     showToast(
-      `${selection.count} project${selection.count > 1 ? "s" : ""} deleted`,
+      `${deletable.length} project${deletable.length > 1 ? "s" : ""} deleted`,
       "destructive",
     );
-  }, [selection, onDeleteProject, showToast]);
+  }, [selection, onDeleteProject, canDeleteProject, showToast]);
 
   const handleStartRename = useCallback(
     (id: string) => {

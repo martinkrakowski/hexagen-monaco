@@ -48,7 +48,7 @@ function ownerOnly(): NextResponse {
   return NextResponse.json(
     {
       error: "forbidden",
-      message: "Only the project owner may change its shares",
+      message: "You may not change the shares of this project",
       statusCode: 403,
     },
     { status: 403 },
@@ -166,7 +166,7 @@ export async function handleShareCreate(
 
   const access = await resolveProjectAccess(request, ownerId, parsedId.data);
   if (!access.ok) return access.response;
-  if (access.role !== "owner") return ownerOnly();
+  if (!access.can.share) return ownerOnly();
 
   const missing = await requireExistingProject(access.ownerId, parsedId.data);
   if (missing) return missing;
@@ -235,7 +235,7 @@ export async function handleShareRevoke(
 
   const access = await resolveProjectAccess(request, ownerId, parsedId.data);
   if (!access.ok) return access.response;
-  if (access.role !== "owner") return ownerOnly();
+  if (!access.can.revokeShare) return ownerOnly();
 
   const missing = await requireExistingProject(access.ownerId, parsedId.data);
   if (missing) return missing;
@@ -273,7 +273,7 @@ export async function handleSharesList(
 
   const access = await resolveProjectAccess(request, ownerId, parsedId.data);
   if (!access.ok) return access.response;
-  if (access.role !== "owner") return ownerOnly();
+  if (!access.can.share && !access.can.revokeShare) return ownerOnly();
 
   const missing = await requireExistingProject(access.ownerId, parsedId.data);
   if (missing) return missing;
