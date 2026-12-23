@@ -22,3 +22,11 @@ CREATE TABLE "item_item_item_peers" (
   "item_right_id" uuid NOT NULL REFERENCES "item"("id")
 );
 CREATE UNIQUE INDEX "item_item_item_peers_tenant_id_item_left_id_item_right_id_key" ON "item_item_item_peers" ("tenant_id", "item_left_id", "item_right_id");
+ALTER TABLE "customer_project" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "customer_project" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "customer_project_tenant_isolation" ON "customer_project" AS RESTRICTIVE FOR ALL USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+CREATE POLICY "customer_project_role_read" ON "customer_project" AS PERMISSIVE FOR SELECT USING (current_setting('app.role', true) IN ('owner'));
+ALTER TABLE "item_item_item_peers" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "item_item_item_peers" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "item_item_item_peers_tenant_isolation" ON "item_item_item_peers" AS RESTRICTIVE FOR ALL USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+CREATE POLICY "item_item_item_peers_role_read" ON "item_item_item_peers" AS PERMISSIVE FOR SELECT USING (current_setting('app.role', true) IN ('owner'));

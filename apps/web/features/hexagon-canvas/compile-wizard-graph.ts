@@ -62,8 +62,8 @@ const PROJECTED_NODE_TYPES = new Set(["entity", "use-case", "port", "adapter"]);
  * document declares no bounded contexts — there is no map to draw, which is a
  * different outcome from an empty one.
  *
- * Does NOT run ELK and does not touch persistence: the caller decides whether
- * to lay out or to re-apply saved positions.
+ * Does not touch persistence: the caller decides whether to re-apply saved
+ * positions.
  */
 export function compileWizardGraph(
   wizardData: WizardData | undefined,
