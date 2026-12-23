@@ -157,6 +157,35 @@ export interface ManifestDraftProblem {
   readonly message: string;
 }
 
+/**
+ * The bootstrap route's own bounds, checked on this screen because this is the
+ * last place the user can still fix them: the report screen that sends the
+ * payload has no way back. Mirrored, not imported — the route module spawns a
+ * subprocess and cannot enter a client bundle. `bootstrap-request.test.ts`
+ * posts a payload at and just past each bound to the real route handler.
+ */
+export const MANIFEST_LIMITS = {
+  systemChars: 100,
+  contextNameChars: 100,
+  descriptionChars: 1_000,
+  contexts: 200,
+} as const;
+
+/** C0 controls and DEL. A pasted tab is the usual way one gets in. */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/** Why the route would refuse this text, or `null`. Reads as "<field> ...". */
+function textProblem(value: string, maxChars: number): string | null {
+  const trimmed = value.trim();
+  if (trimmed.length > maxChars) {
+    return `is longer than ${maxChars.toLocaleString("en-US")} characters. Shorten it.`;
+  }
+  if (CONTROL_CHARS.test(trimmed)) {
+    return "contains a tab or another control character. Type it again without it.";
+  }
+  return null;
+}
+
 function isArchitecture(value: string): value is ManifestArchitecture {
   return (MANIFEST_ARCHITECTURES as readonly string[]).includes(value);
 }
@@ -210,6 +239,15 @@ export function validateManifestDraft(
     });
   }
 
+  const systemProblem = textProblem(draft.system, MANIFEST_LIMITS.systemChars);
+  if (systemProblem !== null) {
+    problems.push({
+      id: "system-unusable",
+      field: "system",
+      message: `The system name ${systemProblem}`,
+    });
+  }
+
   // Surfaced, not silently coerced. toRatificationPayload falls back so a bad
   // value can never reach manifest.yaml, but a user whose restored draft
   // carries a retired type deserves to be told rather than to watch their
@@ -260,6 +298,14 @@ export function validateManifestDraft(
     });
   }
 
+  if (included.length > MANIFEST_LIMITS.contexts) {
+    problems.push({
+      id: "contexts-too-many",
+      field: "contexts",
+      message: `${included.length} contexts are included and at most ${MANIFEST_LIMITS.contexts} can be written from here. Untick some, or run hexagen bootstrap in your repository.`,
+    });
+  }
+
   const seenNames = new Set<string>();
   const includedNames = new Set(
     included.map((context) => context.name.trim()).filter((n) => n.length > 0),
@@ -276,6 +322,34 @@ export function validateManifestDraft(
           "One included context has no name. Name it or untick it — an unnamed `bounded_contexts` entry is not loadable.",
       });
       continue;
+    }
+
+    // By row number: the row's own label says "Name of context 3", two rows may
+    // share a bad name, and an over-long name is no use inside a sentence.
+    const row = draft.contexts.indexOf(context) + 1;
+    const nameProblem = /[\\/]/.test(name)
+      ? "contains a slash. A context name is a key in layout.yaml, not a path."
+      : textProblem(name, MANIFEST_LIMITS.contextNameChars);
+    if (nameProblem !== null) {
+      problems.push({
+        id: `context-name-unusable-${row}`,
+        field: "contexts",
+        contextName: name,
+        message: `The name of context ${row} ${nameProblem}`,
+      });
+    }
+
+    const descriptionProblem = textProblem(
+      context.description,
+      MANIFEST_LIMITS.descriptionChars,
+    );
+    if (descriptionProblem !== null) {
+      problems.push({
+        id: `context-description-unusable-${row}`,
+        field: "contexts",
+        contextName: name,
+        message: `The description of context ${row} ${descriptionProblem}`,
+      });
     }
 
     if (seenNames.has(name)) {
