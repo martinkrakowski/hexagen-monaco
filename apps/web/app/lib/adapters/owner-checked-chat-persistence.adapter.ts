@@ -5,6 +5,7 @@ import type {
   GovernanceEntry,
 } from "@hexagen/local-llm";
 import type { Result } from "@hexagen/shared";
+import { UNCONFIRMED_OWNER_MESSAGE } from "../unconfirmed-owner";
 import { defaultUserIdSource } from "./http-owner-document.adapter";
 
 const THREAD_OWNER_PREFIX = "hexagen:governance-owner:";
@@ -28,6 +29,8 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
   /** The last user id the session gave this tab; used for writes only. */
   private lastUserId: string | null = null;
   private readonly withheld = new Set<string>();
+  /** Threads this tab has been shown; a later failed check leaves them usable. */
+  private readonly opened = new Set<string>();
 
   constructor(
     private readonly inner: ChatPersistencePort,
@@ -60,13 +63,16 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
       const userId = await this.currentUser();
       if (await this.isOpenTo(contextKey, userId)) {
         this.withheld.delete(contextKey);
+        this.opened.add(contextKey);
       } else {
         const stored = await this.inner.loadGovernanceThread(contextKey);
         if (stored.success && stored.value.length === 0) return stored;
-        this.withheld.add(contextKey);
+        if (userId !== null || !this.opened.has(contextKey)) {
+          this.withheld.add(contextKey);
+        }
         // Unconfirmed is not empty: the caller may be the owner.
         return userId === null
-          ? failure("the sign-in could not be confirmed")
+          ? failure(UNCONFIRMED_OWNER_MESSAGE)
           : { success: true, value: [] };
       }
     } catch (cause) {

@@ -1,5 +1,6 @@
 import { fetchWithCsrf } from "../csrf-fetch";
 import { getActiveTenantId } from "../active-tenant";
+import { UNCONFIRMED_OWNER_MESSAGE } from "../unconfirmed-owner";
 import type {
   EditorWorkspacePersistencePort,
   EditorWorkspaceConflictPort,
@@ -212,6 +213,8 @@ export class CachedEditorWorkspaceAdapter
   private lastUserId: string | null = null;
   /** ids whose browser copy a load withheld: no save until a load shows it. */
   private readonly withheld = new Set<string>();
+  /** ids this tab has been shown; a later unconfirmed load leaves them usable. */
+  private readonly opened = new Set<string>();
 
   constructor(
     private readonly cache: EditorWorkspaceCachePort,
@@ -295,6 +298,7 @@ export class CachedEditorWorkspaceAdapter
     const access = await this.cacheAccess(sessionId);
     if (access !== "open") return this.loadWithheld(sessionId, access);
     this.withheld.delete(sessionId);
+    this.opened.add(sessionId);
     if (this.tenantIdSource() !== null) {
       return this.cache.loadWorkspace(sessionId);
     }
@@ -363,13 +367,15 @@ export class CachedEditorWorkspaceAdapter
     sessionId: string,
     access: "other" | "unverified",
   ): Promise<Result<PersistedEditorWorkspace | null, PersistenceError>> {
-    this.withheld.add(sessionId);
+    if (access === "other" || !this.opened.has(sessionId)) {
+      this.withheld.add(sessionId);
+    }
     if (access === "unverified") {
       return {
         success: false,
         error: {
           kind: "Unknown",
-          message: `workspace ${sessionId}: the sign-in could not be confirmed; load it again before saving`,
+          message: `workspace ${sessionId}: ${UNCONFIRMED_OWNER_MESSAGE}; load it again before saving`,
         },
       };
     }
