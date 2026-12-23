@@ -1,6 +1,6 @@
 # Project planning layers — capturing brainstorm provenance
 
-**Status:** planned (2026-07-01 · revised 2026-07-06 after full codebase review) · **Owner:** Martin
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #404 and #405 (Phase 1), #414 (Phase 2) and #415 (Phase 3, first version), recorded in ADR-0045 (#416). Later work on sessions belongs to [project-planning-layers-interactive-sessions.md](./project-planning-layers-interactive-sessions.md). Earlier status: planned (2026-07-01 · revised 2026-07-06 after full codebase review) · **Owner:** Martin
 **Driver:** Today a project stores only its distilled outputs — the structured
 `formState` and the `manifestYaml`. The upstream **planning / brainstorm session**
 that produced the manifest is thrown away (it happens in an external chat, gets
