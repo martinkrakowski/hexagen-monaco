@@ -1,6 +1,6 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
@@ -65,6 +65,42 @@ describe("unpackZipToDir", () => {
       assert.equal(
         await readFile(path.join(dir, "package.json"), "utf8"),
         '{"name":"demo"}',
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves out installed packages and git data at any depth", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "hexagen-scan-left-out-"));
+    try {
+      const buf = await zipBuffer({
+        "src/index.ts": "export {}",
+        "src/node_modules.ts": "export {}",
+        ".gitignore": "dist",
+        "node_modules/.bin/tool": "x",
+        "Node_Modules/a/index.js": "x",
+        "packages/one/node_modules/a/index.js": "x",
+        "packages\\two\\node_modules\\a.js": "x",
+        ".git/config": "x",
+        "packages/one/.git": "x",
+      });
+      const { filesWritten } = await unpackZipToDir(buf, dir);
+      assert.equal(filesWritten, 3);
+      const written = await readdir(dir, {
+        recursive: true,
+        withFileTypes: true,
+      });
+      assert.deepEqual(
+        written
+          .filter((entry) => entry.isFile())
+          .map((entry) => entry.name)
+          .sort(),
+        [".gitignore", "index.ts", "node_modules.ts"],
+      );
+      assert.deepEqual(
+        written.filter((entry) => /^(node_modules|\.git)$/i.test(entry.name)),
+        [],
       );
     } finally {
       await rm(dir, { recursive: true, force: true });

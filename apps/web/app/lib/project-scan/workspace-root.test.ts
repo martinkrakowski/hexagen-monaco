@@ -13,6 +13,7 @@
 import { describe, it, afterEach } from "vitest";
 import assert from "node:assert/strict";
 import {
+  cp,
   mkdtemp,
   mkdir,
   readdir,
@@ -24,6 +25,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { resolveArchLinterBin } from "../../../../../packages/sync/src/arch-linter-bin";
+import { removeInstalledPackages } from "./scan-child";
 import {
   findAppRoot,
   resolveScanWorkspaceBase,
@@ -196,6 +198,34 @@ describe("the walk-up property this module exists for", () => {
     const resolved = resolveArchLinterBin(workspace);
     assert.equal(
       resolved,
+      path.join(
+        root,
+        "node_modules",
+        "@hexagen",
+        "arch-linter",
+        "dist",
+        "cli.js",
+      ),
+    );
+  });
+
+  it("resolves the installed linter from a prepared workspace", async () => {
+    const root = await standaloneLikeTree();
+    const base = resolveScanWorkspaceBase({
+      env: {},
+      cwd: path.join(root, "apps", "web"),
+    });
+    const workspace = await mkdtemp(path.join(base.dir, "hexagen-scan-"));
+    await cp(
+      path.join(root, "tools"),
+      path.join(workspace, "node_modules", "@hexagen"),
+      { recursive: true },
+    );
+
+    await removeInstalledPackages(workspace);
+
+    assert.equal(
+      resolveArchLinterBin(workspace),
       path.join(
         root,
         "node_modules",

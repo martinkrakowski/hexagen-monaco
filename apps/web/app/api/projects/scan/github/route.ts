@@ -14,6 +14,10 @@ import {
   hexagenScanArgv,
   resolveHexagenBin,
 } from "@/lib/project-scan/hexagen-bin";
+import {
+  removeInstalledPackages,
+  scanChildEnv,
+} from "@/lib/project-scan/scan-child";
 import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
 import {
   MAX_PROJECT_NAME_CHARS,
@@ -544,6 +548,16 @@ async function runHexagenScan(
     };
   }
 
+  try {
+    await removeInstalledPackages(repoDir);
+  } catch {
+    return {
+      ok: false,
+      code: "scan_could_not_run",
+      detail: "the cloned folder could not be prepared for the scan",
+    };
+  }
+
   const { file, args } = hexagenScanArgv(bin, repoDir);
   let stdout = "";
   let exitCode: number | string | null = 0;
@@ -553,13 +567,7 @@ async function runHexagenScan(
       cwd: repoDir,
       timeout: SCAN_TIMEOUT_MS,
       maxBuffer: MAX_SCAN_STDIO_BYTES,
-      // Not `process.env`: the CLI has no business seeing this server's
-      // secrets, and the clone step already established that discipline.
-      env: {
-        PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
-        HOME: repoDir,
-        NODE_ENV: process.env.NODE_ENV ?? "production",
-      },
+      env: scanChildEnv(repoDir),
     });
     stdout = result.stdout;
   } catch (error) {
