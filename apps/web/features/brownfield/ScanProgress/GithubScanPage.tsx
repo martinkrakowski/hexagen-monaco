@@ -2,11 +2,12 @@
 
 import { useCallback, useId, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, PlugZap } from "lucide-react";
+import { ArrowLeft, ArrowRight, PlugZap } from "lucide-react";
 import { Button, Spinner } from "@hexagen/ui";
 import { ProjectsShellWithFreeTier } from "@/ProjectsShellWithFreeTier";
 import { EmptyState } from "@/primitives/EmptyState";
 import { MAX_PROJECT_NAME_CHARS } from "@/lib/project-scan/limits";
+import type { ProjectScanResponse } from "@/lib/project-scan/types";
 import {
   deriveStateFromEvent,
   type BrownfieldBlockReason,
@@ -14,6 +15,12 @@ import {
   type BrownfieldFlowState,
   type BrownfieldFlowViewState,
 } from "../BrownfieldFlow/types";
+import { deriveScanId } from "../BrownfieldFlow/scan-artifacts";
+import { readScanFindings } from "../FindingsReview/baseline-draft";
+import {
+  isRatificationState,
+  RatificationScreens,
+} from "../Ratification/RatificationScreens";
 import { RepoEntryView } from "../RepoEntry/RepoEntryView";
 import {
   describeSubmitBlocker,
@@ -46,18 +53,27 @@ import { useGithubScan } from "./useGithubScan";
  * machine's vocabulary is unchanged; the screen simply enters the flow one
  * state in.
  *
- * ## Where this screen stops, and why
+ * ## From the finished scan into ratification
  *
- * `SCAN_COMPLETE` is deliberately NOT dispatched. Its edge is
- * `scanning -> layout_ratify`, and the layout ratification screen belongs to
- * BF-4.1/F-17 and is not wired into this route. Dispatching it would leave the
- * user on a state this page cannot render — a blank screen instead of the
- * report they waited for. So the finished result is rendered IN PLACE, exactly
- * as BF-3.3 does for the Tier-A ingest, and the footer offers explicit choices.
+ * A finished scan is rendered IN PLACE and nothing moves by itself: **the
+ * success arm performs no navigation.** When the run carries a report the
+ * footer offers an explicit **Continue**, and that press is the only place
+ * `SCAN_COMPLETE` is raised here. From then on `RatificationScreens` — the same
+ * component the artifact upload uses — renders S3–S7 against `run.outcome`.
  *
- * That is also the standing house rule for a flow that ends on a log or
- * telemetry surface: **the success arm performs no navigation.** The user reads
- * the result and leaves by pressing something.
+ * Two things differ from the upload page:
+ *
+ *  - **Back from the layout screen starts over.** The machine sends it to
+ *    `tier_pick`, which this route does not render, so it is folded on through
+ *    `SELECT_TIER { tier: "clone" }` to the form. The scan and everything
+ *    ratified from it are dropped, and the form says so, because a new scan
+ *    counts against the daily limit.
+ *  - **No draft is persisted.** A reload starts at the form. The scan is the
+ *    input to every later screen and is never stored.
+ *
+ * The scan route does not forward the linter's findings list today, so a real
+ * run reaches the findings screen's "no findings list" arm and stops there.
+ * That arm is the honest one; the count is never assumed to be zero.
  *
  * ## Cancelling is not failing
  *
@@ -69,9 +85,40 @@ import { useGithubScan } from "./useGithubScan";
  * cleared on the way past so nothing stale survives.
  */
 
-/** Copy shown under a finished result, marking the seam BF-4.1 plugs into. */
+/** Copy shown under a finished result that can be ratified. */
 const NEXT_STEP_NOTE =
-  "Ratifying the layout and the manifest arrives in the next release. The clone has already been deleted from the server; only the artifacts above were kept, and only for this page.";
+  "The clone has already been deleted from the server; only the artifacts above were kept, and only for this page. Continue to confirm the layout and the manifest they describe. Going back from the layout step discards this scan, and a new one counts against today's scan limit.";
+
+/** Added when the scan carried no readable findings, so the end is no surprise. */
+const NO_FINDINGS_NOTE =
+  "This scan came back without a findings list, so the findings step will say so and stop there.";
+
+/** Copy shown when the run finished but there is nothing to ratify. */
+const NO_REPORT_NOTE =
+  "This scan came back without a report, so there is nothing to confirm from it. Scan again, or go back to the import options.";
+
+/** Shown on the form after Back from the layout screen dropped a scan. */
+const SCAN_DISCARDED_NOTICE =
+  "The previous scan was discarded, along with anything you had confirmed from it. Starting a new scan counts against today's scan limit.";
+
+/**
+ * Whether a finished scan carries something to ratify: the same rule the
+ * upload page applies to a handoff, where no report means no Continue.
+ */
+function hasUsableReport(outcome: ProjectScanResponse | null): boolean {
+  return (
+    outcome !== null &&
+    outcome.verdict !== "could-not-run" &&
+    (outcome.reportMarkdown ?? "").trim() !== ""
+  );
+}
+
+function resultNoteFor(outcome: ProjectScanResponse | null): string {
+  if (outcome === null || !hasUsableReport(outcome)) return NO_REPORT_NOTE;
+  return readScanFindings(outcome.findings).kind === "collected"
+    ? NEXT_STEP_NOTE
+    : `${NEXT_STEP_NOTE} ${NO_FINDINGS_NOTE}`;
+}
 
 /**
  * Failure code -> the machine's block-reason vocabulary.
@@ -225,7 +272,7 @@ export function GithubScanPage() {
       return;
     }
 
-    // Complete. No transition, no navigation -- see the docblock.
+    // Complete. No transition, no navigation: Continue raises SCAN_COMPLETE.
   }, [repoInput, projectName, refInput, view, start, foldEvents]);
 
   /**
@@ -260,9 +307,64 @@ export function GithubScanPage() {
     setNotice(null);
   }, [foldEvents, reset]);
 
+  const canRatify = run.phase === "complete" && hasUsableReport(run.outcome);
+
+  /** The one place this page raises `SCAN_COMPLETE`: an explicit press. */
+  const continueToRatification = useCallback(() => {
+    if (!canRatify) return;
+    setView((current) => ({
+      ...current,
+      state: deriveStateFromEvent(current.state, { type: "SCAN_COMPLETE" }),
+    }));
+  }, [canRatify]);
+
+  /**
+   * Back from the layout screen. `GO_BACK` alone lands on `tier_pick`, which
+   * this route does not render, so the clone tier is selected again on the way.
+   * The rest of the view is rebuilt from scratch: a layout or manifest ratified
+   * from the discarded scan must not be replayed over the next repository.
+   */
+  const discardScan = useCallback(() => {
+    setView((current) => ({
+      ...freshView(),
+      state: foldEvents(current.state, [
+        { type: "GO_BACK" },
+        { type: "SELECT_TIER", tier: "clone" },
+      ]),
+    }));
+    reset();
+    setNotice({ text: SCAN_DISCARDED_NOTICE, assertive: false });
+  }, [foldEvents, reset]);
+
+  /**
+   * Names the gate bundle. The suffix is the server's run id, so two scans in
+   * one visit get two names; the mount-time fallback covers a stream that
+   * carried none.
+   */
+  const [mountSuffix] = useState(() => Date.now().toString(36));
+  const scannedName = view.projectName ?? projectName.trim();
+  const scanId = useMemo(
+    () => deriveScanId(scannedName, run.runId ?? mountSuffix),
+    [scannedName, run.runId, mountSuffix],
+  );
+
   const toImportOptions = useCallback(() => {
     router.push("/projects/new/import");
   }, [router]);
+
+  if (isRatificationState(view.state)) {
+    return (
+      <RatificationScreens
+        view={view}
+        onViewChange={setView}
+        scan={run.outcome}
+        scanId={scanId}
+        projectName={scannedName}
+        onBackFromLayout={discardScan}
+        onExit={toImportOptions}
+      />
+    );
+  }
 
   const streaming = run.phase === "streaming";
   const onProgressScreen =
@@ -291,11 +393,20 @@ export function GithubScanPage() {
           <Button variant="outline" onClick={startAnother}>
             Scan a different repository
           </Button>
-          <Button onClick={toImportOptions}>
+          <Button
+            variant={canRatify ? "outline" : "default"}
+            onClick={toImportOptions}
+          >
             {run.phase === "complete"
               ? "Back to import options"
               : "Try another way"}
           </Button>
+          {canRatify ? (
+            <Button onClick={continueToRatification}>
+              Continue
+              <ArrowRight className="h-4 w-4 ml-2" />
+            </Button>
+          ) : null}
         </>
       );
     }
@@ -360,7 +471,7 @@ export function GithubScanPage() {
                 runId={run.runId}
                 failure={run.failure}
                 outcome={run.outcome}
-                resultNote={NEXT_STEP_NOTE}
+                resultNote={resultNoteFor(run.outcome)}
               />
             ) : (
               <>
