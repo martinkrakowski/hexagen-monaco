@@ -4,9 +4,13 @@ import { NextRequest } from "next/server";
 import { ANON_SESSION_COOKIE } from "../../../../../../lib/anon-session";
 import { getQuotaStore, QUOTA_LIMITS } from "../../../../../../lib/quota-store";
 import { GITHUB_SCAN_ENV_VAR } from "@/lib/project-scan/clone";
-import { MAX_SCAN_LAYOUT_EXCERPT_CHARS } from "@/lib/project-scan/limits";
+import {
+  MAX_SCAN_LAYOUT_EXCERPT_CHARS,
+  MAX_SCAN_REPORT_CHARS,
+} from "@/lib/project-scan/limits";
 import { scanChildEnv } from "@/lib/project-scan/scan-child";
 import type { ProjectScanResponse } from "@/lib/project-scan/types";
+import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
 import { readDetectedPackages } from "../../../../../../features/brownfield/BrownfieldFlow/scan-artifacts";
 import { validateLayoutRows } from "../../../../../../features/brownfield/LayoutRatify/layout-draft";
 import { isProjectScanResponse } from "../../../../../../features/brownfield/ScanProgress/scan-stream";
@@ -600,6 +604,33 @@ describe("NDJSON stream", () => {
       });
       assert.equal(result.verdict, "violations");
       assert.equal(result.findings?.collected, false);
+    });
+
+    it("names the project folder in every text, not the working folder", async () => {
+      const lint = `${resolveInstallationRoot()}/node_modules/.bin/hexagen-lint`;
+      // The limit falls inside the second mention of the folder.
+      const filler = "R".repeat(MAX_SCAN_REPORT_CHARS - 55);
+      const result = await scanWith({
+        layout: `# ${REPO_DIR}/package.json\n`,
+        reportMarkdown: `Workspace: ${REPO_DIR}\n${filler} ${REPO_DIR}`,
+        error: `Command failed: ${lint}`,
+        findings: {
+          collected: true,
+          ...NO_ENTRIES,
+          fresh: [{ ...FINDING, message: `read by ${lint}` }],
+        },
+      });
+
+      assert.equal(result.layoutExcerpt, "# ./package.json\n");
+      assert.equal(result.reportMarkdown, `Workspace: .\n${filler} .`);
+      assert.equal(
+        result.errorMessage,
+        "Command failed: ./node_modules/.bin/hexagen-lint",
+      );
+      const sent = JSON.stringify(result);
+      assert.equal(sent.includes("hexagen-clone"), false);
+      assert.equal(sent.includes("/tmp"), false);
+      assert.equal(sent.includes(resolveInstallationRoot()), false);
     });
 
     it("says whether the layout was cut", async () => {
