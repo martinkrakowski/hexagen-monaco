@@ -3,7 +3,7 @@ import {
   getChatPersistence,
   getGenerationResultPersistence,
 } from "@/lib/wire.client";
-import { PROJECT_DISCARDED_EVENT } from "@hexagen/monaco-orchestration";
+import { PROJECT_DISCARDED_EVENT } from "@/lib/events/project-discarded.event";
 import { useGovernanceThreadStore } from "../../../features/governance-assistant/stores/useGovernanceThreadStore";
 import { logger } from "../../../lib/structured-logger";
 

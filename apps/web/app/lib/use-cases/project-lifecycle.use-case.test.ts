@@ -13,7 +13,7 @@
  * event bus.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PROJECT_DISCARDED_EVENT } from "@hexagen/monaco-orchestration";
+import { PROJECT_DISCARDED_EVENT } from "@/lib/events/project-discarded.event";
 
 interface PublishedEvent {
   type: string;

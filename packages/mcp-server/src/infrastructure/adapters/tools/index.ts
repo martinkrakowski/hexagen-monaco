@@ -7,6 +7,7 @@ export * from "./create-adapter.js";
 export * from "./create-context.js";
 export * from "./create-port.js";
 export * from "./diff-manifest.js";
+export * from "./feature-report-reply.js";
 export * from "./generate-adapters.js";
 export * from "./generate-manifest-pipeline.js";
 export * from "./generate-topology.js";

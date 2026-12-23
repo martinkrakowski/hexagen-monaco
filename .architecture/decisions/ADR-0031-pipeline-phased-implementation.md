@@ -5,6 +5,7 @@
 **Supersedes:** Orphaned commits `8987804`, `26589de` from deleted `feature/ai-driven-architecture-modification` branch
 **Superseded By:** None
 **Drivers:** PR #26 was a 270-file mega-PR mixing concerns across all pipeline layers; no clean review path
+**Note:** The accept and reject flow described here is amended by ADR-0028 (2026-12-23 amendment).
 **Related:** `docs/pipeline-implementation-summary.md`; Phase 0–7 implementation
 
 ---

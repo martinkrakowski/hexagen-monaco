@@ -16,7 +16,7 @@ export const proposePatchTool: ToolDefinition = {
       grant: {
         type: "object",
         description:
-          'The signed Grant authorizing this call (docs/kernel/GRANT.md). Required: a call with no grant, or a grant with no id, is denied and recorded as grant_missing. A propose-only grant carries mode "propose"; the mode is not checked.',
+          'The signed Grant authorizing this call (docs/kernel/GRANT.md). Required: a call with no grant, a grant with no id, or a grant whose signature does not verify is denied and recorded as grant_missing. A propose-only grant carries mode "propose"; the mode is not checked.',
       },
       goal_id: {
         type: "string",
