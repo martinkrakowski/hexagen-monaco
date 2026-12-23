@@ -96,6 +96,12 @@ export function useEditorWorkspace() {
   const [isLoaded, setIsLoaded] = useState(false);
   const [reloadEpoch, setReloadEpoch] = useState(0);
   const pendingWriteRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The change the armed timer will write; kept so a project switch can
+  // write it at once instead of dropping it.
+  const pendingSaveRef = useRef<{
+    sessionId: string;
+    state: EditorWorkspaceState;
+  } | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const writesSuspendedRef = useRef(false);
   const resumeWritesAtEpochRef = useRef<number | null>(null);
@@ -207,9 +213,11 @@ export function useEditorWorkspace() {
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
       }
+      pendingSaveRef.current = { sessionId, state: nextState };
       pendingWriteRef.current = setTimeout(() => {
-        flushToStorage(sessionId, nextState);
         pendingWriteRef.current = null;
+        pendingSaveRef.current = null;
+        flushToStorage(sessionId, nextState);
       }, DEBOUNCE_MS);
     },
     [flushToStorage],
@@ -242,13 +250,17 @@ export function useEditorWorkspace() {
 
   const setSessionId = useCallback(
     async (sessionId: string) => {
-      sessionGenerationRef.current += 1;
+      const generation = ++sessionGenerationRef.current;
       resumeWritesAtEpochRef.current = null;
       writesSuspendedRef.current = false;
+      // Take the change still waiting for its timer before the state is
+      // cleared; it is written below, after the screen is already empty.
+      const pending = pendingSaveRef.current;
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
       }
+      pendingSaveRef.current = null;
       // Another session's files must not stay on screen, or be pushed, while
       // this one loads.
       if (sessionIdRef.current !== sessionId) {
@@ -256,9 +268,14 @@ export function useEditorWorkspace() {
       }
       sessionIdRef.current = sessionId;
       setNotSaving(false);
+      if (pending !== null) {
+        await flushToStorage(pending.sessionId, pending.state);
+        // A later switch or a discard took over during the write.
+        if (generation !== sessionGenerationRef.current) return;
+      }
       await loadWorkspace(sessionId);
     },
-    [loadWorkspace],
+    [loadWorkspace, flushToStorage],
   );
 
   const clearSession = useCallback(async () => {
@@ -271,6 +288,7 @@ export function useEditorWorkspace() {
     if (pendingWriteRef.current) {
       clearTimeout(pendingWriteRef.current);
       pendingWriteRef.current = null;
+      pendingSaveRef.current = null;
     }
     // Item 1: null the session id before the async clear so an edit that lands
     // during the discard cannot arm the hook's own debounce (which would
@@ -293,6 +311,7 @@ export function useEditorWorkspace() {
     if (pendingWriteRef.current) {
       clearTimeout(pendingWriteRef.current);
       pendingWriteRef.current = null;
+      pendingSaveRef.current = null;
     }
     setState({ selectedFileId: null, files: new Map(), unpushed: false });
     setIsLoaded(true);
@@ -376,6 +395,7 @@ export function useEditorWorkspace() {
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
+        pendingSaveRef.current = null;
       }
       writesSuspendedRef.current = true;
       let result: Awaited<
@@ -408,6 +428,7 @@ export function useEditorWorkspace() {
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
+        pendingSaveRef.current = null;
       }
       setState(stateFromLoaded(result.value));
       setIsLoaded(true);
