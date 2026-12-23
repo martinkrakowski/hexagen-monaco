@@ -8,6 +8,7 @@ import {
   type GeneratorResult,
 } from "../results.js";
 import { isInScope, safeWriteFileAtomic } from "../fs-utils.js";
+import { mkdirInside } from "../path-containment.js";
 import {
   isSafeLayerFolder,
   layerDeclaresContent,
@@ -66,7 +67,7 @@ async function ensureDirectoryCounted(
   if (config.dryRun) {
     config.logger.info(`[DRY-RUN] would create directory ${relativePath}`);
   } else {
-    await fs.mkdir(dirPath, { recursive: true });
+    await mkdirInside(config.workspaceRoot, dirPath);
     config.logger.info(`created directory ${relativePath}`);
   }
   result.created.push(dirPath);

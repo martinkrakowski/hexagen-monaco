@@ -11,11 +11,11 @@
 // MAX_PORTS_PER_DIRECTION=256 ports per direction, and MAX_TOTAL_NODES=512
 // schema nodes per port contract.
 
-import fs from "node:fs/promises";
 import path from "node:path";
 import { types } from "node:util";
 import type { SyncConfig } from "../config.js";
 import { isInScope, safeWriteFileAtomic } from "../fs-utils.js";
+import { mkdirInside } from "../path-containment.js";
 import {
   createEmptyResult,
   recordWriteStatus,
@@ -405,7 +405,7 @@ async function emitPortCodec(
   // Keep the mkdir explicit and gated like writeStubFile (PR-A2): dry-run
   // plans the write without creating any directory.
   if (!config.dryRun) {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await mkdirInside(config.workspaceRoot, path.dirname(filePath));
   }
 
   const status: WriteStatus = await safeWriteFileAtomic(

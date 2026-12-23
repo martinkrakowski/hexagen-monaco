@@ -137,7 +137,10 @@ export async function POST(request: NextRequest) {
         );
       }
       if (result.error instanceof ExportError) {
-        if (result.error.code === "invalid-target") {
+        if (
+          result.error.code === "invalid-target" ||
+          result.error.code === "manifest-invalid"
+        ) {
           return NextResponse.json({ error: message }, { status: 400 });
         }
         if (result.error.code === "repository-not-found") {

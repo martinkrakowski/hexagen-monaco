@@ -54,7 +54,7 @@ the change newly permits, such as a new `depends_on` target or a wider allow-lis
   `shared-kernel` may be imported from everywhere. The backstop is manifest review, not the linter
   ([ADR-0043](../.architecture/decisions/ADR-0043-linter-honors-manifest-depends-on.md)).
 - **The rule files** in `.architecture/invariants/`: layer rules, whitelist, package rules and the
-  allow-list for npm packages in the domain. A missing file means built-in defaults and a warning; a
+  allow-lists for npm packages. A missing file means built-in defaults and a warning; a
   broken one stops the run
   ([Required project files](../tools/arch-linter/README.md#required-project-files)).
   A key that no rule reads is counted on the assumptions line
@@ -93,7 +93,8 @@ the change newly permits, such as a new `depends_on` target or a wider allow-lis
   ([What a verdict rests on](../tools/arch-linter/README.md#what-a-verdict-rests-on)).
 - **Paths under an `ignore` pattern** in `layout.yaml`. The run counts the files each pattern hides
   ([What a verdict rests on](../tools/arch-linter/README.md#what-a-verdict-rests-on)).
-- **npm packages in the application layer.** They are unrestricted on purpose
+- **npm packages in the application layer, unless a project opts in.** They are unrestricted by default.
+  `application_packages.enforce: true` makes one that is not on the allow-list a violation
   ([Layer purity](../tools/arch-linter/README.md#layer-purity)).
 - **Test files, in part.** `*.test.ts` and `*.spec.ts` files are exempt from the Node built-in and npm package
   rules. Files under `__tests__/` are skipped by every import check when `test_double_rules` allows it

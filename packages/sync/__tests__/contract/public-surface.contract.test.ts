@@ -121,6 +121,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly string[] = [
   "buildDriftFiles",
   "createEmptyResult",
   "err",
+  "findInvalidManifestNames",
   "isIndexManifest",
   "loadManifest",
   "mergeSplitManifest",

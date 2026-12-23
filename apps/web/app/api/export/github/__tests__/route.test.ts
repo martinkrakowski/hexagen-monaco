@@ -91,6 +91,14 @@ describe("POST /api/export/github", () => {
     assert.match(body.error, /workflow/);
   });
 
+  it("answers 400 to an invalid manifest", async () => {
+    execute.mockResolvedValue({
+      success: false,
+      error: new ExportError("Bad name", "manifest-invalid"),
+    });
+    assert.equal((await POST(post(validBody))).status, 400);
+  });
+
   it("still maps a '(401)' GitHub auth failure to 401 + reauth_required", async () => {
     execute.mockResolvedValue({
       success: false,
