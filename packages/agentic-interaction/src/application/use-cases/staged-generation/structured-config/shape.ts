@@ -13,6 +13,9 @@ export class StructuredConfigShapeError extends Error {
   }
 }
 
+/** Its own class, so a caller can refuse this case before it starts a run. */
+export class StructuredConfigContextLimitError extends StructuredConfigShapeError {}
+
 const MAX_SHOWN_CHARS = 200;
 
 function clip(text: string, max = MAX_SHOWN_CHARS): string {

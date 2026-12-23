@@ -171,3 +171,16 @@ describe("POST /api/manifest/generate/spec — request body", () => {
     await expectRefused(await post(body), 400, message);
   });
 });
+
+describe("POST /api/manifest/generate/spec — context count", () => {
+  it("refuses a config over the context limit, without using quota", async () => {
+    const config =
+      "bounded_contexts:\n" +
+      Array.from({ length: 65 }, (_, i) => `  - name: Context${i}\n`).join("");
+    await expectRefused(
+      await post(JSON.stringify({ config })),
+      400,
+      /^Config declares too many bounded contexts: 65 \(limit: 64\)/,
+    );
+  });
+});

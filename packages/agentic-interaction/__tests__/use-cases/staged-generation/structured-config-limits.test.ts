@@ -8,7 +8,7 @@ import {
 } from "../../../src/application/use-cases/staged-generation/execute-structured-config-generation.use-case";
 import {
   boundedLoadOptions,
-  MAX_STRUCTURED_CONFIG_CONTEXTS,
+  MAX_GENERATION_CONTEXTS,
   MAX_STRUCTURED_CONFIG_DEPTH,
   MAX_STRUCTURED_CONFIG_NODES,
   MAX_STRUCTURED_CONFIG_TEXT,
@@ -248,11 +248,11 @@ describe("parseStructuredConfig — context count", () => {
 
   it("accepts the limit and refuses one context more", () => {
     assert.equal(
-      names(withContexts(MAX_STRUCTURED_CONFIG_CONTEXTS)).length,
-      MAX_STRUCTURED_CONFIG_CONTEXTS,
+      names(withContexts(MAX_GENERATION_CONTEXTS)).length,
+      MAX_GENERATION_CONTEXTS,
     );
     assert.match(
-      refusal(withContexts(MAX_STRUCTURED_CONFIG_CONTEXTS + 1)),
+      refusal(withContexts(MAX_GENERATION_CONTEXTS + 1)),
       /too many bounded contexts: 65 \(limit: 64\)/,
     );
   });
@@ -265,7 +265,7 @@ describe("parseStructuredConfig — context count", () => {
   });
 
   it("does not count entries without a name", () => {
-    const raw = withContexts(MAX_STRUCTURED_CONFIG_CONTEXTS) + "  - {}\n";
-    assert.equal(names(raw).length, MAX_STRUCTURED_CONFIG_CONTEXTS);
+    const raw = withContexts(MAX_GENERATION_CONTEXTS) + "  - {}\n";
+    assert.equal(names(raw).length, MAX_GENERATION_CONTEXTS);
   });
 });

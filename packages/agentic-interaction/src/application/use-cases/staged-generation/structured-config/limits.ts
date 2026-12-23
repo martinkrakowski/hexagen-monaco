@@ -1,5 +1,9 @@
 import type { LoadOptions } from "js-yaml";
-import { StructuredConfigShapeError, formatConfigPath } from "./shape";
+import {
+  StructuredConfigContextLimitError,
+  StructuredConfigShapeError,
+  formatConfigPath,
+} from "./shape";
 
 /**
  * Longest config text `parseStructuredConfig` accepts, in characters. Never
@@ -23,10 +27,11 @@ export const MAX_STRUCTURED_CONFIG_TEXT = 5 * MAX_STRUCTURED_CONFIG_CHARS;
 export const MAX_STRUCTURED_CONFIG_DEPTH = 100;
 
 /**
- * Most bounded contexts a config may declare. Port mapping and type review ask
- * the model once per context. Matches the codec generators' context limit.
+ * Most bounded contexts one generation run takes, from an imported config or a
+ * description. Port mapping and type review ask the model once per context.
+ * Matches the codec generators' context limit.
  */
-export const MAX_STRUCTURED_CONFIG_CONTEXTS = 64;
+export const MAX_GENERATION_CONTEXTS = 64;
 
 /**
  * The one key no map may hold: assigning to it replaces an object's prototype
@@ -44,10 +49,10 @@ export function assertConfigLength(rawConfig: string): void {
 }
 
 export function assertContextCount(count: number): void {
-  if (count > MAX_STRUCTURED_CONFIG_CONTEXTS) {
-    throw new StructuredConfigShapeError(
+  if (count > MAX_GENERATION_CONTEXTS) {
+    throw new StructuredConfigContextLimitError(
       `Config declares too many bounded contexts: ${count.toLocaleString("en-US")} ` +
-        `(limit: ${MAX_STRUCTURED_CONFIG_CONTEXTS}). Split it into smaller configs.`,
+        `(limit: ${MAX_GENERATION_CONTEXTS}). Split it into smaller configs.`,
     );
   }
 }
