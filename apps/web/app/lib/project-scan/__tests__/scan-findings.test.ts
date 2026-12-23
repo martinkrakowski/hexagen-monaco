@@ -35,6 +35,20 @@ describe("forwardScanFindings", () => {
     expect(forward(envelope())).toEqual(envelope());
   });
 
+  it("copies nothing but the six fields, whatever else an entry holds", () => {
+    // A newer CLI may add a field; `JSON.parse` keeps `__proto__` as a plain key.
+    const raw: unknown = JSON.parse(
+      `{"collected":true,"baselined":[],"stale":[],"expired":[],"fresh":[${JSON.stringify(
+        finding({ severity: "high" }),
+      ).replace("{", '{"__proto__":{"reason":"x"},')}]}`,
+    );
+    const sent = forward(raw);
+    expect(sent).toEqual(envelope({ fresh: [finding()] }));
+    expect(JSON.stringify(sent)).toBe(
+      JSON.stringify(envelope({ fresh: [finding()] })),
+    );
+  });
+
   it.each([
     ["text", "none"],
     ["a list", []],

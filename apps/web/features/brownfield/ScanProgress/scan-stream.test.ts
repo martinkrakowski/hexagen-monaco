@@ -1,6 +1,11 @@
 import { describe, it, expect } from "vitest";
 
 import {
+  MAX_SCAN_FINDING_KEY_CHARS,
+  MAX_SCAN_FINDING_TEXT_CHARS,
+  MAX_SCAN_FINDINGS,
+} from "@/lib/project-scan/limits";
+import {
   applyScanFrame,
   collectLogLines,
   describePreStreamFailure,
@@ -250,6 +255,21 @@ describe("isScanErrorCode / isProjectScanResponse", () => {
     ]) {
       expect(isProjectScanResponse(doneResult({ findings }))).toBe(false);
     }
+
+    // The route's limits hold here too: at the limit yes, one more no.
+    const text = (length: number) => "x".repeat(length);
+    const accepts = (fresh: unknown[]) =>
+      isProjectScanResponse(doneResult({ findings: { ...collected, fresh } }));
+    // `expired` already holds one.
+    expect(accepts(Array(MAX_SCAN_FINDINGS - 1).fill(finding))).toBe(true);
+    expect(accepts(Array(MAX_SCAN_FINDINGS).fill(finding))).toBe(false);
+    const key = MAX_SCAN_FINDING_KEY_CHARS;
+    expect(accepts([{ ...finding, file: text(key) }])).toBe(true);
+    expect(accepts([{ ...finding, file: text(key + 1) }])).toBe(false);
+    const cut = `${text(MAX_SCAN_FINDING_TEXT_CHARS)}…`;
+    expect(accepts([{ ...finding, message: cut }])).toBe(true);
+    expect(accepts([{ ...finding, message: `${cut}…` }])).toBe(false);
+
     expect(isProjectScanResponse(doneResult({ layoutTooLarge: true }))).toBe(
       true,
     );
