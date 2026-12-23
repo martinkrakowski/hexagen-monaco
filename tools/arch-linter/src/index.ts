@@ -57,6 +57,8 @@ export {
 export type {
   LayerPurityRule,
   LayerPurityViolation,
+  ApplicationPackageAllowlistEntry,
+  ApplicationPackageInput,
   DomainPackageAllowlistEntry,
   CrossLayerRelativeInput,
   DomainPackageInput,
@@ -66,6 +68,7 @@ export {
   DEFAULT_LAYER_NAMES,
   checkCrossLayerRelativeImport,
   checkNodeBuiltinInLayer,
+  checkNpmPackageInApplication,
   checkNpmPackageInDomain,
   detectLayer,
   resolveFileHexagonalLayer,
@@ -195,3 +198,9 @@ export {
   isInPortFile,
   checkInPortUnknown,
 } from "./in-port-unknown-violation.js";
+
+export {
+  MAX_LINTER_CONFIG_BYTES,
+  loadLinterConfig,
+  parseLinterConfig,
+} from "./linter-config.js";

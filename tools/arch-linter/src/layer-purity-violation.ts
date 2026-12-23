@@ -24,6 +24,10 @@
  * Generated projects get an EMPTY allowlist by default — the host's exception is
  * not granted to downstream projects (ADR-0054 §4).
  *
+ * `npm-package-in-application` is the same check for the application layer,
+ * with an allowlist of its own. It is opt-in: by default the application layer
+ * keeps its packages (ADR-0054 §2c).
+ *
  * Everything here is pure: no filesystem access, no `process.*`. The CLI walks
  * the tree and feeds these predicates; the predicates decide.
  */
@@ -31,6 +35,7 @@ import path from "node:path";
 import { builtinModules } from "node:module";
 import { layerFix, listNames, renderDiagnostic } from "./diagnostic-text.js";
 import { importPathSatisfiesLayers } from "./layer-import-violation.js";
+import { grantsFor } from "./untyped-config.js";
 
 /** Stable rule identifiers. These are part of the baseline key — renaming one
  * invalidates every baseline entry that carries it, so treat them as a
@@ -38,7 +43,8 @@ import { importPathSatisfiesLayers } from "./layer-import-violation.js";
 export type LayerPurityRule =
   | "cross-layer-relative-import"
   | "node-builtin-in-layer"
-  | "npm-package-in-domain";
+  | "npm-package-in-domain"
+  | "npm-package-in-application";
 
 export interface LayerPurityViolation {
   rule: LayerPurityRule;
@@ -62,6 +68,9 @@ export interface DomainPackageAllowlistEntry {
   package: string;
   allowed_packages?: string[];
 }
+
+/** An entry of `application_package_allowlist`: the same shape and meaning. */
+export type ApplicationPackageAllowlistEntry = DomainPackageAllowlistEntry;
 
 /** Layer directory names recognised when classifying an import target. */
 export const DEFAULT_LAYER_NAMES: readonly string[] = [
@@ -316,7 +325,7 @@ export interface DomainPackageInput {
   allowlist?: DomainPackageAllowlistEntry[];
 }
 
-/** Is `packageName` allowlisted for `contextName`'s domain layer? */
+/** Does `allowlist` grant `packageName` to `contextName`? */
 export function isDomainPackageAllowed(
   packageName: string,
   contextName: string,
@@ -329,35 +338,73 @@ export function isDomainPackageAllowed(
   );
 }
 
-/**
- * Rule 3 — an npm package imported in a `domain` file, unless allowlisted.
- *
- * Workspace-scoped specifiers are NOT this rule's business: they are already
- * governed by `layer-rules.yaml`'s `allowed_imports` and the ADR-0043
- * cross-context ladder. Node builtins belong to rule 2, so they are skipped here
- * to keep one finding per import. Per ADR-0054 §2c the ban is domain-only —
- * application is the composition/orchestration seam and keeps its packages.
- */
-export function checkNpmPackageInDomain(
-  input: DomainPackageInput,
-): LayerPurityViolation | null {
-  const { moduleSpecifier, contextName, scope, allowlist = [] } = input;
-
+/** The npm package a specifier names, or null when it names none or is granted. */
+function ungrantedNpmPackage({
+  moduleSpecifier,
+  contextName,
+  scope,
+  allowlist,
+}: DomainPackageInput): string | null {
   if (isRelativeSpecifier(moduleSpecifier)) return null;
   if (isNodeBuiltinSpecifier(moduleSpecifier)) return null;
   if (isWorkspaceSpecifier(moduleSpecifier, scope)) return null;
 
   const packageName = npmPackageNameOf(moduleSpecifier);
   if (!packageName) return null;
-  if (isDomainPackageAllowed(packageName, contextName, allowlist)) return null;
+  return isDomainPackageAllowed(packageName, contextName, allowlist)
+    ? null
+    : packageName;
+}
+
+/**
+ * Rule 3 — an npm package imported in a `domain` file, unless allowlisted.
+ *
+ * Workspace-scoped specifiers are NOT this rule's business: they are already
+ * governed by `layer-rules.yaml`'s `allowed_imports` and the ADR-0043
+ * cross-context ladder. Node builtins belong to rule 2, so they are skipped here
+ * to keep one finding per import.
+ */
+export function checkNpmPackageInDomain(
+  input: DomainPackageInput,
+): LayerPurityViolation | null {
+  const packageName = ungrantedNpmPackage(input);
+  if (!packageName) return null;
 
   return {
     rule: "npm-package-in-domain",
     detail: renderDiagnostic({
-      found: `npm package '${packageName}' imported in the domain layer (specifier '${moduleSpecifier}').`,
+      found: `npm package '${packageName}' imported in the domain layer (specifier '${input.moduleSpecifier}').`,
       allowed:
         "npm packages in application, infrastructure and presentation; the domain holds plain TypeScript.",
       fix: layerFix("domain", `'${packageName}'`),
+    }),
+  };
+}
+
+export type ApplicationPackageInput = DomainPackageInput;
+
+/**
+ * The same rule for an `application` file, against
+ * `application_package_allowlist`. The caller runs it only when
+ * `application_packages.enforce` is true.
+ */
+export function checkNpmPackageInApplication(
+  input: ApplicationPackageInput,
+): LayerPurityViolation | null {
+  const { allowlist, contextName } = input;
+  const allowed = grantsFor(allowlist, contextName, "allowed_packages");
+  const packageName = ungrantedNpmPackage({
+    ...input,
+    allowlist: [{ package: contextName, allowed_packages: allowed }],
+  });
+  if (!packageName) return null;
+
+  return {
+    rule: "npm-package-in-application",
+    detail: renderDiagnostic({
+      found: `npm package '${packageName}' imported in the application layer (specifier '${input.moduleSpecifier}').`,
+      allowed: "npm packages in infrastructure and presentation.",
+      fix: layerFix("application", `'${packageName}'`),
     }),
   };
 }
