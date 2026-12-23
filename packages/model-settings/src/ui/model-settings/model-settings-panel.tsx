@@ -103,6 +103,12 @@ export type ModelSettingsPanelProps = NoModelTransport<{
 }>;
 
 /**
+ * The "use your own key" cloud card is not offered for now. Set to `true` to
+ * show it again.
+ */
+const SHOW_OWN_KEY_CLOUD_CARD: boolean = false;
+
+/**
  * Presentational half of the model settings screen (HEX-022).
  *
  * No hooks, no effects, no ports: every value it renders arrives as a prop
@@ -251,7 +257,9 @@ export function ModelSettingsPanel({
           />
         ))}
 
-        <CloudModelsSection onSwitchToCloud={onSwitchToCloud} />
+        {SHOW_OWN_KEY_CLOUD_CARD && (
+          <CloudModelsSection onSwitchToCloud={onSwitchToCloud} />
+        )}
       </div>
 
       <StorageFooter

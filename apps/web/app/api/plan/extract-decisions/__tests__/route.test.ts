@@ -266,3 +266,13 @@ describe("POST /api/plan/extract-decisions", () => {
     assert.strictEqual(bRes.status, 200);
   });
 });
+
+describe("POST /api/plan/extract-decisions — title length", () => {
+  it("answers 400 for an oversized title", async () => {
+    vi.mocked(resolveWebLlmApiKey).mockReturnValue("server-key");
+    const response = await POST(
+      post({ transcript: "hi", title: "a".repeat(501) }, "10.9.0.1"),
+    );
+    assert.strictEqual(response.status, 400);
+  });
+});
