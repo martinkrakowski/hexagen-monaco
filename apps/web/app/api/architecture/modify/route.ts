@@ -8,6 +8,7 @@ import {
 } from "@/lib/wire.server";
 import { createWebLogger } from "@/lib/wire.shared";
 import { guardMutation } from "@/lib/request-guards";
+import { architectureEditGate } from "@/lib/architecture-edit-gate";
 import { validateManifestPath } from "@/lib/manifest-path";
 import type { IntentLineage } from "@hexagen/core-domain";
 
@@ -18,6 +19,9 @@ interface ModifyRequestBody {
 }
 
 export async function POST(request: NextRequest) {
+  const off = architectureEditGate();
+  if (off) return off;
+
   // Same-origin + rate-limit gate (D1): this endpoint mutates the on-disk
   // manifest, so it must reject cross-origin callers and throttle bursts.
   const gate = guardMutation(request);
