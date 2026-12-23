@@ -369,6 +369,38 @@ describe("LiveSessionSection", () => {
     assert.ok(document.querySelector('[data-testid="finalize-review"]'));
   });
 
+  it("Confirm stays on the review and says why when the browser will not store the spec", () => {
+    const onNavigateToImport = vi.fn();
+    const setItem = vi.fn(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const working = sessionStorage;
+    vi.stubGlobal("sessionStorage", { setItem, removeItem: vi.fn() });
+    renderSection({
+      session: makeSession({
+        sessionState: state({ status: "finalizing", round: 1 }),
+        activeLayerId: "L42",
+      }),
+      finalize: { phase: "review", text: "name: edited-by-human" },
+      onNavigateToImport,
+    });
+
+    fireEvent.click(button(/Confirm and continue to import/));
+
+    assert.strictEqual(onNavigateToImport.mock.calls.length, 0);
+    assert.strictEqual(usePendingManifest.getState().originSession, null);
+    assert.match(
+      document.querySelector('[role="alert"]')?.textContent ?? "",
+      /would not store the spec/,
+    );
+
+    // Storage works again: the same button hands off and the notice goes.
+    vi.stubGlobal("sessionStorage", working);
+    fireEvent.click(button(/Confirm and continue to import/));
+    assert.strictEqual(onNavigateToImport.mock.calls.length, 1);
+    assert.strictEqual(document.querySelector('[role="alert"]'), null);
+  });
+
   it("a finalize error phase surfaces as an alert with retry framing", () => {
     renderSection({
       session: makeSession({

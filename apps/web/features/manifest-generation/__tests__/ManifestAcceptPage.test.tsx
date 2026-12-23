@@ -87,6 +87,7 @@ import {
   seedGenesisFormValues,
 } from "../genesis-workbench/genesisProjectSettingsStore";
 
+const originalSessionStorage = sessionStorage;
 const YAML = "bounded_contexts:\n  - name: core\n";
 
 function clickButton(name: RegExp) {
@@ -107,6 +108,31 @@ describe("ManifestAcceptPage — provenance capture at accept-save", () => {
     saveProject.mockClear();
     usePendingManifest.getState().clear();
     mockViewData.current = mockViewData.defaults();
+  });
+
+  it("a finished save is not reported as failed when session storage is refused", async () => {
+    const denied = vi.fn(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    vi.stubGlobal("sessionStorage", {
+      getItem: denied,
+      setItem: denied,
+      removeItem: denied,
+    });
+    try {
+      usePendingManifest
+        .getState()
+        .set(YAML, {} as never, "Vellum", "/projects/new/import/spec", null);
+      render(<ManifestAcceptPage />);
+      approve();
+
+      // The clean-up is the last step before leaving the page.
+      await waitFor(() => assert.ok(denied.mock.calls.length > 0));
+      await waitFor(() => assert.strictEqual(saveProject.mock.calls.length, 1));
+      assert.strictEqual(screen.queryByText(/Unexpected error saving/), null);
+    } finally {
+      vi.stubGlobal("sessionStorage", originalSessionStorage);
+    }
   });
 
   it("stamps the produced-manifest link on the initial layer when an origin spec exists", async () => {

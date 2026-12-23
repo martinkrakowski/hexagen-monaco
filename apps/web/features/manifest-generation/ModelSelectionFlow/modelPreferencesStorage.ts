@@ -37,15 +37,48 @@ export interface ModelCacheMetadata {
   downloadCompleted: boolean;
 }
 
-function getStorage(): Storage | null {
+/**
+ * The browser store with every access guarded, not only the lookup: a browser
+ * can hand the object over and still refuse a read, or a write when it is full.
+ * Reads then answer "nothing stored" and writes are best effort.
+ */
+function getStorage(): Pick<
+  Storage,
+  "getItem" | "setItem" | "removeItem"
+> | null {
+  let storage: Storage;
   try {
-    if (typeof globalThis !== "undefined" && globalThis.localStorage) {
-      return globalThis.localStorage;
+    if (typeof globalThis === "undefined" || !globalThis.localStorage) {
+      return null;
     }
+    storage = globalThis.localStorage;
   } catch {
     return null;
   }
-  return null;
+
+  return {
+    getItem: (key) => {
+      try {
+        return storage.getItem(key);
+      } catch {
+        return null;
+      }
+    },
+    setItem: (key, value) => {
+      try {
+        storage.setItem(key, value);
+      } catch {
+        // Best effort.
+      }
+    },
+    removeItem: (key) => {
+      try {
+        storage.removeItem(key);
+      } catch {
+        // Best effort.
+      }
+    },
+  };
 }
 
 export function getModelCacheMetadata(modelId: string): ModelCacheMetadata {
