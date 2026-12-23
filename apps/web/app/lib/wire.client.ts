@@ -56,10 +56,6 @@ import {
   IDBGenerationResultAdapter,
   MigrationOrchestrator,
   PersistenceDomainRegistry,
-  SavedProjectsMigrationStep,
-  SavedProjectsV3MigrationStep,
-  SavedProjectsV4MigrationStep,
-  EditorWorkspaceMigrationStep,
   RemoveUnusedSecretKeysStep,
 } from "@hexagen/web-driver";
 import { IDBWizardDraftAdapter } from "./adapters/idb-wizard-draft.adapter";
@@ -96,6 +92,8 @@ import {
 } from "@hexagen/agentic-interaction";
 import { InMemoryTransactionManager } from "@hexagen/transaction-system";
 
+import { BrowserProjectsAdapter } from "./adapters/browser-projects.adapter";
+import { CopyBrowserProjectsUseCase } from "./use-cases/copy-browser-projects.use-case";
 import {
   createWebLogger,
   createEventBus,
@@ -266,12 +264,11 @@ export const wireDependencies = (): {
     domainRegistry satisfies PersistenceDomainRegistryPort,
   );
 
-  // Migration orchestrator → runs pending LS→IDB migrations on boot
+  // Migration orchestrator → runs pending browser-storage steps on boot.
+  // Projects and workspaces are not among them: the server holds them, and what
+  // an earlier version left in localStorage is copied only when the user says
+  // so (getCopyBrowserProjects).
   const migrationOrchestrator = new MigrationOrchestrator([
-    new SavedProjectsMigrationStep(savedProjectsAdapter, domainRegistry),
-    new SavedProjectsV3MigrationStep(savedProjectsAdapter),
-    new SavedProjectsV4MigrationStep(savedProjectsAdapter),
-    new EditorWorkspaceMigrationStep(localEditorWorkspace, domainRegistry),
     new RemoveUnusedSecretKeysStep(),
   ]);
   void migrationOrchestrator
@@ -416,6 +413,17 @@ export const getCanvasLayoutPersistence = () =>
 export const getSavedProjectsPersistence = () =>
   dependencies.get<SavedProjectsPersistencePort>(
     PORT_NAMES.SAVED_PROJECTS_PERSISTENCE,
+  );
+
+/**
+ * Always the user's own list, whichever tenant is active: the projects an
+ * earlier version kept in the browser never belonged to an organisation.
+ */
+export const getCopyBrowserProjects = () =>
+  new CopyBrowserProjectsUseCase(
+    new BrowserProjectsAdapter(getLogger()),
+    new HttpSavedProjectsAdapter(undefined, () => null),
+    new HttpEditorWorkspaceAdapter(),
   );
 
 export const getGenerationResultPersistence = () =>
