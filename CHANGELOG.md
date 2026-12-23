@@ -13,6 +13,8 @@ is the guard working, not a fault to bypass.
 
 `hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings. `hexagen report` runs the same linter, so its "Drift vs baseline" section is filled in.
 
+**Every module directory is inside the project.** `hexagen-lint` exits 2 when `layout.yaml`, or a context name or `monorepo.workspaces` in the manifest, puts a module outside the project root, and names the module. `hexagen adopt`, `bootstrap` and `scan` stop with a message when a `workspaces` pattern in `package.json` does the same. To cover folders side by side, pass the folder that contains them as `--root`. Workspace paths are written in one form: `./packages/a/` becomes `packages/a`.
+
 ## 0.20.0
 
 Exit codes are unchanged, and JSON output only gained the key `protectedRoot`. A project that passes with 0.19.0 passes with this version. An existing project gets no changed file unless it sets the new manifest key.

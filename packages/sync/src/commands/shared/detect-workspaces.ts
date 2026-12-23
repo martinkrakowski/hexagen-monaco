@@ -50,22 +50,52 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+function isInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return (
+    rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+  );
+}
+
+/**
+ * The folder a pattern names, or null when it does not exist. A folder that is
+ * not part of the project, as written or with links resolved, is an error. The
+ * path as written is judged before anything is looked up on disk.
+ */
+async function workspaceDir(
+  root: string,
+  dir: string,
+  glob: string,
+): Promise<string | null> {
+  const abs = path.join(root, dir);
+  const outside = () =>
+    new Error(
+      `Workspace pattern '${glob}' points outside the project. Workspaces must be folders inside it.`,
+    );
+  if (!isInside(root, abs)) throw outside();
+  if (!(await pathExists(abs))) return null;
+  if (!isInside(await fs.realpath(root), await fs.realpath(abs))) {
+    throw outside();
+  }
+  return abs;
+}
+
 async function expandGlob(root: string, glob: string): Promise<string[]> {
   if (glob.endsWith("/*") && !glob.slice(0, -2).includes("*")) {
-    const dir = path.join(root, glob.slice(0, -2));
-    if (!(await pathExists(dir))) return [];
+    const dir = await workspaceDir(root, glob.slice(0, -2), glob);
+    if (dir === null) return [];
     const entries = await fs.readdir(dir, { withFileTypes: true });
     return entries
       .filter((e) => e.isDirectory() && !e.name.startsWith("."))
-      .map((e) => path.join(glob.slice(0, -2), e.name));
+      .map((e) => path.relative(root, path.join(dir, e.name)));
   }
   if (glob.includes("*")) {
     throw new Error(
       `Complex globs like '${glob}' are not supported. Only simple trailing '/*' globs are currently supported.`,
     );
   }
-  const abs = path.join(root, glob);
-  return (await pathExists(abs)) ? [glob] : [];
+  const abs = await workspaceDir(root, glob, glob);
+  return abs === null ? [] : [path.relative(root, abs) || "."];
 }
 
 async function detectLayers(
@@ -94,8 +124,9 @@ function contextNameFrom(pkgName: string | undefined, dirName: string): string {
 }
 
 export async function detectWorkspaces(
-  root: string,
+  projectRoot: string,
 ): Promise<WorkspaceDetection> {
+  const root = path.resolve(projectRoot);
   const pkgPath = path.join(root, "package.json");
   let pkg: PackageJson = {};
   try {

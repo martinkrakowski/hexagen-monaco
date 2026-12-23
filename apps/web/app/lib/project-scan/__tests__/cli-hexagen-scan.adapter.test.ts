@@ -24,6 +24,7 @@ import {
   MAX_SCAN_REPORT_CHARS,
   SCAN_TIMEOUT_MS,
 } from "../limits";
+import { DEFAULT_ZIP_UNPACK_LIMITS } from "../zip-unpack";
 
 vi.mock("../scan-child", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../scan-child")>();
@@ -103,6 +104,28 @@ describe("CliHexagenScanAdapter", () => {
       rootFlag.startsWith(path.join(scanWorkspaceBaseDir(), "hexagen-scan-")),
     );
     assert.equal(call.args[0], CLI);
+  });
+
+  it("gives each scan a parent folder that holds nothing else", async () => {
+    const zip = await zipBuffer({ "package.json": "{}" });
+    const parents: string[] = [];
+    const inst = adapter(async (_f, _args, opts) => {
+      const parent = path.dirname(opts.cwd);
+      parents.push(parent);
+      assert.notEqual(parent, scanWorkspaceBaseDir());
+      assert.deepEqual(await readdir(parent), [path.basename(opts.cwd)]);
+      return { stdout: "", stderr: "" };
+    });
+
+    await Promise.all([
+      inst.scanZip({ zip, projectName: "One" }),
+      inst.scanZip({ zip, projectName: "Two" }),
+    ]);
+
+    assert.equal(new Set(parents).size, 2);
+    for (const parent of parents) {
+      await assert.rejects(() => readdir(parent), /ENOENT/);
+    }
   });
 
   it("starts the CLI without the project's packages, in a fixed environment", async () => {
@@ -351,6 +374,7 @@ describe("CliHexagenScanAdapter", () => {
       zip,
       projectName: "Demo",
       unpackLimits: {
+        ...DEFAULT_ZIP_UNPACK_LIMITS,
         maxEntries: 1,
         maxEntryBytes: 1024,
         maxUncompressedBytes: 1024,

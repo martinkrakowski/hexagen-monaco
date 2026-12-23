@@ -10,7 +10,7 @@ import {
   type ModuleReference,
   type ReferenceForm,
 } from "./module-references.js";
-import { isFileUnderModule } from "./module-file-scope.js";
+import { isFileUnderModule, moduleRootsOutside } from "./module-file-scope.js";
 // Manifest validation uses the schema from @hexagen/project-configuration
 // (packages/project-configuration/src/domain/model/manifest-schema/manifest-schema.ts)
 // via mergeSplitManifest(). Do not add a local schema to this package —
@@ -668,6 +668,27 @@ function contextRootAbs(moduleName: string): string {
   const mapped = layout?.contexts?.[moduleName]?.root;
   if (mapped) return path.resolve(ROOT_DIR, mapped);
   return path.join(PKG_ROOT_PATH, moduleName);
+}
+
+// A verdict covers this project only, so every module directory must be in it.
+const outsideModules = moduleRootsOutside(
+  ROOT_DIR,
+  [
+    ...new Set([
+      ...(manifest.bounded_contexts ?? []).map((m: { name: string }) => m.name),
+      ...Object.keys(layout?.contexts ?? {}),
+    ]),
+  ].map((name) => ({ name, root: contextRootAbs(name) })),
+);
+if (outsideModules.length > 0) {
+  logger.error("FATAL ERROR: a module directory is outside the project root.");
+  for (const { name, root } of outsideModules) {
+    logger.error(`  ${name}: ${toRelativePosix(root)}`);
+  }
+  logger.error(
+    "  Set its `root` in layout.yaml to a directory inside the project, or pass a --root that contains it.",
+  );
+  process.exit(EXIT_COULD_NOT_RUN);
 }
 
 function isIgnoredFile(filePath: string): boolean {

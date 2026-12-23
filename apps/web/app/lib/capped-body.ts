@@ -1,17 +1,21 @@
-/**
- * Read a request body as text with a hard byte ceiling, checked against the
- * declared `Content-Length` and against the bytes as they arrive. A stream that
- * errors mid-read is `unreadable` instead of rejecting out of the handler.
- */
-export type CappedBody =
-  | { kind: "ok"; text: string }
-  | { kind: "too-large" }
-  | { kind: "unreadable" };
+type CappedRefusal = { kind: "too-large" } | { kind: "unreadable" };
 
-export async function readCappedBody(
+/** `bytes` is null for a request without a body stream. */
+export type CappedBytes =
+  | { kind: "ok"; bytes: Buffer<ArrayBuffer> | null }
+  | CappedRefusal;
+
+export type CappedBody = { kind: "ok"; text: string } | CappedRefusal;
+
+/**
+ * Read a request body with a hard byte ceiling, checked against the declared
+ * `Content-Length` and against the bytes as they arrive. A stream that errors
+ * mid-read is `unreadable` instead of rejecting out of the handler.
+ */
+export async function readCappedBytes(
   request: Request,
   maxBytes: number,
-): Promise<CappedBody> {
+): Promise<CappedBytes> {
   const declared = request.headers.get("content-length")?.trim();
   if (declared !== undefined) {
     if (!/^\d+$/.test(declared)) return { kind: "unreadable" };
@@ -19,7 +23,7 @@ export async function readCappedBody(
   }
 
   const reader = request.body?.getReader();
-  if (!reader) return { kind: "ok", text: "" };
+  if (!reader) return { kind: "ok", bytes: null };
 
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -38,6 +42,44 @@ export async function readCappedBody(
     }
     chunks.push(chunk.value);
   }
+  return { kind: "ok", bytes: Buffer.concat(chunks) };
+}
+
+/** {@link readCappedBytes}, decoded as text. */
+export async function readCappedBody(
+  request: Request,
+  maxBytes: number,
+): Promise<CappedBody> {
+  const body = await readCappedBytes(request, maxBytes);
+  if (body.kind !== "ok") return body;
   // TextDecoder, like `request.json()`, drops a leading byte order mark.
-  return { kind: "ok", text: new TextDecoder().decode(Buffer.concat(chunks)) };
+  const text = body.bytes ? new TextDecoder().decode(body.bytes) : "";
+  return { kind: "ok", text };
+}
+
+/**
+ * Read a multipart form with the same ceiling on the whole body. The form is
+ * parsed only after the body is known to fit.
+ */
+export async function readCappedForm(
+  request: Request,
+  maxBytes: number,
+): Promise<
+  { kind: "ok"; form: FormData } | CappedRefusal | { kind: "not-a-form" }
+> {
+  const body = await readCappedBytes(request, maxBytes);
+  if (body.kind !== "ok") return body;
+  try {
+    // Without a stream there is nothing left to count.
+    const form = await (body.bytes === null
+      ? request.formData()
+      : new Response(body.bytes, {
+          headers: {
+            "content-type": request.headers.get("content-type") ?? "",
+          },
+        }).formData());
+    return { kind: "ok", form };
+  } catch {
+    return { kind: "not-a-form" };
+  }
 }

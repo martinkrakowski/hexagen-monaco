@@ -257,14 +257,17 @@ export class CliHexagenScanAdapter {
       };
     }
 
+    // The project gets a folder of its own inside the workspace, as a clone
+    // does, so the folder above it holds nothing but this scan.
+    const projectDir = path.join(dir, "project");
     try {
       try {
         await unpackZipToDir(
           input.zip,
-          dir,
+          projectDir,
           input.unpackLimits ?? DEFAULT_ZIP_UNPACK_LIMITS,
         );
-        await removeInstalledPackages(dir);
+        await removeInstalledPackages(projectDir);
       } catch (error) {
         if (error instanceof ZipSlipError) {
           return {
@@ -325,7 +328,7 @@ export class CliHexagenScanAdapter {
         };
       }
 
-      const { file, args } = hexagenScanArgv(bin, dir, this.execPath);
+      const { file, args } = hexagenScanArgv(bin, projectDir, this.execPath);
       let stdout = "";
       let stderr = "";
       let exitCode: number | string | null = 0;
@@ -334,10 +337,10 @@ export class CliHexagenScanAdapter {
         // 45s child vs 60s route maxDuration — unpack, cleanup, and JSON
         // must still fit after execFile returns (including on timeout).
         const result = await this.execFileAsync(file, args, {
-          cwd: dir,
+          cwd: projectDir,
           timeout: SCAN_TIMEOUT_MS,
           maxBuffer: MAX_SCAN_STDIO_BYTES,
-          env: scanChildEnv(dir),
+          env: scanChildEnv(projectDir),
         });
         stdout = result.stdout;
         stderr = result.stderr;
@@ -372,7 +375,7 @@ export class CliHexagenScanAdapter {
         };
       }
       const artifacts = await collectArtifacts(
-        dir,
+        projectDir,
         stdout,
         stderr,
         envelope === "unreadable" ? null : envelope,

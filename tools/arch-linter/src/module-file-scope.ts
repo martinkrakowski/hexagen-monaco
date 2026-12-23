@@ -1,3 +1,20 @@
+import path from "node:path";
+
+/** The entries whose directory is not `rootDir` itself or below it. */
+export function moduleRootsOutside<T extends { readonly root: string }>(
+  rootDir: string,
+  modules: readonly T[],
+): T[] {
+  return modules.filter(({ root }) => {
+    const relative = path.relative(rootDir, root);
+    return (
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    );
+  });
+}
+
 /**
  * Does a ts-morph source-file path live under a module's directory?
  *

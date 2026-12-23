@@ -10,6 +10,7 @@ import {
   InvalidZipError,
   ZipResourceLimitError,
   UnsupportedZipLayoutError,
+  DEFAULT_ZIP_UNPACK_LIMITS,
   ZipSlipError,
   assertSafeZipEntry,
   isUnsafeZipEntry,
@@ -145,6 +146,7 @@ describe("unpackZipToDir", () => {
   });
 
   const tight = {
+    ...DEFAULT_ZIP_UNPACK_LIMITS,
     maxEntries: 2,
     maxEntryBytes: 16,
     maxUncompressedBytes: 24,
@@ -262,6 +264,92 @@ describe("unpackZipToDir", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("unpackZipToDir folder and listing limits", () => {
+  const limits = {
+    ...DEFAULT_ZIP_UNPACK_LIMITS,
+    maxFolders: 6,
+    maxDepth: 4,
+    maxNameChars: 24,
+  };
+
+  async function unpackWith(
+    files: Record<string, string>,
+    overrides: Partial<typeof limits> = {},
+  ): Promise<{ left: string[]; error: unknown; filesWritten: number }> {
+    const dir = await mkdtemp(path.join(tmpdir(), "hexagen-scan-folders-"));
+    try {
+      const buf = await zipBuffer(files);
+      let error: unknown = null;
+      let filesWritten = 0;
+      try {
+        const all = { ...limits, ...overrides };
+        filesWritten = (await unpackZipToDir(buf, dir, all)).filesWritten;
+      } catch (err) {
+        error = err;
+      }
+      return { left: await readdir(dir), error, filesWritten };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  function assertRefused(
+    result: { left: string[]; error: unknown },
+    limit: string,
+  ): void {
+    assert.ok(result.error instanceof ZipResourceLimitError);
+    assert.equal(result.error.limit, limit);
+    assert.deepEqual(result.left, []);
+  }
+
+  it("counts folders that have no entry of their own", async () => {
+    assertRefused(
+      await unpackWith({ "a/b/c/f": "1", "d/e/g/f": "2", "h/f": "3" }),
+      "folders",
+    );
+  });
+
+  it("counts a shared folder once and accepts exactly the limits", async () => {
+    const result = await unpackWith({
+      "a/b/c/d/1": "1",
+      "a/b/c/d/2": "2",
+      "a/b/e/1": "3",
+      "a/f/1": "4",
+    });
+    assert.equal(result.error, null);
+    assert.equal(result.filesWritten, 4);
+  });
+
+  it("rejects an entry below too many folders, with either separator", async () => {
+    assertRefused(await unpackWith({ "a/b/c/d/e/f": "1" }), "depth");
+    assertRefused(await unpackWith({ "a\\b\\c\\d\\e\\f": "1" }), "depth");
+  });
+
+  it("rejects an entry name that is too long", async () => {
+    assertRefused(await unpackWith({ [`a/${"n".repeat(23)}`]: "1" }), "name");
+  });
+
+  it("does not count folders that are left out", async () => {
+    const result = await unpackWith({
+      "a/f": "1",
+      "node_modules/a/b/c/d/e/f/g/h/index.js": "x",
+    });
+    assert.equal(result.error, null);
+    assert.equal(result.filesWritten, 1);
+  });
+
+  it("counts the records of the listing before parsing it", async () => {
+    const files = { "node_modules/a": "x", "node_modules/b": "x", c: "1" };
+    assertRefused(await unpackWith(files, { maxRecords: 2 }), "records");
+    const accepted = await unpackWith(files, { maxRecords: 3 });
+    assert.equal(accepted.error, null);
+  });
+
+  it("stops when the time is up", async () => {
+    assertRefused(await unpackWith({ a: "1" }, { maxDurationMs: -1 }), "time");
   });
 });
 
