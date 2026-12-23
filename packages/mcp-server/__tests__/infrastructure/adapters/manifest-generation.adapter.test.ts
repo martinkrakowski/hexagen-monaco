@@ -71,7 +71,9 @@ describe("manifest generation adapter — pipeline governance gate", () => {
     });
 
     assert.deepStrictEqual(result.diagnostics, []);
-    assert.deepStrictEqual(result.contexts, [{ name: "billing", type: "core" }]);
+    assert.deepStrictEqual(result.contexts, [
+      { name: "billing", type: "core" },
+    ]);
   });
 
   it("the adapter's constructor takes no write port", () => {

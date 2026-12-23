@@ -141,6 +141,10 @@ describe("hexagen_generate_manifest_pipeline proposes transactions", () => {
     const result = await uc.execute({ description: "a shop" });
 
     assert.deepEqual(await fs.readFile(manifestPath), before);
+    assert.match(
+      result.message,
+      /Nothing is written until you accept each transaction with a Grant/,
+    );
     assert.equal(result.transactions.length, 2);
     assert.deepEqual(
       result.transactions.map((t) => t.context),

@@ -29,6 +29,8 @@ Exit codes and the keys of the JSON line are unchanged. A project that passes wi
 
 ### Breaking
 
+`hexagen_generate_manifest_pipeline` returns transaction ids; accept them to change the manifest.
+
 The MCP tools `hexagen_initialize_feature_worktree`, `hexagen_submit_architectural_spec` and `hexagen_log_agent_remediation` take a `grant`: a signed grant of mode `write` that names the tool and covers the files under `.reports/<feature_id>/`. The remediation entry records the grant's `agent`; `agent_id` is now optional and, when sent, must equal it.
 
 ## 0.20.0

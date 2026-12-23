@@ -3,7 +3,7 @@ import type { ToolDefinition } from "./tool-definition.js";
 export const generateManifestPipelineTool: ToolDefinition = {
   name: "hexagen_generate_manifest_pipeline",
   description:
-    "Full pipeline: generate topology, enrich with adapters, validate, render YAML, and register contexts",
+    "Full pipeline: generate topology, enrich with adapters, validate and render YAML, then propose one transaction per new context. Nothing is written until you accept each transaction with a Grant.",
   inputSchema: {
     type: "object",
     properties: {
@@ -17,7 +17,8 @@ export const generateManifestPipelineTool: ToolDefinition = {
       },
       dry_run: {
         type: "boolean",
-        description: "If true, validate and render without writing to manifest",
+        description:
+          "If true, validate and render without proposing any transaction",
       },
     },
     required: ["description"],

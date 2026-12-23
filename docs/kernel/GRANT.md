@@ -139,7 +139,8 @@ and it is meant to bind every write surface a repo has, not one.
 transaction flow (`@hexagen/transaction-system`, driven by
 `AcceptTransactionToolUseCase` in `@hexagen/mcp-server`) already has a
 choke point for that surface: **none of the seven manifest-mutation tools
-write anything. They propose a `Transaction`; `hexagen_accept_transaction`
+write anything, and neither does `hexagen_generate_manifest_pipeline`, which
+proposes one `create-context` `Transaction` per new context. They propose a `Transaction`; `hexagen_accept_transaction`
 is the only call that reaches `ManifestWritePort` / `ScaffoldingPort`.**
 That is where a path-and-tool allowlist belongs for this surface — before
 `applyPendingManifestMutation` runs, not after — and `mode: "propose"` vs

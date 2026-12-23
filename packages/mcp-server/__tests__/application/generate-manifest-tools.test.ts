@@ -105,4 +105,3 @@ describe("GenerateAdaptersToolUseCase", () => {
     assert.strictEqual(result.adapters[0].implements, "CreateOrderPort");
   });
 });
-
