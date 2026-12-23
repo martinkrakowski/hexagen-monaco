@@ -435,19 +435,16 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
     async (_, stdout) => {
       for (const exitCode of [0, 1]) {
         const result = await scan(`next steps\n${stdout}\n`, exitCode);
-        assert.match(result.errorMessage ?? "", /result could not be read/);
-        assert.deepEqual(
-          { ...result, errorMessage: null },
-          {
-            verdict: "could-not-run",
-            exitCode,
-            projectName: "Demo",
-            layoutExcerpt: null,
-            filesScanned: null,
-            reportMarkdown: null,
-            errorMessage: null,
-          },
-        );
+        assert.deepEqual(result, {
+          verdict: "could-not-run",
+          exitCode,
+          projectName: "Demo",
+          layoutExcerpt: null,
+          filesScanned: null,
+          reportMarkdown: null,
+          errorMessage:
+            "hexagen scan finished, but its result could not be read. This does not say whether the project passes.",
+        });
       }
     },
   );
