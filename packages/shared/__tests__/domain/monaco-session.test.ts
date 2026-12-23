@@ -6,7 +6,7 @@ import type { MonacoPersistencePort } from "../../src/application/ports/monaco-p
 /**
  * `MonacoSession` is the shared kernel's editor-session entity — the value
  * `MonacoPersistencePort` is declared in terms of, and therefore the shape
- * every adapter in `web-driver` and `monaco-orchestration` is held to. The
+ * every adapter in `web-driver` is held to. The
  * entity's whole reason to exist beyond a bag of fields is the split between
  * persisted state and runtime-only state, so that split is what is asserted.
  *
