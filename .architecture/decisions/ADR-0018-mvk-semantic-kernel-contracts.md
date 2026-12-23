@@ -95,6 +95,10 @@ When a spec changes, the TypeScript implementation and drift report must be upda
 
 Q13 ("Should `runtime` be a shared kernel?") is resolved: `runtime` provides type guards and generators for MVK contracts and is classified as `shared-kernel`. It must be registered in `layer-rules.yaml` under `shared_kernels`.
 
+## Amendment — 2026-12-23: the `runtime` package is removed
+
+The `runtime` package had no importers and was removed under ADR-0058. Q13 and the `runtime` entry in the infrastructure list no longer name a living package. The MVK contract types stay in `core-domain`.
+
 ---
 
 ## Consequences

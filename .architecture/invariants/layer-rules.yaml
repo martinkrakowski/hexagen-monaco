@@ -9,8 +9,6 @@ shared_kernels:
     allowed_in_all_layers: true
   - package: "@hexagen/core-domain"
     allowed_in_all_layers: true
-  - package: "@hexagen/runtime"
-    allowed_in_all_layers: true
 
 layers:
   domain:

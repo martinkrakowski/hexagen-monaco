@@ -16,6 +16,8 @@ import {
   getMigrationReady,
 } from "../lib/wire.client";
 import { subscribeActiveTenant } from "../lib/active-tenant";
+import { isUnauthenticatedPersistenceError } from "../lib/adapters/http-saved-projects.adapter";
+import { normalizeLoadedProjects } from "../lib/adapters/idb-saved-projects.adapter";
 
 /**
  * App-level narrowing of the domain `SavedProject`: `formState` is the concrete
@@ -59,6 +61,63 @@ function fromBase(base: BaseSavedProject): SavedProject {
   // against any port that doesn't normalize, without spreading `?? []` through
   // consumers (the whole point of narrowing to a required array).
   return { ...base, layers: base.layers ?? [] } as SavedProject;
+}
+
+/** Why an awaited read or write of one project did not happen. */
+export type ProjectWriteFailure =
+  | "not-found"
+  | "conflict"
+  | "signed-out"
+  | "storage-full"
+  | "failed";
+
+export type ProjectWriteResult =
+  | { ok: true; project: SavedProject }
+  | { ok: false; reason: ProjectWriteFailure };
+
+/** The two stored values a generation replaces. */
+export type GeneratedProjectContent = Pick<
+  SavedProject,
+  "formState" | "manifestYaml"
+>;
+
+function writeFailure(error: PersistenceError): ProjectWriteFailure {
+  if (error.kind === "NotFound") return "not-found";
+  if (error.kind === "Conflict") return "conflict";
+  if (error.kind === "StorageQuotaExceeded") return "storage-full";
+  return isUnauthenticatedPersistenceError(error) ? "signed-out" : "failed";
+}
+
+/** Equality of stored values; a store may hand keys back in another order. */
+function sameStoredValue(a: unknown, b: unknown): boolean {
+  const canonical = (value: unknown) =>
+    JSON.stringify(value, (_key, inner: unknown) =>
+      inner && typeof inner === "object" && !Array.isArray(inner)
+        ? Object.fromEntries(
+            Object.entries(inner).sort(([x], [y]) => (x < y ? -1 : 1)),
+          )
+        : inner,
+    );
+  return canonical(a) === canonical(b);
+}
+
+/**
+ * Whether two copies of a project hold the same form state and manifest. Both go
+ * through the load normalization first: a listed record has been through it, a
+ * record read for writing may not have been.
+ */
+function sameContent(
+  id: string,
+  a: GeneratedProjectContent,
+  b: GeneratedProjectContent,
+): boolean {
+  const loaded = ({ formState, manifestYaml }: GeneratedProjectContent) => {
+    const [record] = normalizeLoadedProjects([{ id, formState, manifestYaml }]);
+    return record
+      ? [record.formState, record.manifestYaml]
+      : [formState, manifestYaml];
+  };
+  return sameStoredValue(loaded(a), loaded(b));
 }
 
 /** One record's in-flight bookkeeping entry. */
@@ -654,11 +713,11 @@ export function useSavedProjects() {
   // or null on failure (NotFound — unknown/genesis project id — reports null
   // WITHOUT setting persistError, preserving addLayer's explicit-no-op
   // contract for genesis mode).
-  const commitRecordMutation = useCallback(
+  const writeRecord = useCallback(
     async (
       projectId: string,
       mutate: (project: SavedProject) => SavedProject,
-    ): Promise<SavedProject | null> => {
+    ) => {
       const seq = recordOps.begin(projectId);
       // The wired IDB adapter returns a failed Result rather than throwing, but
       // treat a throwing port as a failed write too — an escaped rejection here
@@ -686,10 +745,7 @@ export function useSavedProjects() {
       const owner = recordOps.owns(projectId, seq);
       recordOps.settle(projectId);
       if (!result.success) {
-        if (result.error.kind !== "NotFound" && owner) {
-          setPersistError(result.error);
-        }
-        return null;
+        return { success: false as const, error: result.error, owner };
       }
       const committed = fromBase(result.value);
       // Reconcile this instance's snapshot with what was durably written (the
@@ -699,9 +755,69 @@ export function useSavedProjects() {
       // that op's optimistic state with an older read. The committed record is
       // still RETURNED regardless: the write itself landed.
       if (owner) replaceRecord(projectId, committed);
-      return committed;
+      return { success: true as const, value: committed };
     },
     [port, recordOps, replaceRecord],
+  );
+
+  const commitRecordMutation = useCallback(
+    async (
+      projectId: string,
+      mutate: (project: SavedProject) => SavedProject,
+    ): Promise<SavedProject | null> => {
+      const result = await writeRecord(projectId, mutate);
+      if (result.success) return result.value;
+      if (result.error.kind !== "NotFound" && result.owner) {
+        setPersistError(result.error);
+      }
+      return null;
+    },
+    [writeRecord],
+  );
+
+  // The stored record as it is now. Writes nothing and leaves local state
+  // alone, so it does not take the record over from a write that is in flight.
+  const readProjectNow = useCallback(
+    async (id: string): Promise<ProjectWriteResult> => {
+      try {
+        const result = await port.updateProjectRecord(id, (base) => base);
+        return result.success
+          ? { ok: true, project: fromBase(result.value) }
+          : { ok: false, reason: writeFailure(result.error) };
+      } catch {
+        return { ok: false, reason: "failed" };
+      }
+    },
+    [port],
+  );
+
+  // Replaces the form state and manifest of one project, awaited. Failures are
+  // returned, not put in `persistError` (that one belongs to the layers UI).
+  // Everything else on the record stays. With `expected`, nothing is written
+  // unless the stored values are still one of those.
+  const updateProjectNow = useCallback(
+    async (
+      id: string,
+      formState: ProjectConfig,
+      manifestYaml: string,
+      expected?: readonly GeneratedProjectContent[],
+    ): Promise<ProjectWriteResult> => {
+      let changed = false;
+      const result = await writeRecord(id, (project) => {
+        changed =
+          expected !== undefined &&
+          !expected.some((known) => sameContent(id, project, known));
+        if (changed) return project;
+        return { ...project, formState, manifestYaml, updatedAt: Date.now() };
+      });
+      if (!result.success) {
+        return { ok: false, reason: writeFailure(result.error) };
+      }
+      return changed
+        ? { ok: false, reason: "conflict" }
+        : { ok: true, project: result.value };
+    },
+    [writeRecord],
   );
 
   // Apply only defined keys: TS lets a caller pass `{ title: undefined }`
@@ -823,6 +939,14 @@ export function useSavedProjects() {
       renameProject: () => {},
       updateProject: () => {},
       updateProjectFormState: () => {},
+      readProjectNow: async (): Promise<ProjectWriteResult> => ({
+        ok: false,
+        reason: "failed",
+      }),
+      updateProjectNow: async (): Promise<ProjectWriteResult> => ({
+        ok: false,
+        reason: "failed",
+      }),
       refreshProjects: async () => {},
       addLayer: async () => null,
       updateLayer: async () => false,
@@ -842,6 +966,8 @@ export function useSavedProjects() {
     renameProject,
     updateProject,
     updateProjectFormState,
+    readProjectNow,
+    updateProjectNow,
     refreshProjects,
     addLayer,
     updateLayer,

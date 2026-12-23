@@ -6,6 +6,7 @@ import {
   getWorkspaceTemplate,
   FALLBACK_RULES,
   CURRENT_MANIFEST_SCHEMA_VERSION,
+  slugifyContextName,
 } from "@hexagen/project-configuration";
 import type {
   ManifestAppEntry,
@@ -521,23 +522,6 @@ export function wizardToManifest(
 }
 
 /**
- * Slugify a bounded-context name into a filesystem-safe app-directory suffix
- * (`[a-z0-9-]`, collapsing other runs to `-` and trimming). Per-context UI apps
- * live at `apps/web-<slug>`, so the suffix must be path-safe and deterministic —
- * a context name with spaces, separators, or `..` can't produce an unsafe app
- * directory. `@hexagen/sync`'s `generateApps` independently guards against
- * traversal (defense-in-depth); slugifying here keeps the wizard's own output
- * clean. `depends_on` still references the real context/package name, not the slug.
- */
-function slugifyContextName(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return slug || "app";
-}
-
-/**
  * Derive the manifest `apps[]` array from the wizard's per-BC framework
  * choices, honouring the template's `allowSharedUi` rule.
  *
@@ -604,6 +588,10 @@ function deriveApps(
     // deterministic numeric suffix. The generator first-wins-dedupes by app name
     // and would otherwise silently drop a colliding context's app. Suffixes are
     // assigned in context order, then sorted by name for deterministic output.
+    //
+    // The slug keeps the app directory path-safe; `depends_on` still references
+    // the real context name. `@hexagen/sync`'s `generateApps` independently
+    // guards against traversal.
     const usedNames = new Set<string>();
     const webApps = nonShared
       .filter((bc) => Boolean(bc.uiFramework))
