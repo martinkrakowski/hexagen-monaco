@@ -8,7 +8,7 @@
  * No shebang on purpose: this module is imported by tests.
  */
 import { readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import ts from "typescript";
 
 import {
@@ -98,7 +98,8 @@ function checkedConfigs(script) {
  * large or is not valid.
  */
 function includedFiles(dir, config) {
-  const path = resolve(dir, config);
+  // TypeScript asserts forward slashes when it reports a syntax error.
+  const path = resolve(dir, config).split(sep).join("/");
   const refuse = (diagnostic) => {
     throw new CheckCannotRun(
       `${path}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`,
