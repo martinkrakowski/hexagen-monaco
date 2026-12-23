@@ -401,6 +401,36 @@ describe("LiveSessionSection", () => {
     assert.strictEqual(document.querySelector('[role="alert"]'), null);
   });
 
+  it("Confirm stays on the review when only the second copy is refused", () => {
+    const onNavigateToImport = vi.fn();
+    const removeItem = vi.fn();
+    const setItem = vi.fn((key: string) => {
+      if (key === "import_spec_original_content") {
+        throw new DOMException("full", "QuotaExceededError");
+      }
+    });
+    const working = sessionStorage;
+    vi.stubGlobal("sessionStorage", { setItem, removeItem });
+    renderSection({
+      session: makeSession({
+        sessionState: state({ status: "finalizing", round: 1 }),
+        activeLayerId: "L42",
+      }),
+      finalize: { phase: "review", text: "name: edited-by-human" },
+      onNavigateToImport,
+    });
+
+    fireEvent.click(button(/Confirm and continue to import/));
+    vi.stubGlobal("sessionStorage", working);
+
+    assert.strictEqual(onNavigateToImport.mock.calls.length, 0);
+    assert.ok(document.querySelector('[role="alert"]'));
+    // The first copy does not stay behind alone.
+    assert.ok(
+      removeItem.mock.calls.some(([key]) => key === "import_spec_content"),
+    );
+  });
+
   it("a finalize error phase surfaces as an alert with retry framing", () => {
     renderSection({
       session: makeSession({

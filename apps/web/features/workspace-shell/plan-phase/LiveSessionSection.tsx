@@ -15,6 +15,7 @@ import { STATUS_LABELS, statusChipClass } from "./session-status-presentation";
 // the SAME pending-manifest store the import/accept flow reads.
 import { usePendingManifest } from "../../manifest-generation/store/usePendingManifest";
 import {
+  clearImportSpec,
   storeImportSpec,
   storeOriginalImportSpec,
 } from "../../manifest-generation/import-spec-session";
@@ -116,12 +117,16 @@ export function LiveSessionSection(props: LiveSessionSectionProps) {
     if (!specText) return;
     // The import page rehydrates its editor from session storage (its own
     // pre-existing mechanism). That is the only way the text travels, so when
-    // the browser refuses it the user stays here, with the text, instead of
-    // landing on an empty import page.
-    const stored = storeImportSpec(specText);
+    // the browser refuses either copy the user stays here, with the text. The
+    // import page prefers the second copy as the user's own words, so going on
+    // without it could show an older upload's.
+    const stored =
+      storeImportSpec(specText) && storeOriginalImportSpec(specText);
     setHandOffFailed(!stored);
-    if (!stored) return;
-    storeOriginalImportSpec(specText);
+    if (!stored) {
+      clearImportSpec();
+      return;
+    }
     // Session provenance rides in the pending-manifest store (NOT
     // sessionStorage): the accept-save attaches the full transcript to the
     // NEW project, guarded by an exact match on this spec text.
