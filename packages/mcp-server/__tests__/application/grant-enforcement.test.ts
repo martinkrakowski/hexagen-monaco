@@ -249,7 +249,7 @@ describe("Grant enforcement at hexagen_accept_transaction", () => {
     // the port as its own grant_missing record instead.
     assert.equal(h.trace.lines.length, 0);
     assert.equal(h.trace.missing.length, 1);
-    assert.match(h.trace.missing[0]?.reason ?? "", /No Grant supplied/);
+    assert.equal(h.trace.missing[0]?.reason, "no grant");
     assert.equal(h.trace.missing[0]?.tool, "hexagen_create_context");
   });
 
@@ -383,7 +383,8 @@ describe("Grant enforcement at hexagen_accept_transaction", () => {
     assert.match(String(result.error), /no valid signature/);
     assert.equal(h.write.writes.length, 0);
     assert.equal(signaturePort.calls, 1);
-    assert.equal(h.trace.lines[0]?.halt_reason, "grant_denied");
+    assert.equal(h.trace.lines.length, 0);
+    assert.equal(h.trace.missing[0]?.reason, "signature not verified");
   });
 
   it("denies a grant whose signature does not verify, before any scope check runs", async () => {

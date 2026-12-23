@@ -1,45 +1,12 @@
 import { describe, it, afterEach } from "vitest";
 import assert from "node:assert";
 import { OpenAIManifestGenerationAdapter } from "../../../src/infrastructure/adapters/manifest-generation.adapter.js";
-import type {
-  ManifestWritePort,
-  RegisterBoundedContextCommand,
-} from "../../../src/application/ports/out/manifest-write.port.js";
+import type { EventBusPort } from "@hexagen/messaging";
 
-/**
- * Spy ManifestWritePort — records registerBoundedContext calls; the other
- * methods are unreachable from generateManifestPipeline.
- */
-function createWritePortSpy() {
-  const registered: RegisterBoundedContextCommand[] = [];
-  const port: ManifestWritePort = {
-    validateDependency: async () => ({
-      success: true,
-      value: { valid: true, errors: [] },
-    }),
-    addDependency: async () => ({ success: true, value: { updated: true } }),
-    registerBoundedContext: async (command) => {
-      registered.push(command);
-      return {
-        success: true,
-        value: { registered: true, alreadyExisted: false },
-      };
-    },
-    registerPort: async () => ({ success: true, value: { registered: true } }),
-    registerAdapter: async () => ({
-      success: true,
-      value: { registered: true },
-    }),
-    removePort: async () => ({ success: true, value: { removed: true } }),
-    removeContext: async () => ({ success: true, value: { removed: true } }),
-    removeAdapter: async () => ({ success: true, value: { removed: true } }),
-    removeDependency: async () => ({
-      success: true,
-      value: { removed: true },
-    }),
-  };
-  return { port, registered };
-}
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : false;
 
 /** Stubs global fetch to return a fixed chat-completion payload. */
 function stubLLMResponse(content: unknown) {
@@ -81,46 +48,46 @@ describe("manifest generation adapter — pipeline governance gate", () => {
     restoreFetch = undefined;
   });
 
-  it("should refuse manifest registration when the draft has validation diagnostics", async () => {
+  it("returns the draft and its diagnostics without proposing anything", async () => {
     // dependsOn references a context that does not exist → validateDraft
     // emits depends-on-unknown-context.
     restoreFetch = stubLLMResponse(
       topologyDraft({ dependsOn: ["ghost-context"] }),
     );
-    const { port, registered } = createWritePortSpy();
-    const adapter = new OpenAIManifestGenerationAdapter(
-      { apiKey: "test-key" },
-      port,
-    );
+    const adapter = new OpenAIManifestGenerationAdapter({ apiKey: "test-key" });
 
     const result = await adapter.generateManifestPipeline({
       description: "an online shop",
     });
 
-    assert.strictEqual(result.registeredInManifest, false);
     assert.ok(
       result.diagnostics.some((d) => d.code === "depends-on-unknown-context"),
     );
-    assert.strictEqual(registered.length, 0);
     // The draft is still returned so the caller can repair and re-run.
     assert.ok(result.yaml.includes("billing"));
   });
 
-  it("should register contexts when the draft validates cleanly", async () => {
+  it("returns the contexts of a clean draft", async () => {
     restoreFetch = stubLLMResponse(topologyDraft({}));
-    const { port, registered } = createWritePortSpy();
-    const adapter = new OpenAIManifestGenerationAdapter(
-      { apiKey: "test-key" },
-      port,
-    );
+    const adapter = new OpenAIManifestGenerationAdapter({ apiKey: "test-key" });
 
     const result = await adapter.generateManifestPipeline({
       description: "an online shop",
     });
 
-    assert.strictEqual(result.registeredInManifest, true);
     assert.deepStrictEqual(result.diagnostics, []);
-    assert.strictEqual(registered.length, 1);
-    assert.strictEqual(registered[0].name, "billing");
+    assert.deepStrictEqual(result.contexts, [
+      { name: "billing", type: "core" },
+    ]);
+  });
+
+  it("the adapter's constructor takes no write port", () => {
+    type Params = ConstructorParameters<typeof OpenAIManifestGenerationAdapter>;
+    type Expected = [
+      config: { apiKey: string; baseUrl?: string; model?: string },
+      eventBusPort?: EventBusPort,
+    ];
+    const exact: Equal<Params, Expected> = true;
+    assert.ok(exact);
   });
 });

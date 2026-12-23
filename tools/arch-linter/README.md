@@ -68,6 +68,9 @@ npx hexagen-lint --assumptions
 
 # Fail (exit 1) when an assumption a project can fix does not hold
 npx hexagen-lint --strict-assumptions
+
+# Read nothing outside the project root; `hexagen scan` uses this
+npx hexagen-lint --contained
 ```
 
 Each baseline entry may carry optional `reason` and `expires` (`YYYY-MM-DD`).

@@ -165,7 +165,7 @@ Maps each port to its owning bounded context:
 ```yaml
 ownership-registry:
   ports:
-    MonacoPersistencePort: monaco-orchestration
+    MonacoPersistencePort: shared
     ValidateSpecPort: project-configuration
     IntentBusPort: messaging
 ```
@@ -474,7 +474,7 @@ Add a type to `@hexagen/shared` when:
 
 | Condition                                    | Example                                                                 |
 | -------------------------------------------- | ----------------------------------------------------------------------- |
-| Multiple bounded contexts need the same type | `MonacoSession` used by `monaco-orchestration` and `web-driver`         |
+| Multiple bounded contexts need the same type | `MonacoSession` used by `web-driver`                                    |
 | A driver needs to implement a port           | `MonacoPersistencePort` implemented by `LocalStoragePersistenceAdapter` |
 | The type is part of a cross-context contract | `Result<T, E>`, `PersistenceError`                                      |
 
@@ -486,7 +486,6 @@ Keep types in their owning package when:
 | -------------------------------------- | -------------------------------------------------- |
 | Only one context uses the type         | `WizardStep` (only used in `wizard-orchestration`) |
 | It's an internal implementation detail | `YamlParserOptions` (internal to `sync`)           |
-| It's a context-specific value object   | `EditorTheme` (internal to `monaco-orchestration`) |
 
 ### Adding a New Shared Type
 

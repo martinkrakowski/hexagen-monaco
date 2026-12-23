@@ -1,4 +1,3 @@
-import { BOUNDED_CONTEXT_TYPES } from "@hexagen/shared";
 import type { TransactionManagerPort } from "@hexagen/transaction-system";
 import {
   PENDING_MANIFEST_MUTATION_KEY,
@@ -11,25 +10,16 @@ import type {
 } from "../ports/in/create-context-tool.port.js";
 import {
   assertPendingProposalCapacity,
-  validateContextName,
+  contextInputRefusal,
 } from "../proposal-guards.js";
 
 export class CreateContextToolUseCase implements CreateContextToolPort {
   constructor(private readonly transactionManager: TransactionManagerPort) {}
 
   async execute(input: CreateContextInput): Promise<CreateContextOutput> {
-    if (
-      !input.type ||
-      !(BOUNDED_CONTEXT_TYPES as readonly string[]).includes(input.type)
-    ) {
-      throw new Error(
-        `type must be one of: ${BOUNDED_CONTEXT_TYPES.join(", ")}`,
-      );
-    }
-
-    const nameValidation = validateContextName(input.name);
-    if (!nameValidation.valid) {
-      throw new Error(nameValidation.errors.join("; "));
+    const refusal = contextInputRefusal(input.type, input.name);
+    if (refusal) {
+      throw new Error(refusal);
     }
 
     if (input.dry_run ?? false) {

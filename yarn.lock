@@ -1274,20 +1274,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@hexagen/monaco-orchestration@workspace:*, @hexagen/monaco-orchestration@workspace:packages/monaco-orchestration":
-  version: 0.0.0-use.local
-  resolution: "@hexagen/monaco-orchestration@workspace:packages/monaco-orchestration"
-  dependencies:
-    "@hexagen/shared": "workspace:*"
-    "@types/js-yaml": "npm:^4.0.9"
-    "@types/node": "npm:^20.0.0"
-    eslint: "npm:^8.57.0"
-    js-yaml: "npm:^4.1.1"
-    typescript: "npm:^5.4.5"
-    vitest: "npm:^4.1.9"
-  languageName: unknown
-  linkType: soft
-
 "@hexagen/ontology@workspace:packages/ontology":
   version: 0.0.0-use.local
   resolution: "@hexagen/ontology@workspace:packages/ontology"
@@ -1433,17 +1419,6 @@ __metadata:
     "@types/node": "npm:^20.0.0"
     eslint: "npm:^8.57.0"
     tsx: "npm:^4.21.0"
-    typescript: "npm:^5.4.5"
-    vitest: "npm:^4.1.9"
-  languageName: unknown
-  linkType: soft
-
-"@hexagen/runtime@workspace:packages/runtime":
-  version: 0.0.0-use.local
-  resolution: "@hexagen/runtime@workspace:packages/runtime"
-  dependencies:
-    "@hexagen/core-domain": "workspace:*"
-    eslint: "npm:^8.57.0"
     typescript: "npm:^5.4.5"
     vitest: "npm:^4.1.9"
   languageName: unknown
@@ -13213,7 +13188,6 @@ __metadata:
     "@hexagen/manifest-generation": "workspace:*"
     "@hexagen/messaging": "workspace:*"
     "@hexagen/model-settings": "workspace:*"
-    "@hexagen/monaco-orchestration": "workspace:*"
     "@hexagen/project-configuration": "workspace:*"
     "@hexagen/project-generation": "workspace:*"
     "@hexagen/prompt-compiler": "workspace:*"

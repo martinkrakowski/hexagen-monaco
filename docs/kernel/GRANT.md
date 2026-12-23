@@ -139,8 +139,9 @@ and it is meant to bind every write surface a repo has, not one.
 transaction flow (`@hexagen/transaction-system`, driven by
 `AcceptTransactionToolUseCase` in `@hexagen/mcp-server`) already has a
 choke point for that surface: **none of the seven manifest-mutation tools
-write anything. They propose a `Transaction`; `hexagen_accept_transaction`
-is the only call that reaches `ManifestWritePort` / `ScaffoldingPort`.**
+write anything. They propose a `Transaction`. So does
+`hexagen_generate_manifest_pipeline`, which proposes one `create-context`
+`Transaction` per new context. `hexagen_accept_transaction` is the only call that reaches `ManifestWritePort` / `ScaffoldingPort`.**
 That is where a path-and-tool allowlist belongs for this surface — before
 `applyPendingManifestMutation` runs, not after — and `mode: "propose"` vs
 `"write"` maps directly onto "may create a Transaction" vs "may also
@@ -157,9 +158,10 @@ and the FDE applies it with `git apply -p1`. A grant names the tool in `tools`
 (`--tools hexagen_propose_patch`) like any other. Checks, in order, each
 denying before the next runs:
 
-1. the grant has an `id` that is a non-empty string (else a `grant_missing`
-   trace record);
-2. `checkGrantSignature`, then `checkGrantWindow`;
+1. the grant has an `id` that is a non-empty string and its signature
+   verifies (`checkGrantProvenance`; else a `grant_missing` trace record,
+   which names no grant);
+2. `checkGrantWindow`;
 3. the diff parses strictly: every `diff --git` header, `---`/`+++` line and
    rename/copy line is read (both sides of a rename or copy), `/dev/null` is
    a created or deleted file and never a path, and each path goes through
@@ -189,9 +191,33 @@ denying before the next runs:
 (plan BW-D9). Every call, allowed or denied, writes one trace line: `goal_id`
 is the slice id (the caller's `goal_id`, else `no-slice`, only when there is
 no usable slice), `halt_reason` is `completed` or the denial code, and a call
-with no grant or no grant id writes `grant_missing`. A malformed or refused
+with no verified grant writes `grant_missing` instead (in a repository with a
+manifest nothing is written, and the reply says so). A malformed or refused
 patch is recorded as `grant_denied`, the nearest code in the shared
 vocabulary; its reason is in the tool's reply.
+
+**The third adapter, for writes without a transaction: the feature-report
+tools.** `hexagen_initialize_feature_worktree`,
+`hexagen_submit_architectural_spec` and `hexagen_log_agent_remediation` write
+under `.reports/<feature_id>/` as soon as they are called, so each takes
+`grant`. Checks, in order, each denying before the next runs
+(`authoriseDirectWrite`):
+
+1. the grant has an `id` and its signature verifies (else a `grant_missing`
+   record);
+2. `checkGrantMode`: the mode must be `write`;
+3. `checkGrantWindow`;
+4. `checkWriteAgainstGrant`: the tool is in `grant.tools`, every file the call
+   writes is under `grant.paths`, and their number is within `max_files`.
+
+The `completed` trace line is written before the files; if it cannot be written,
+nothing is written, and a write that then fails adds an `error` line. The
+remediation entry records `grant.agent`. For example:
+
+```sh
+hexagen grant issue --principal fde --agent reviewer --expires-in 4h \
+  --paths .reports/ --tools hexagen_log_agent_remediation
+```
 
 Each `PendingManifestMutation` names exactly one context it would write to
 (the create-context/scaffold-module `name`, the create-port/create-adapter

@@ -28,3 +28,17 @@ export class FeatureIdValidationError extends Error {
     this.name = "FeatureIdValidationError";
   }
 }
+
+export class FeatureReportExistsError extends Error {
+  constructor(featureId: string) {
+    super(`Feature report already exists: ${featureId}`);
+    this.name = "FeatureReportExistsError";
+  }
+}
+
+export class DamagedFeatureReportError extends Error {
+  constructor(path: string) {
+    super(`Feature report is damaged: ${path}`);
+    this.name = "DamagedFeatureReportError";
+  }
+}

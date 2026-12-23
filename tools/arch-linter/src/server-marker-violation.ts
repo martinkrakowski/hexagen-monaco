@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { renderDiagnostic } from "./diagnostic-text.js";
+import { isInside } from "./module-file-scope.js";
 import type { LinterConfig, MarkerExclusion } from "./subpath-violation.js";
 
 export interface UnexpectedMarkerViolation {
@@ -86,6 +87,18 @@ function distToSource(distPath: string): string {
     .replace(".mjs", ".ts");
 }
 
+/** An export can only name a file of its own package. */
+function existingInPackage(
+  packageDir: string,
+  sourcePath: string,
+  fileExists: (p: string) => boolean,
+): string | null {
+  const absolutePath = path.join(packageDir, sourcePath);
+  return isInside(packageDir, absolutePath) && fileExists(absolutePath)
+    ? absolutePath
+    : null;
+}
+
 export function resolveServerBarrelPath(
   packageDir: string,
   serverExport: unknown,
@@ -93,8 +106,7 @@ export function resolveServerBarrelPath(
 ): string | null {
   if (typeof serverExport === "string") {
     const sourcePath = distToSource(serverExport);
-    const absolutePath = path.join(packageDir, sourcePath);
-    return fileExists(absolutePath) ? absolutePath : null;
+    return existingInPackage(packageDir, sourcePath, fileExists);
   }
 
   if (typeof serverExport === "object" && serverExport !== null) {
@@ -103,8 +115,7 @@ export function resolveServerBarrelPath(
 
     if (typeof typesPath === "string") {
       const sourcePath = distToSource(typesPath);
-      const absolutePath = path.join(packageDir, sourcePath);
-      return fileExists(absolutePath) ? absolutePath : null;
+      return existingInPackage(packageDir, sourcePath, fileExists);
     }
   }
 

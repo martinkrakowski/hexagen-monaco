@@ -7,7 +7,6 @@ depends_on:
   - shared
   - project-configuration
   - wizard-orchestration
-  - monaco-orchestration
   - visualization
   - sync
   - agentic-interaction
