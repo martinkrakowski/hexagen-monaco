@@ -115,13 +115,13 @@ export class IDBEditorWorkspaceAdapter implements EditorWorkspacePersistencePort
     }
   }
 
-  /** The stored value as it is, whatever its version; null when there is none. */
+  /** The stored value as it is, whatever it is; undefined when there is none. */
   async loadStoredWorkspace(
     sessionId: string,
   ): Promise<Result<unknown, PersistenceError>> {
     try {
       const data = await get<unknown>(`${WORKSPACE_KEY_PREFIX}${sessionId}`);
-      return { success: true, value: data ?? null };
+      return { success: true, value: data };
     } catch (e) {
       return {
         success: false,

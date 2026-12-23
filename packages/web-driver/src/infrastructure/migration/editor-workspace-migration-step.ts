@@ -55,6 +55,9 @@ function asWorkspace(
   ) {
     throw new Error("selectedFileId is neither text nor null");
   }
+  if (value.unpushed !== undefined && typeof value.unpushed !== "boolean") {
+    throw new Error("unpushed is neither true nor false");
+  }
   if (
     !isRecord(value.files) ||
     Object.hasOwn(value.files, "__proto__") ||
@@ -76,8 +79,8 @@ function parseOldCopy(
 /** Where the workspaces go: the port, plus a read that hides nothing. */
 export interface EditorWorkspaceMigrationTarget extends EditorWorkspacePersistencePort {
   /**
-   * The stored value as it is, null only when there is none. `loadWorkspace`
-   * also answers null for a value of another schema version.
+   * The stored value as it is, undefined only when there is none.
+   * `loadWorkspace` also answers null for a value of another schema version.
    */
   loadStoredWorkspace(
     sessionId: string,
@@ -221,7 +224,7 @@ export class EditorWorkspaceMigrationStep implements MigrationStep {
     const loaded =
       await this.editorWorkspacePersistence.loadStoredWorkspace(sessionId);
     if (!loaded.success) throw new Error("failed to read from IndexedDB");
-    if (loaded.value === null) return null;
+    if (loaded.value === undefined) return null;
     try {
       return asWorkspace(loaded.value, sessionId);
     } catch (e) {

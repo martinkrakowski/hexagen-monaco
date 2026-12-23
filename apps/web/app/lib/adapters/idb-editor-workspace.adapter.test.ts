@@ -403,8 +403,13 @@ describe("IDBEditorWorkspaceAdapter.loadStoredWorkspace", () => {
     });
   });
 
-  it("answers null when nothing is stored and fails when the read fails", async () => {
+  it("tells nothing stored from a stored null, and fails when the read fails", async () => {
     const adapter = new IDBEditorWorkspaceAdapter();
+    assert.deepEqual(await adapter.loadStoredWorkspace("p1"), {
+      success: true,
+      value: undefined,
+    });
+    idb.store.set(`${WORKSPACE_KEY}p1`, null);
     assert.deepEqual(await adapter.loadStoredWorkspace("p1"), {
       success: true,
       value: null,

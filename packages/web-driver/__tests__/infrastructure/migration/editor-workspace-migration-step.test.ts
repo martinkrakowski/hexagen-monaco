@@ -49,7 +49,7 @@ class FakePort implements EditorWorkspaceMigrationTarget {
 
   async loadStoredWorkspace(id: string) {
     if (this.failLoad.has(id)) return failure;
-    const value = structuredClone(this.records.get(id) ?? null);
+    const value = structuredClone(this.records.get(id));
     return { success: true as const, value };
   }
 
@@ -57,7 +57,7 @@ class FakePort implements EditorWorkspaceMigrationTarget {
   async loadWorkspace(id: string) {
     const stored = await this.loadStoredWorkspace(id);
     if (!stored.success) return stored;
-    const value = stored.value as PersistedEditorWorkspace | null;
+    const value = stored.value as PersistedEditorWorkspace | null | undefined;
     return {
       success: true as const,
       value: value?.schemaVersion === 1 ? value : null,
@@ -269,14 +269,19 @@ describe("EditorWorkspaceMigrationStep", () => {
     assert.deepEqual(port.records.get("p1"), damaged);
   });
 
-  it("does not write over an IndexedDB copy of another schema version", async () => {
-    const other = { ...workspace("p1", 9), schemaVersion: 2 };
+  it.each([
+    [
+      "a copy of another schema version",
+      { ...workspace("p1", 9), schemaVersion: 2 },
+    ],
+    ["a null", null],
+  ])("does not write over %s in IndexedDB", async (_name, other) => {
     putOld("p1", workspace("p1", 5));
     port.records.set("p1", other);
 
     const result = await start();
 
-    assert.match(result.errors[0] ?? "", /IndexedDB: expected schemaVersion 1/);
+    assert.match(result.errors[0] ?? "", /IndexedDB: .*schemaVersion/);
     assert.deepEqual(port.saves, []);
     assert.deepEqual(port.records.get("p1"), other);
     assert.deepEqual(oldIds(), ["p1"]);
@@ -310,6 +315,10 @@ describe("EditorWorkspaceMigrationStep", () => {
     [
       "a workspace with a reserved file key",
       JSON.stringify(workspace("p1", 5)).replace('"a.ts":{', '"__proto__":{'),
+    ],
+    [
+      "a text as unpushed",
+      JSON.stringify({ ...workspace("p1", 5), unpushed: "yes" }),
     ],
     [
       "a number as selected file",
