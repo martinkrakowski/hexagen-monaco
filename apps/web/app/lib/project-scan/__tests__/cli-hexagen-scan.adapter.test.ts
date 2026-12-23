@@ -6,7 +6,7 @@
  */
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
 import { CliHexagenScanAdapter } from "../cli-hexagen-scan.adapter";
@@ -14,7 +14,10 @@ import { CliHexagenScanAdapter } from "../cli-hexagen-scan.adapter";
 // `hexagen scan` can walk up from `--root` and find hexagen-lint. Asserting
 // against the helper rather than a literal keeps this test honest about WHERE
 // staging must be, instead of pinning it to whatever it happens to be.
-import { scanWorkspaceBaseDir } from "../workspace-root";
+import {
+  resolveInstallationRoot,
+  scanWorkspaceBaseDir,
+} from "../workspace-root";
 import {
   MAX_SCAN_ERROR_CHARS,
   MAX_SCAN_REPORT_CHARS,
@@ -244,6 +247,7 @@ describe("CliHexagenScanAdapter", () => {
     const zip = await zipBuffer({ "package.json": "{}" });
     const inst = adapter(async () => ({
       stdout: JSON.stringify({
+        schemaVersion: "1.0.0",
         reportMarkdown: "J".repeat(MAX_SCAN_REPORT_CHARS + 2_000),
       }),
       stderr: "",
@@ -364,5 +368,102 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
     if (outcome.kind !== "scanned") return;
     assert.equal(outcome.result.verdict, "could-not-run");
     assert.match(outcome.result.errorMessage ?? "", /Refusing to write/);
+  });
+
+  /**
+   * Runs the adapter over a CLI that leaves a layout and a report beside its
+   * output, so a fallback would show in the result.
+   */
+  async function scan(stdout: string, exitCode = 0) {
+    const zip = await zipBuffer({ "package.json": "{}" });
+    const inst = adapter(async (_f, args) => {
+      const root = args[args.indexOf("--root") + 1];
+      await mkdir(path.join(root, ".architecture"), { recursive: true });
+      await writeFile(
+        path.join(root, ".architecture", "layout.yaml"),
+        "contexts: {}\n",
+      );
+      await writeFile(path.join(root, "hexagen-report.md"), "# From a file");
+      if (exitCode !== 0) {
+        throw execFailure(exitCode, "Files scanned: 7", stdout);
+      }
+      return { stdout, stderr: "Files scanned: 7" };
+    });
+    const outcome = await inst.scanZip({ zip, projectName: "Demo" });
+    assert.equal(outcome.kind, "scanned");
+    if (outcome.kind !== "scanned") throw new Error("not scanned");
+    return outcome.result;
+  }
+
+  it("shows the shared fixture as it is", async () => {
+    const text = await readFile(
+      path.join(
+        resolveInstallationRoot(),
+        "packages/shared/__tests__/fixtures/scan-envelope.v1.json",
+      ),
+      "utf8",
+    );
+    const fixture = JSON.parse(text);
+    const line = JSON.stringify({ ...fixture, addedLater: { a: 1 } });
+    assert.deepEqual(await scan(`next steps\n${line}\n`), {
+      verdict: "pass",
+      exitCode: 0,
+      projectName: "Demo",
+      layoutExcerpt: fixture.layout,
+      filesScanned: fixture.filesScanned,
+      reportMarkdown: fixture.reportMarkdown,
+      errorMessage: null,
+    });
+  });
+
+  const line = (overrides: Record<string, unknown>) =>
+    JSON.stringify({ ...envelope, ...overrides });
+  const unreadable: Array<[string, string]> = [
+    ["no version", line({ schemaVersion: undefined })],
+    ["another major", line({ schemaVersion: "2.0.0" })],
+    ["a version that is no text", line({ schemaVersion: 1 })],
+    ["a layout that is no text", line({ layout: { contexts: {} } })],
+    ["a count that is no number", line({ filesScanned: "7" })],
+    ["a negative count", line({ filesScanned: -1 })],
+    ["a count that is no integer", line({ filesScanned: 1.5 })],
+    ["a report that is no text", line({ reportMarkdown: ["# x"] })],
+    ["an error that is no text", line({ error: { message: "x" } })],
+    ["a cut-off line", line({}).slice(0, -10)],
+  ];
+  it.each(unreadable)(
+    "never calls a result it cannot read a pass: %s",
+    async (_, stdout) => {
+      for (const exitCode of [0, 1]) {
+        const result = await scan(`next steps\n${stdout}\n`, exitCode);
+        assert.match(result.errorMessage ?? "", /result could not be read/);
+        assert.deepEqual(
+          { ...result, errorMessage: null },
+          {
+            verdict: "could-not-run",
+            exitCode,
+            projectName: "Demo",
+            layoutExcerpt: null,
+            filesScanned: null,
+            reportMarkdown: null,
+            errorMessage: null,
+          },
+        );
+      }
+    },
+  );
+
+  it("keeps the CLI's own words when it failed and its result is unreadable", async () => {
+    const result = await scan("Refusing to write.\n{ cut", 2);
+    assert.equal(result.verdict, "could-not-run");
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.errorMessage, "Files scanned: 7");
+  });
+
+  it("still reads the files beside the output of a CLI that prints no result line", async () => {
+    const result = await scan("Architecture is compliant.\n");
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.layoutExcerpt, "contexts: {}\n");
+    assert.equal(result.reportMarkdown, "# From a file");
+    assert.equal(result.filesScanned, 7);
   });
 });
