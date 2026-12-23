@@ -210,6 +210,40 @@ describe("parseLintJson", () => {
     assert.equal(parsed.collected, true);
     assert.equal(parsed.fresh[0]?.file, "f.ts");
   });
+
+  const entry = { rule: "r", file: "f.ts", specifier: "s" };
+  const lists = { fresh: [], baselined: [], stale: [], expired: [] };
+
+  it("accepts an entry that carries only a rule and a file", () => {
+    const parsed = parseLintJson(
+      JSON.stringify({ ...lists, stale: [{ rule: "r", file: "f.ts" }] }),
+    );
+    assert.equal(parsed.collected, true);
+    assert.equal(parsed.stale[0]?.specifier, "");
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["no list at all", {}],
+    ["no fresh list", { ...lists, fresh: undefined }],
+    ["no baselined list", { ...lists, baselined: undefined }],
+    ["no stale list", { ...lists, stale: undefined }],
+    ["no expired list", { ...lists, expired: undefined }],
+    ["a list that is an object", { ...lists, fresh: { 0: entry } }],
+    ["an entry that is null", { ...lists, fresh: [entry, null] }],
+    ["an entry without a file", { ...lists, fresh: [{ rule: "r" }] }],
+    ["an entry without a rule", { ...lists, expired: [{ file: "f.ts" }] }],
+    ...["specifier", "message", "reason", "expires"].map(
+      (key): [string, Record<string, unknown>] => [
+        `an entry whose ${key} is no text`,
+        { ...lists, baselined: [{ ...entry, [key]: 1 }] },
+      ],
+    ),
+  ])("refuses a result with %s instead of calling it clean", (_name, raw) => {
+    const parsed = parseLintJson(JSON.stringify(raw));
+    assert.equal(parsed.collected, false);
+    assert.match(String(parsed.failureReason), /without readable fresh/);
+    assert.deepEqual(parsed.fresh, []);
+  });
 });
 
 describe("reportCommand", () => {

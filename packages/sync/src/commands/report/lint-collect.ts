@@ -7,7 +7,12 @@ import {
   archLinterCommand,
   resolveArchLinterBin,
 } from "../../arch-linter-bin.js";
-import type { DriftSummary, LintCollector } from "./types.js";
+import type {
+  DriftSummary,
+  LintCollector,
+  ReportBaselineEntry,
+  ReportViolation,
+} from "./types.js";
 
 function empty(collected: boolean, failureReason?: string): DriftSummary {
   return {
@@ -64,7 +69,7 @@ function runLinter(bin: string, root: string, timeoutMs: number): string {
 function readLintOutput(stdout: string, status: number): DriftSummary {
   try {
     const parsed = parseLintJson(stdout);
-    return parsed.collected
+    return parsed.collected || parsed.failureReason !== undefined
       ? parsed
       : empty(
           false,
@@ -127,6 +132,47 @@ export function createSpawnLintCollector(
   };
 }
 
+const isText = (value: unknown): value is string => typeof value === "string";
+const isOptionalText = (value: unknown): value is string | undefined =>
+  value === undefined || isText(value);
+
+/** The entries of one list, or null when it is no list or holds anything else. */
+function readEntries(
+  value: unknown,
+): (ReportViolation & ReportBaselineEntry)[] | null {
+  if (!Array.isArray(value)) return null;
+  const entries: (ReportViolation & ReportBaselineEntry)[] = [];
+  for (const item of value as unknown[]) {
+    const { rule, file, specifier, message, reason, expires } = (item ??
+      {}) as Record<string, unknown>;
+    if (
+      !isText(rule) ||
+      !isText(file) ||
+      !isOptionalText(specifier) ||
+      !isOptionalText(message) ||
+      !isOptionalText(reason) ||
+      !isOptionalText(expires)
+    ) {
+      return null;
+    }
+    entries.push({
+      rule,
+      file,
+      specifier: specifier ?? "",
+      message: message ?? "",
+      reason,
+      expires,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Read the last JSON line of `hexagen-lint --json`. Unknown keys are ignored.
+ * Every linter with `--json` prints all four lists, so a missing list or an
+ * unreadable entry means the result was not understood: it is refused as a
+ * whole, because leaving it out would read as "nothing found".
+ */
 export function parseLintJson(stdout: string): DriftSummary {
   const line = stdout
     .split(/\r?\n/)
@@ -134,48 +180,16 @@ export function parseLintJson(stdout: string): DriftSummary {
     .filter((l) => l.startsWith("{"))
     .at(-1);
   if (!line) return empty(false);
-  const raw = JSON.parse(line) as {
-    fresh?: unknown;
-    baselined?: unknown;
-    stale?: unknown;
-    expired?: unknown;
-  };
-  const asEntries = (value: unknown) =>
-    Array.isArray(value)
-      ? value.flatMap((item) => {
-          if (
-            typeof item !== "object" ||
-            item === null ||
-            typeof (item as { rule?: unknown }).rule !== "string" ||
-            typeof (item as { file?: unknown }).file !== "string"
-          ) {
-            return [];
-          }
-          const rec = item as {
-            rule: string;
-            file: string;
-            specifier?: string;
-            message?: string;
-            reason?: string;
-            expires?: string;
-          };
-          return [
-            {
-              rule: rec.rule,
-              file: rec.file,
-              specifier: rec.specifier ?? "",
-              message: rec.message ?? "",
-              reason: rec.reason,
-              expires: rec.expires,
-            },
-          ];
-        })
-      : [];
-  return {
-    fresh: asEntries(raw.fresh),
-    baselined: asEntries(raw.baselined),
-    stale: asEntries(raw.stale),
-    expired: asEntries(raw.expired),
-    collected: true,
-  };
+  const raw = JSON.parse(line) as Record<string, unknown>;
+  const fresh = readEntries(raw.fresh);
+  const baselined = readEntries(raw.baselined);
+  const stale = readEntries(raw.stale);
+  const expired = readEntries(raw.expired);
+  if (!fresh || !baselined || !stale || !expired) {
+    return empty(
+      false,
+      "hexagen-lint printed a JSON result without readable fresh, baselined, stale and expired lists",
+    );
+  }
+  return { fresh, baselined, stale, expired, collected: true };
 }

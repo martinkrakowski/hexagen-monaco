@@ -264,7 +264,7 @@ function toLintOutcome(value: number | ScanLintOutcome): ScanLintOutcome {
  *
  * The parse itself is delegated to `parseLintJson`, the report package's
  * existing reader of this contract (it takes the last trimmed line starting
- * with `{`, tolerates unknown fields, and drops malformed entries). This
+ * with `{`, tolerates unknown fields, and refuses malformed lists). This
  * wrapper only ensures every unsuccessful outcome carries a REASON: bare
  * `collected: false` with no explanation is the shape a renderer would show as
  * "0 findings".

@@ -227,6 +227,15 @@ process.exitCode = 2;`,
     assert.match(String(drift.failureReason), /not valid JSON/);
   });
 
+  it("says so when the linter's JSON line has no lists of findings", async () => {
+    await installLinter("js", `process.stdout.write("{}\\n");`);
+
+    const drift = createSpawnLintCollector(root).collect();
+
+    assert.equal(drift.collected, false);
+    assert.match(String(drift.failureReason), /without readable fresh/);
+  });
+
   it("says so when no linter is installed", () => {
     const drift = createSpawnLintCollector(root).collect();
 
