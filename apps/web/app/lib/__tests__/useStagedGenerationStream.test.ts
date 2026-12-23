@@ -522,6 +522,50 @@ test("handles HTTP error response", async () => {
   }
 });
 
+test.each([
+  [
+    "the message of a JSON body",
+    '{"type":"error","message":"Config is too large."}',
+    "Config is too large.",
+  ],
+  [
+    "the message of a JSON line",
+    '{"type":"error","message":"Rate limit exceeded"}\n',
+    "Rate limit exceeded",
+  ],
+  ["a JSON body without a message as it is", '{"a":1}', '{"a":1}'],
+  [
+    "a message that is not text as it is",
+    '{"type":"error","message":7}',
+    '{"type":"error","message":7}',
+  ],
+  [
+    "a blank message as it is",
+    '{"type":"error","message":" "}',
+    '{"type":"error","message":" "}',
+  ],
+  ["another JSON body as it is", '{"message":"a"}', '{"message":"a"}'],
+  ["JSON that is not an object as it is", "null", "null"],
+  ["the status for an empty body", "", "HTTP 400"],
+])("a refused request shows %s", async (_title, body, shown) => {
+  global.fetch = async () => new Response(body, { status: 400 });
+
+  try {
+    const { result } = renderHook(() =>
+      useStagedGenerationStream({ endpoint: "/api/test", stageLabels: {} }),
+    );
+    let phase: string | undefined;
+    await act(async () => {
+      phase = (await result.current.generate({ description: "test" })).phase;
+    });
+
+    assert.strictEqual(phase, "failed");
+    assert.strictEqual(result.current.generationError, shown);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test("aborts stream on cancel", async () => {
   let streamController: ReadableStreamDefaultController | null = null;
 

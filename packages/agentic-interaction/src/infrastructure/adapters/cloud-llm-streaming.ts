@@ -14,6 +14,14 @@ import { recordLlmUsage, type LlmUsage } from "../telemetry/llm-span";
 export { type CloudLLMPipelineAdapterConfig } from "./cloud-llm-types";
 
 /**
+ * Longest line of a streamed response, in characters, without its `\n` (a `\r`
+ * before it counts). A provider sends one small frame per line; a full answer
+ * sent as a single frame still fits many times over. The transport hands over whole chunks, so
+ * what is held is at most this much and one chunk.
+ */
+export const MAX_STREAM_LINE_CHARS = 1_000_000;
+
+/**
  * Holder shared between the wrapper and the inner generator: usage chunks the
  * provider may send, the provider that actually served (reported on its first
  * parsed frame), and a failure the inner generator swallows after partial
@@ -230,6 +238,12 @@ async function* tryStreamProvider(
       if (!result.success) {
         const error = yieldedError(result.error);
         state.lastError = error;
+        if (request.signal?.aborted) {
+          // The caller ended the request: report it, also after partial output,
+          // so that a cut-off answer is not taken for a complete one.
+          yield result;
+          return "stop";
+        }
         const action = failureAction(error, hadSuccess);
         if (action === "record-and-stop") {
           usageHolder.streamError = error;
@@ -311,6 +325,34 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+/**
+ * The failure for a line over {@link MAX_STREAM_LINE_CHARS}. The message holds
+ * no digits: `getErrorStatus` would read them as an HTTP status, and some of
+ * those mean "try the next provider".
+ */
+function lineTooLong(): Result<string> {
+  return {
+    success: false,
+    error: new Error("LLM API error: a line of the response is too long"),
+  };
+}
+
+/** Waits `ms` milliseconds, or rejects as soon as the signal aborts. */
+async function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function* streamProvider(
   fetchFn: typeof fetch,
   provider: ResolvedProvider,
@@ -345,17 +387,24 @@ async function* streamProvider(
   let rateLimitRetries = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
-  try {
-    const abortController = new AbortController();
-    const timeout = setTimeout(
-      () => abortController.abort(),
-      provider.timeoutMs ?? 60000,
-    );
+  // Ends the request, its response included. The provider's own time limit
+  // covers the wait for the headers of a usable response, repeated requests
+  // included, and not its body; the caller's signal covers it all.
+  const abortController = new AbortController();
+  const timeout = setTimeout(
+    () => abortController.abort(),
+    provider.timeoutMs ?? 60000,
+  );
+  const requestAbortHandler = () => abortController.abort();
+  request.signal?.addEventListener("abort", requestAbortHandler);
+  if (request.signal?.aborted) requestAbortHandler();
 
+  try {
     let httpResponse: Response;
 
     // Retry loop for rate limiting (429 responses)
     while (rateLimitRetries <= MAX_RATE_LIMIT_RETRIES) {
+      abortController.signal.throwIfAborted();
       httpResponse = await fetchFn(`${provider.baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
@@ -383,7 +432,7 @@ async function* streamProvider(
           1000 * Math.pow(2, rateLimitRetries - 1),
           30000,
         );
-        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        await sleep(backoffMs, abortController.signal);
         continue;
       }
 
@@ -427,6 +476,10 @@ async function* streamProvider(
       buffer = lines.pop() || "";
 
       for (const line of lines) {
+        if (line.length > MAX_STREAM_LINE_CHARS) {
+          yield lineTooLong();
+          return;
+        }
         const trimmed = line.trim();
         if (!trimmed.startsWith("data: ")) continue;
         const data = trimmed.slice(6);
@@ -464,12 +517,16 @@ async function* streamProvider(
             }
           }
           const content = parsed.choices?.[0]?.delta?.content;
-          if (content) {
+          if (typeof content === "string" && content) {
             yield { success: true, value: content };
           }
         } catch {
           // Skip invalid JSON chunks
         }
+      }
+      if (buffer.length > MAX_STREAM_LINE_CHARS) {
+        yield lineTooLong();
+        return;
       }
     }
   } catch (error) {
@@ -478,6 +535,8 @@ async function* streamProvider(
       error: error instanceof Error ? error : new Error(String(error)),
     };
   } finally {
+    clearTimeout(timeout);
+    request.signal?.removeEventListener("abort", requestAbortHandler);
     // A consumer may stop early, at a length limit for example: end the
     // response too. After a complete read this does nothing.
     reader?.cancel().catch(() => {});

@@ -117,12 +117,8 @@ RUN mkdir -p /data && chown nextjs:nodejs /data
 # ---------- `hexagen scan` must be able to FIND `hexagen-lint` ----------
 #
 # `hexagen scan` does not check anything itself: it shells out to a second
-# binary. @hexagen/sync's resolveArchLinterBin locates that binary ONLY by
-# walking UP from the directory being scanned, checking
-# `node_modules/.bin/hexagen-lint` and then
-# `node_modules/@hexagen{,-monaco}/arch-linter` at each level. There is no PATH
-# fallback and no env override — the walk is the entire contract, and it is in a
-# published package, so it is not ours to change here.
+# binary, the arch-linter package found by walking UP from the CLI's own files
+# (/app/packages/sync/dist), at `node_modules/@hexagen{,-monaco}/arch-linter`.
 #
 # #615 put the FILES in the image; two further things have to be true for that
 # walk to reach them, and neither was:
@@ -136,8 +132,7 @@ RUN mkdir -p /data && chown nextjs:nodejs /data
 #     shim: resolving through the package yields a `.js` path, which
 #     packages/sync launches through the current interpreter, so nothing depends
 #     on the traced copy having kept its executable bit.
-#  2. Scan workspaces must live where walking up reaches /app — see
-#     HEXAGEN_SCAN_WORKSPACE_DIR below.
+#  2. Scan workspaces live under /app — see HEXAGEN_SCAN_WORKSPACE_DIR below.
 #
 # The `test -f` lines are the gate: if a future trace change drops the linter,
 # the BUILD fails here instead of every production scan silently returning
@@ -160,8 +155,7 @@ RUN mkdir -p /app/node_modules/@hexagen \
 # rather than the file being present.
 
 # Scan workspaces (`hexagen-scan-*`, `hexagen-clone-*`, `hexagen-handoff-*`).
-# Under /app so the walk above terminates at /app/node_modules — os.tmpdir()
-# gives `/tmp/... -> /tmp -> /`, which never passes it. Pre-created and chowned
+# Under /app, not os.tmpdir(). Pre-created and chowned
 # because /app is not writable by the non-root runtime user; same pattern as
 # /data. Nothing sweeps this directory the way the OS sweeps /tmp, so every
 # creator deletes its own workspace in a `finally`

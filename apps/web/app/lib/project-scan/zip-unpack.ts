@@ -42,6 +42,16 @@ export class InvalidZipError extends Error {
   }
 }
 
+/** A folder layout the scanner does not accept. Mapped like any unreadable zip. */
+export class UnsupportedZipLayoutError extends InvalidZipError {
+  constructor() {
+    super();
+    this.name = "UnsupportedZipLayoutError";
+    this.message =
+      "The zip has a folder layout that cannot be scanned and was rejected";
+  }
+}
+
 export type ZipUnpackLimitKind =
   | "entries"
   | "entry-bytes"
@@ -138,6 +148,33 @@ function shouldSkipEntry(name: string): boolean {
   );
 }
 
+/** True when the archive has a folder layout the scanner does not accept. */
+function hasBareRepositoryLayout(
+  entries: ReadonlyArray<{ readonly name: string; readonly dir: boolean }>,
+): boolean {
+  const files = new Set<string>();
+  const folders = new Set<string>();
+  for (const entry of entries) {
+    const full = path.posix
+      .resolve("/", entry.name.replace(/\\/g, "/"))
+      .toLowerCase();
+    (entry.dir ? folders : files).add(full);
+    for (let up = path.posix.dirname(full); up !== "/"; ) {
+      folders.add(up);
+      up = path.posix.dirname(up);
+    }
+  }
+  return [...files].some((file) => {
+    if (path.posix.basename(file) !== "head") return false;
+    const beside = (name: string) =>
+      path.posix.join(path.posix.dirname(file), name);
+    return (
+      files.has(beside("commondir")) ||
+      (folders.has(beside("objects")) && folders.has(beside("refs")))
+    );
+  });
+}
+
 /**
  * Unpack `buffer` into `destRoot`. Validates every entry BEFORE writing so a
  * zip-slip name never leaves a partial tree on disk. Caps entry count and
@@ -177,6 +214,10 @@ export async function unpackZipToDir(
       throw new DuplicateZipEntryError(resolved);
     }
     seenNormalizedPaths.add(resolved);
+  }
+
+  if (hasBareRepositoryLayout(entries)) {
+    throw new UnsupportedZipLayoutError();
   }
 
   let filesWritten = 0;

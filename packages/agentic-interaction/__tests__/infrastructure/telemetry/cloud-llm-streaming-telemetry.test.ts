@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SpanStatusCode } from "@opentelemetry/api";
 import type { InMemorySpanExporter } from "@opentelemetry/sdk-trace-base";
 import { z } from "zod";
-import { streamStructuredRequest } from "../../../src/infrastructure/adapters/cloud-llm-streaming";
+import {
+  MAX_STREAM_LINE_CHARS,
+  streamStructuredRequest,
+} from "../../../src/infrastructure/adapters/cloud-llm-streaming";
 import type { CloudLLMPipelineAdapterConfig } from "../../../src/infrastructure/adapters/cloud-llm-streaming";
 import {
   chainWithMistralFallback,
@@ -117,6 +120,21 @@ describe("cloud-llm-streaming telemetry", () => {
       chunks: ["chunk1"],
       message: "TypeError",
       forbidden: ["stream content", "socket hang up"],
+    },
+    {
+      title: "a line of the stream is too long after partial output",
+      makeFetch: () =>
+        fetchReturning(
+          sseResponse([
+            sseChunk("chunk1"),
+            "x".repeat(MAX_STREAM_LINE_CHARS + 1),
+            sseChunk("chunk2"),
+          ]),
+        ),
+      outcomes: [true],
+      chunks: ["chunk1"],
+      message: "Error",
+      forbidden: ["stream content", "too long"],
     },
   ])(
     "marks the span ERROR (class name only) when $title",
