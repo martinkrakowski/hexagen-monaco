@@ -69,8 +69,9 @@ function configOf(args) {
 
 /**
  * The config files the script's `tsc` commands check, or null when the script
- * is not one whose failure fails the task. Only `&&` chains are accepted:
- * `||`, `;` and pipes can all swallow a failing `tsc`.
+ * is not one whose failure fails the task. Only `&&` chains of `tsc` commands
+ * are accepted: `||`, `;` and pipes can all swallow a failing `tsc`, and
+ * another command (`exit 0`) can end the script before `tsc` runs.
  */
 function checkedConfigs(script) {
   if (
@@ -85,19 +86,20 @@ function checkedConfigs(script) {
     if (words[0] === "yarn") words.shift();
     if (words[0] === "run") words.shift();
     if (words[0] === "-T") words.shift();
-    if (words[0] !== "tsc") continue;
+    if (words[0] !== "tsc") return null;
     const config = configOf(words.slice(1));
-    if (config) configs.push(config);
+    if (!config) return null;
+    configs.push(config);
   }
-  return configs.length > 0 ? configs : null;
+  return configs;
 }
 
 /**
- * The files `tsc -p <config>` would check, by TypeScript's own reading. Throws
+ * What `tsc -p <config>` would check, by TypeScript's own reading. Throws
  * `CheckCannotRun` when the config, or one it extends, cannot be read, is too
  * large or is not valid.
  */
-function includedFiles(dir, config) {
+function parseConfig(dir, config) {
   // TypeScript asserts forward slashes when it reports a syntax error.
   const path = resolve(dir, config).split(sep).join("/");
   const refuse = (diagnostic) => {
@@ -117,14 +119,23 @@ function includedFiles(dir, config) {
   );
   const problem = parsed.errors.find(({ code }) => code !== NO_INPUTS_FOUND);
   if (problem) refuse(problem);
-  return parsed.fileNames.map((file) => resolve(file));
+  return {
+    files: parsed.fileNames.map((file) => resolve(file)),
+    noCheck: parsed.options.noCheck === true,
+  };
 }
 
 /** Why a workspace's tests are not type-checked, or null when they are. */
 function problemWith({ dir, manifest }, tests) {
   const configs = checkedConfigs(manifest.scripts?.["typecheck:test"]);
   if (!configs) return "no `typecheck:test` script that runs tsc";
-  const included = new Set(configs.flatMap((c) => includedFiles(dir, c)));
+  const parsed = configs.map((config) => ({
+    config,
+    ...parseConfig(dir, config),
+  }));
+  const unchecked = parsed.find(({ noCheck }) => noCheck);
+  if (unchecked) return `${unchecked.config} sets \`noCheck\``;
+  const included = new Set(parsed.flatMap(({ files }) => files));
   const left = tests.filter((file) => !included.has(file));
   if (left.length === 0) return null;
   return `${configs.join(", ")} leaves out ${left.length} of ${tests.length} test files, e.g. ${left[0]}`;

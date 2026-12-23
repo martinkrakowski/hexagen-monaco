@@ -70,6 +70,9 @@ describe("check-typecheck-test-coverage", () => {
       "tsc --showConfig -p tsconfig.test.json",
       `${SCRIPT} || true`,
       `${SCRIPT}; exit 0`,
+      `exit 0 && ${SCRIPT}`,
+      `true && ${SCRIPT}`,
+      `tsc --version && ${SCRIPT}`,
     ]) {
       const result = checkTypecheckTestCoverage(await repo({ script }));
       assert.equal(result.code, 1, script);
@@ -104,6 +107,45 @@ describe("check-typecheck-test-coverage", () => {
       const result = checkTypecheckTestCoverage(root);
       assert.equal(result.code, 1, testFile);
       assert.match(result.lines.join("\n"), /leaves out 1 of 1/);
+    }
+  });
+
+  it("fails a config that turns checking off, itself or through extends", async () => {
+    const include = ["__tests__/**/*.ts"];
+    const off = { compilerOptions: { noCheck: true } };
+    for (const [config, base] of [
+      [{ ...off, include }, {}],
+      [{ extends: "./base.json", include }, off],
+    ]) {
+      const root = await repo({ script: SCRIPT });
+      const dir = path.join(root, "packages/a");
+      await fs.writeFile(
+        path.join(dir, "tsconfig.test.json"),
+        JSON.stringify(config),
+      );
+      await fs.writeFile(path.join(dir, "base.json"), JSON.stringify(base));
+      const result = checkTypecheckTestCoverage(root);
+      assert.equal(result.code, 1);
+      assert.match(result.lines.join("\n"), /sets `noCheck`/);
+    }
+  });
+
+  it("cannot run on an extended config that is oversized or malformed", async () => {
+    const cases: [content: string, message: RegExp][] = [
+      [JSON.stringify({ pad: "x".repeat(1024 * 1024) }), /limit is 1048576/],
+      ["{ compilerOptions: [ }", /base\.json|tsconfig\.test\.json/],
+    ];
+    for (const [content, message] of cases) {
+      const root = await repo({ script: SCRIPT });
+      const dir = path.join(root, "packages/a");
+      await fs.writeFile(
+        path.join(dir, "tsconfig.test.json"),
+        JSON.stringify({ extends: "./base.json", include: ["**/*.ts"] }),
+      );
+      await fs.writeFile(path.join(dir, "base.json"), content);
+      const result = checkTypecheckTestCoverage(root);
+      assert.equal(result.code, 2, content.slice(0, 40));
+      assert.match(result.lines.join("\n"), message);
     }
   });
 
