@@ -812,7 +812,7 @@ export function describeUnavailableFindings(
   if (source.kind === "too-many") {
     return {
       title: "Too many findings to review here",
-      description: `The architecture check ran, but ${source.failureReason}, which is more than this page can show. Nothing is left out quietly: the list is not here at all. Run hexagen scan in your repository to see and work through it; a new scan on this page would end the same way.`,
+      description: `The architecture check ran, but ${source.failureReason}, which is more than this page can show. It shows none of them, because a shortened list would look like less debt than there is. Run hexagen scan in your repository to see and work through them; a new scan on this page would end the same way.`,
     };
   }
   if (source.kind === "not-reported") {
