@@ -1,6 +1,11 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 import { streamStructuredRequest } from "../../../src/infrastructure/adapters/cloud-llm-streaming";
+import {
+  ExecuteManifestRepairUseCase,
+  MAX_REPAIR_OUTPUT_CHARS,
+} from "../../../src/application/use-cases/staged-generation/execute-manifest-repair.use-case";
+import type { SendStructuredRequestPort } from "@hexagen/local-llm/client";
 import type { CloudLLMPipelineAdapterConfig } from "../../../src/infrastructure/adapters/cloud-llm-streaming";
 import type { ProviderFallbackChain } from "../../../src/domain/provider-config";
 import type { Result } from "@hexagen/shared";
@@ -399,5 +404,52 @@ describe("cloud-llm-streaming multi-chunk delivery", () => {
       if (original !== undefined) process.env.TEST_STREAM_API_KEY = original;
       else delete process.env.TEST_STREAM_API_KEY;
     }
+  });
+
+  it("ends the response when the manifest repair stops at its length limit", async () => {
+    const frame = new TextEncoder().encode(
+      `data: {"choices":[{"delta":{"content":"${"x".repeat(10_000)}"}}]}\n`,
+    );
+    let frames = 0;
+    let cancelled = 0;
+    let calls = 0;
+    const fetchMock = (async () => {
+      calls++;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              frames++;
+              controller.enqueue(frame);
+            },
+            cancel() {
+              cancelled++;
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+      );
+    }) as unknown as typeof fetch;
+    const config: CloudLLMPipelineAdapterConfig = {
+      fallbackChain: testChain,
+      secretVault: { getSecret: () => "sk-test" },
+      fetchFn: fetchMock,
+    };
+    const port = {
+      streamStructuredRequest: (
+        request: Parameters<typeof streamStructuredRequest>[2],
+      ) => streamStructuredRequest(config, fetchMock, request),
+    } as unknown as SendStructuredRequestPort;
+
+    const result = await new ExecuteManifestRepairUseCase(port).execute("x", {
+      errors: ["[R05] no adapter"],
+      warnings: [],
+    });
+    assert.ok(!result.success);
+    assert.match(String(result.error), /output is too long/);
+    assert.deepStrictEqual(
+      { calls, frames, cancelled },
+      { calls: 1, frames: MAX_REPAIR_OUTPUT_CHARS / 10_000 + 1, cancelled: 1 },
+    );
   });
 });

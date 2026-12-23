@@ -1,6 +1,7 @@
 import { test, describe } from "vitest";
 import assert from "node:assert";
 import {
+  MAX_REPAIR_OPS,
   parseRepairOps,
   applyManifestOps,
   type ManifestObject,
@@ -104,6 +105,40 @@ describe("parseRepairOps", () => {
     );
     assert.strictEqual(ops.length, 0);
     assert.ok(rejected.length >= 1);
+  });
+});
+
+describe("parseRepairOps — number of items", () => {
+  const items = (count: number, item: object) =>
+    JSON.stringify(Array(count).fill(item));
+  const op = { op: "add-adapter", context: "x", name: "A" };
+  const unknown = { op: "nonsense" };
+
+  test("accepts exactly the limit and returns nothing above it", () => {
+    const atLimit = parseRepairOps(items(MAX_REPAIR_OPS, op));
+    assert.strictEqual(atLimit.ops.length, MAX_REPAIR_OPS);
+    assert.strictEqual(atLimit.overLimit, undefined);
+    assert.deepStrictEqual(parseRepairOps(items(MAX_REPAIR_OPS + 1, op)), {
+      ops: [],
+      rejected: [],
+      overLimit: true,
+    });
+  });
+
+  test("counts unrecognised items and all arrays together", () => {
+    const text = (rest: number) =>
+      `First: ${items(MAX_REPAIR_OPS - 10, unknown)} then: ${items(rest, op)}`;
+    assert.strictEqual(parseRepairOps(text(10)).ops.length, 10);
+    assert.strictEqual(parseRepairOps(text(11)).overLimit, true);
+    assert.deepStrictEqual(parseRepairOps(text(11)).ops, []);
+  });
+
+  test("an op with extra keys is kept, reduced to the known ones", () => {
+    const { ops, rejected } = parseRepairOps(
+      items(1, { ...op, reason: "R05", confidence: 1 }),
+    );
+    assert.deepStrictEqual(ops, [op]);
+    assert.deepStrictEqual(rejected, []);
   });
 });
 
