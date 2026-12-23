@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { SyncConfig } from "../config.js";
 import {
@@ -7,6 +6,7 @@ import {
   type GeneratorResult,
 } from "../results.js";
 import { safeWriteFileAtomic, isInScope } from "../fs-utils.js";
+import { mkdirInside } from "../path-containment.js";
 import { interpolate } from "../template-engine.js";
 import {
   resolveScope,
@@ -120,7 +120,7 @@ async function emitAppFile(
   // PR-A2: also skip it under --dry-run — it mutated the tree despite the flag.
   if (!config.dryRun && isInScope(target, config)) {
     try {
-      await fs.mkdir(path.dirname(target), { recursive: true });
+      await mkdirInside(config.workspaceRoot, path.dirname(target));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       config.logger.error(
@@ -249,8 +249,8 @@ export async function generateApps(
       // PR-A2: also skip it under --dry-run — it mutated the tree despite the flag.
       if (!config.dryRun && isInScope(appDir, config)) {
         try {
-          await fs.mkdir(appDir, { recursive: true });
-          await fs.mkdir(srcDir, { recursive: true });
+          await mkdirInside(config.workspaceRoot, appDir);
+          await mkdirInside(config.workspaceRoot, srcDir);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           config.logger.error(

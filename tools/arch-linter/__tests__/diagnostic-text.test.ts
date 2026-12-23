@@ -20,6 +20,7 @@ import { describeLayerImportViolation } from "../src/layer-import-violation.js";
 import {
   checkCrossLayerRelativeImport,
   checkNodeBuiltinInLayer,
+  checkNpmPackageInApplication,
   checkNpmPackageInDomain,
 } from "../src/layer-purity-violation.js";
 import { checkRequiredCommunication } from "../src/required-communication-violation.js";
@@ -149,6 +150,13 @@ const MESSAGES: Record<string, string> = {
   ).detail,
   "npm-package-in-domain": required(
     checkNpmPackageInDomain({
+      moduleSpecifier: "zod/v4",
+      contextName: "billing",
+      scope: SCOPE,
+    }),
+  ).detail,
+  "npm-package-in-application": required(
+    checkNpmPackageInApplication({
       moduleSpecifier: "zod/v4",
       contextName: "billing",
       scope: SCOPE,

@@ -117,6 +117,19 @@ describe("GenerateProjectUseCase", () => {
     assert.strictEqual(result.error.message, "Generation failed");
   });
 
+  it("reports an invalid manifest with the manifest-invalid code", async () => {
+    generator.setFailure({ code: "MANIFEST_INVALID", message: "Bad name" });
+
+    const result = await makeUseCase(generator, zipExporter).execute({
+      manifest,
+      exportConfig: { destination: "archive" },
+    });
+
+    assert.ok(!result.success && result.error instanceof ExportError);
+    assert.strictEqual(result.error.code, "manifest-invalid");
+    assert.strictEqual(result.error.message, "Bad name");
+  });
+
   it("propagates exporter failure when generator succeeds", async () => {
     generator.reset();
     zipExporter.setFailure("Export failed");
