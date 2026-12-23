@@ -14,7 +14,7 @@
  * touched as a side effect of wiring.
  */
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { PROJECT_DISCARDED_EVENT } from "@hexagen/monaco-orchestration";
+import { PROJECT_DISCARDED_EVENT } from "@/lib/events/project-discarded.event";
 import {
   getEventBus,
   getChatPersistence,
