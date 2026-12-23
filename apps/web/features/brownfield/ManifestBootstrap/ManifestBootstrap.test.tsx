@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { ManifestRatificationPayload } from "../ManifestRatify/manifest-draft";
+import { CSRF_ERROR_CODE } from "../../../lib/csrf";
 import { ManifestBootstrap } from "./ManifestBootstrap";
 import {
   BOOTSTRAP_CLIENT_TIMEOUT_MS,
@@ -249,6 +250,41 @@ describe("ManifestBootstrap", () => {
       ).toBeTruthy();
       expect(vi.getTimerCount()).toBe(0);
     });
+  });
+
+  it("stops waiting when the token request before a retry gets no answer", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation((url: string) =>
+        url === BOOTSTRAP_ENDPOINT
+          ? Promise.resolve(
+              Response.json({ error: CSRF_ERROR_CODE }, { status: 403 }),
+            )
+          : answerLater,
+      );
+      let answer: (response: Response) => void = () => {};
+      const answerLater = new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+      render(<ManifestBootstrap payload={PAYLOAD} />);
+      act(() => createButton().click());
+
+      await act(() => vi.advanceTimersByTimeAsync(BOOTSTRAP_CLIENT_TIMEOUT_MS));
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /did not answer in time/,
+      );
+
+      // A late token changes nothing on screen.
+      await act(async () => {
+        answer(Response.json({ token: "t" }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /did not answer in time/,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the text on screen when the browser refuses the download", async () => {
