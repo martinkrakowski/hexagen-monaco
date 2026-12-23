@@ -3,7 +3,9 @@
 **Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #228 and #229 (the mapping data) and #230 and #231 (the canvas overlay, `apps/web/features/hexagon-canvas/addon-overlay.ts`). 43 of the 47 template manifests declare `provides`. Earlier status: **Build-ready — Q3 resolved (annotate-only); mapping-data foundation started.** The three open questions are settled (see [Resolution](#resolution--the-three-open-questions-settled)). Remaining build: the mapping data (schema + per-template `provides`/`scope` — _in progress_) → thread `addOnsAnswers` into the canvas → the compass join + rendering.
 **Sequenced after** the template-content expansion (now complete: `mcp-server` #226 + `mcp-server-http` #227). The two were independent — the materialization path is generic, so template content needed zero visualizer work.
 
-## Problem
+## Problem (as it was before #228–#231)
+
+_Historical: the canvas has shown add-on selections since #230 and #231. The text below describes the state this plan started from._
 
 The wizard's add-on selections (`addOnsAnswers`) reach the **code view** (materialized files + notices — shipped #211–#223) but **not the architecture visualizer**. The hexagon canvas is built purely from the manifest — verified: `apps/web/features/hexagon-canvas` and `@hexagen/visualization` have **zero** add-on / `addOnsAnswers` references. So the user picks add-ons and the diagram doesn't change.
 
