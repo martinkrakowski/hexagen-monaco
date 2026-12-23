@@ -56,7 +56,10 @@ export async function assertInside(
     if (codeOf(err) === "ENOENT") return;
     throw err;
   }
-  if (!isInside(realRoot, await realExisting(to))) throw new Error(problem);
+  const real = await realExisting(to);
+  if (!isInside(realRoot, real)) {
+    throw new Error(`${problem} (links to ${real})`);
+  }
 }
 
 /** Create `dir` and its parents, after checking that it is inside `root`. */
