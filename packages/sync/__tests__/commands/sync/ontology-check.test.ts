@@ -61,6 +61,16 @@ describe("checkOntologyOutput", () => {
     ).toBeNull();
   });
 
+  it("does not read a generated file above 64 MiB", async () => {
+    await runOntologyGenerate({ root });
+    // Grown without writing the bytes.
+    await fs.truncate(at(`${OUT}/rls.sql`), 64 * 1024 * 1024 + 1);
+    const check = await checkOntologyOutput(root, manifest);
+    expect(check?.status).toBe("could-not-run");
+    expect(check?.reason).toContain("[BOUNDS_EXCEEDED]");
+    expect(check?.reason).toContain("larger than 67108864 bytes");
+  });
+
   it("calls every file missing before the first generate, and converges after it", async () => {
     const before = await checkOntologyOutput(root, manifest);
     expect(before).toEqual({

@@ -56,6 +56,13 @@ import { createPostgresTargetEmitter } from "../../core/PostgresTargetEmitter.js
 /** Chunk size for bounded reads from a pinned descriptor. */
 const READ_CHUNK_BYTES = 64 * 1024;
 
+/**
+ * Most bytes a generated file on disk may have to be compared: far above any
+ * output of a source within MAX_ONTOLOGY_SOURCE_BYTES, and the same limit
+ * `hexagen ontology generate` has for the files it replaces.
+ */
+const MAX_ONTOLOGY_OUTPUT_BYTES = 64 * 1024 * 1024;
+
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
 
@@ -78,6 +85,17 @@ function openError(
     "HOSTILE_INPUT",
     field,
     `${field} could not be opened (refusing symlinks and unreadable paths): ${detail}`,
+  );
+}
+
+/** Typed refusal for a generated file above MAX_ONTOLOGY_OUTPUT_BYTES. */
+function outputTooLarge(field: string): Result<never, OntologyCodecError> {
+  return err(
+    new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      field,
+      `on-disk target is larger than ${MAX_ONTOLOGY_OUTPUT_BYTES} bytes, the most this check reads`,
+    ),
   );
 }
 
@@ -252,6 +270,9 @@ function readTargetFilePinned(
         "on-disk target is not a regular file (refusing directories, devices, and FIFOs)",
       );
     }
+    if (targetStat.size > MAX_ONTOLOGY_OUTPUT_BYTES) {
+      return outputTooLarge(relativePath);
+    }
     let resolvedReal: string;
     try {
       resolvedReal = realpathSync(targetPath);
@@ -304,6 +325,9 @@ function readTargetFilePinned(
         if (bytesRead === 0) break;
         parts.push(chunk.subarray(0, bytesRead));
         offset += bytesRead;
+        if (offset > MAX_ONTOLOGY_OUTPUT_BYTES) {
+          return outputTooLarge(relativePath);
+        }
       }
       // Strict UTF-8 decoding: lossy `Buffer.toString("utf8")` maps invalid
       // bytes to the same U+FFFD as valid emitted content containing that

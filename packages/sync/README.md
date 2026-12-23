@@ -109,14 +109,15 @@ Exit codes: `0` done, `1` an existing file was refused, `2` could not run (no
 check after its write, or an ontology that does not validate, whose message
 carries the reason's code).
 
-With the `ontology` key, `hexagen sync --check` also compares the generated files
-with what the source generates now. A missing or changed file is drift: exit 1,
-with the files listed. An ontology that cannot be read or does not validate exits
-1 with the reason, never "converged". `--only` leaves out differences outside its
-patterns, but an ontology that cannot be checked still fails. The JSON line
-reports it under `ontology`: `status`, `files` (each with `path` and `kind`,
-`"missing"` or `"modified"`) and `reason`, or `null` when the manifest has no
-`ontology` key. These files are never counted in `pending` or `files`.
+With the `ontology` key, `hexagen sync --check` also compares the generated
+files with what the source generates now. A missing or changed file is drift:
+exit 1, with the files listed. An ontology that cannot be read or does not
+validate, or a generated file above 64 MiB, exits 1 with the reason, never
+"converged". `--only` leaves out differences outside its patterns, but an
+ontology that cannot be checked still fails. The JSON line reports it under
+`ontology`: `status`, `files` (each with `path` and `kind`, `"missing"` or
+`"modified"`) and `reason`, or `null` when the manifest has no `ontology` key.
+These files are never counted in `pending` or `files`.
 
 ### Machine-readable output
 
