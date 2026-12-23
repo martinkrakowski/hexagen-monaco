@@ -65,6 +65,7 @@ function clipText(text: string): string {
 function readFinding(
   value: unknown,
   checkoutDirs: readonly string[],
+  hide: (text: string) => string,
 ): ScanFinding | null {
   if (!isRecord(value)) return null;
   const { rule, file, specifier, message, reason, expires } = value;
@@ -75,14 +76,16 @@ function readFinding(
   const isWhole = (text: unknown): text is string =>
     typeof text === "string" &&
     text.length <= MAX_SCAN_FINDING_KEY_CHARS &&
-    !checkoutDirs.some((dir) => text.includes(dir));
+    !checkoutDirs.some((dir) => text.includes(dir)) &&
+    hide(text) === text;
 
   if (!isWhole(rule) || !isWhole(file) || !isWhole(specifier)) return null;
   if (typeof message !== "string") return null;
   if (reason !== undefined && typeof reason !== "string") return null;
   if (expires !== undefined && !isWhole(expires)) return null;
 
-  const shown = (text: string) => clipText(relativeTo(checkoutDirs, text));
+  const shown = (text: string) =>
+    clipText(hide(relativeTo(checkoutDirs, text)));
   return {
     rule,
     file,
@@ -96,12 +99,14 @@ function readFinding(
 /**
  * @param raw           the envelope's `findings` field, unvalidated
  * @param checkoutDirs  absolute paths the checkout is known by
+ * @param hide          writes the other folders of this server as "."
  * @returns `null` when the envelope carried no such field: "not reported",
  *          which is neither an empty list nor a failed one.
  */
 export function forwardScanFindings(
   raw: unknown,
   checkoutDirs: readonly string[],
+  hide: (text: string) => string = (text) => text,
 ): ScanFindings | null {
   if (raw === undefined || raw === null) return null;
   if (!isRecord(raw)) return notCollected(UNREADABLE);
@@ -126,7 +131,7 @@ export function forwardScanFindings(
   const readAll = (entries: readonly unknown[]): ScanFinding[] | null => {
     const read: ScanFinding[] = [];
     for (const entry of entries) {
-      const finding = readFinding(entry, checkoutDirs);
+      const finding = readFinding(entry, checkoutDirs, hide);
       if (finding === null) return null;
       read.push(finding);
     }
