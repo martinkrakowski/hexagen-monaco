@@ -10,14 +10,14 @@ import {
   type ModuleReference,
   type ReferenceForm,
 } from "./module-references.js";
-import { isFileUnderModule } from "./module-file-scope.js";
+import { loadLinterConfig } from "./linter-config.js";
+import { isFileUnderModule, isProjectSource } from "./module-file-scope.js";
 // Manifest validation uses the schema from @hexagen/project-configuration
 // (packages/project-configuration/src/domain/model/manifest-schema/manifest-schema.ts)
 // via mergeSplitManifest(). Do not add a local schema to this package —
 // the authoritative schema lives with the domain that owns the manifest.
 import { mergeSplitManifest } from "@hexagen/project-configuration/server";
 import type { Manifest } from "@hexagen/sync";
-import type { LinterConfig } from "./subpath-violation.js";
 import {
   describeSubpathViolation,
   isSubpathViolation,
@@ -67,11 +67,13 @@ import { loadOptionalYamlConfig } from "./optional-yaml-config.js";
 import {
   checkCrossLayerRelativeImport,
   checkNodeBuiltinInLayer,
+  checkNpmPackageInApplication,
   checkNpmPackageInDomain,
   DEFAULT_LAYER_NAMES,
   resolveFileHexagonalLayer,
 } from "./layer-purity-violation.js";
 import type { BaselineEntry, ViolationRecord } from "./ratchet-baseline.js";
+import { checkDomGlobals } from "./dom-global-violation.js";
 import { checkInPortUnknown } from "./in-port-unknown-violation.js";
 import {
   DEFAULT_BASELINE_RELATIVE_PATH,
@@ -434,10 +436,7 @@ const layoutLayers = resolveLayoutLayers(layoutConfig);
 const DOMAIN_LAYER = layoutLayers.domain;
 const APPLICATION_LAYER = layoutLayers.application;
 
-const linterConfigLoad = await loadOptionalYamlConfig<LinterConfig>(
-  LINTER_CONFIG_PATH,
-  readUtf8,
-);
+const linterConfigLoad = await loadLinterConfig(LINTER_CONFIG_PATH);
 if (linterConfigLoad.kind === "missing") {
   ruleFilesMissing.push({
     file: LINTER_CONFIG_FILE,
@@ -462,6 +461,13 @@ const ENFORCE_CONTEXT_DECLARATIONS = contextDeclarationsEnforced(linterConfig);
 
 /** Opt-in, same shape: see `import_forms` in LinterConfig. */
 const ENFORCE_IMPORT_FORMS = linterConfig.import_forms?.enforce === true;
+
+/** Opt-in, same shape: see `application_packages` in LinterConfig. */
+const ENFORCE_APPLICATION_PACKAGES =
+  linterConfig.application_packages?.enforce === true;
+
+/** Opt-in, same shape: see `domain_globals` in LinterConfig. */
+const ENFORCE_DOMAIN_GLOBALS = linterConfig.domain_globals?.enforce === true;
 
 const layoutLoad = await loadLayoutConfig(LAYOUT_PATH, readUtf8);
 let layout: LayoutConfig | undefined;
@@ -619,14 +625,14 @@ function countsAsContextExportSource(filePath: string): boolean {
  * A co-located test file — `thing.test.ts` / `thing.spec.ts` (or `.tsx`) —
  * sitting NEXT TO the code it tests, rather than under `__tests__/`.
  *
- * `node-builtin-in-layer` and `npm-package-in-domain` do not apply to such a
+ * `node-builtin-in-layer` and the two npm-package rules do not apply to such a
  * file: a unit test's `import { it } from "vitest"` and `import assert from
  * "node:assert/strict"` are the harness, not a domain dependency on I/O or a
- * third-party package. Since 0.11.0 the two rules flagged every one of them,
+ * third-party package. Since 0.11.0 the first two rules flagged every one of them,
  * so a project that keeps tests beside the code collected a finding per test
  * file — a verdict no changelog line, ADR or test ever asked for.
  *
- * The exemption is deliberately EXACTLY those two rules, and it is NOT the
+ * The exemption is deliberately EXACTLY those rules, and it is NOT the
  * `isTestDoubleOrTest` skip: that one silences every import check in the
  * file, which would also drop cross-package, layer-import and subpath
  * findings from co-located tests. A test file is still held to those.
@@ -1128,9 +1134,10 @@ function checkArchitecturalIntegrity(): {
             return;
           }
 
-          // AUD-011 hole 2, application half. (Hole 3 — npm packages — is
-          // domain-only by ADR-0054 §2c: application is the composition seam.)
-          const builtin = isColocatedTestFile(filePath)
+          // AUD-011 hole 2, application half. Hole 3 — npm packages — is
+          // opt-in here: ADR-0054 §2c leaves them to the application layer.
+          const isColocatedTest = isColocatedTestFile(filePath);
+          const builtin = isColocatedTest
             ? undefined
             : checkNodeBuiltinInLayer("application", moduleSpecifier);
           if (builtin) {
@@ -1138,6 +1145,23 @@ function checkArchitecturalIntegrity(): {
           }
 
           const sourceFile = target();
+          if (
+            ENFORCE_APPLICATION_PACKAGES &&
+            !isColocatedTest &&
+            !scopedImport &&
+            !unscopedImport &&
+            !isProjectSource(sourceFile)
+          ) {
+            const npmPackage = checkNpmPackageInApplication({
+              moduleSpecifier,
+              contextName: moduleName,
+              scope: SCOPE,
+              allowlist: linterConfig.application_package_allowlist,
+            });
+            if (npmPackage) {
+              report(applicationFinding(npmPackage.detail, npmPackage.rule));
+            }
+          }
           if (sourceFile) {
             const importPath = sourceFile.getFilePath();
             const isAllowed =
@@ -1172,6 +1196,22 @@ function checkArchitecturalIntegrity(): {
           target: () => declaration.getModuleSpecifierSourceFile(),
         }),
       );
+      if (
+        ENFORCE_DOMAIN_GLOBALS &&
+        fileLayer === "domain" &&
+        !isColocatedTestFile(filePath)
+      ) {
+        for (const { rule, specifier, detail } of checkDomGlobals(file)) {
+          errors.push(
+            record(
+              rule,
+              filePath,
+              specifier,
+              `Domain Violation in [${moduleName}]:\n  Domain file: ${path.relative(ROOT_DIR, filePath)}\n  ${detail}`,
+            ),
+          );
+        }
+      }
       const other = collectOtherReferences(file);
       other.references.forEach(checkReference);
       if (fileLayer === "domain") {
@@ -1684,7 +1724,10 @@ async function reportAndExit(
   // Never claim a check that did not run (RCA #8). The declaration rule is
   // opt-in, so it is named only when linter-config.yaml turned it on.
   logger.info(
-    "Architecture is compliant. Checked: cross-context imports (manifest depends_on + shared-kernel types + linter-config), layer rules (incl. cross-layer relative imports, node builtins in domain/application, npm packages in domain), subpath conventions, server markers, required communication, in-port unknown check" +
+    "Architecture is compliant. Checked: cross-context imports (manifest depends_on + shared-kernel types + linter-config), layer rules (incl. cross-layer relative imports, node builtins in domain/application, npm packages in domain" +
+      (ENFORCE_APPLICATION_PACKAGES ? " and application" : "") +
+      "), subpath conventions, server markers, required communication, in-port unknown check" +
+      (ENFORCE_DOMAIN_GLOBALS ? ", browser globals in domain" : "") +
       (ENFORCE_CONTEXT_DECLARATIONS
         ? ", context-declaration accuracy (declared ports/adapters name an exported symbol)."
         : "."),

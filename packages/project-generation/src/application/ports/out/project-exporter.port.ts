@@ -21,8 +21,9 @@ export interface ExportConfig {
  * `workflow-scope-missing` = GitHub rejected the commit tree because it
  * contained `.github/workflows/*` files and the OAuth token lacks the
  * `workflow` scope.
+ * `manifest-invalid` = the submitted manifest cannot be generated.
  */
-export type ExportErrorCode = "workflow-scope-missing";
+export type ExportErrorCode = "workflow-scope-missing" | "manifest-invalid";
 
 export interface ExportResult {
   success: boolean;

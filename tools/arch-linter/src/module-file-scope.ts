@@ -1,3 +1,7 @@
+import type { SourceFile } from "ts-morph";
+
+const toPosix = (filePath: string) => filePath.replace(/\\/g, "/");
+
 /**
  * Does a ts-morph source-file path live under a module's directory?
  *
@@ -24,7 +28,22 @@ export function isFileUnderModule(
   tsMorphFilePath: string,
   moduleNativePath: string,
 ): boolean {
-  const modulePosix = moduleNativePath.replace(/\\/g, "/").replace(/\/+$/, "");
-  const filePosix = tsMorphFilePath.replace(/\\/g, "/");
+  const modulePosix = toPosix(moduleNativePath).replace(/\/+$/, "");
+  const filePosix = toPosix(tsMorphFilePath);
   return filePosix === modulePosix || filePosix.startsWith(modulePosix + "/");
+}
+
+/**
+ * A source file of this project, so a specifier that resolves to it (a
+ * `tsconfig` path alias such as `@/lib/x`) names no npm package. A declaration
+ * file may only describe a package, so it does not count.
+ */
+export function isProjectSource(
+  file: Pick<SourceFile, "getFilePath" | "isDeclarationFile"> | undefined,
+): boolean {
+  return (
+    file !== undefined &&
+    !file.isDeclarationFile() &&
+    !toPosix(file.getFilePath()).includes("/node_modules/")
+  );
 }

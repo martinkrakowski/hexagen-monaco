@@ -307,6 +307,28 @@ describe("classifyRulesLoosened — allow-lists", () => {
     );
   });
 
+  it("reports an application package only where the rule runs on both sides", () => {
+    const granting = (enforce: boolean, ...names: string[]) =>
+      rules(
+        config({
+          application_packages: { enforce },
+          application_package_allowlist: [
+            { package: "billing", allowed_packages: names },
+          ],
+        }),
+      );
+    loosens(granting(true), granting(true, "zod"), [
+      "allow-list | billing | application_package_allowlist permits zod in the application layer",
+    ]);
+    assert.deepEqual(changes(granting(false), granting(false, "zod")), []);
+    // Turning the rule on with its first exceptions is a tightening.
+    assert.deepEqual(changes(granting(false), granting(true, "zod")), []);
+    assert.deepEqual(changes(rules(), granting(true, "zod")), []);
+    loosens(granting(true, "zod"), granting(false), [
+      "rule-off | npm-package-in-application | application_packages.enforce is no longer true",
+    ]);
+  });
+
   it("reports a new consumer and a new marker exclusion", () => {
     const server = (extra: Record<string, unknown>) =>
       rules(
@@ -349,6 +371,12 @@ describe("classifyRulesLoosened — rules turned off", () => {
   it("reports the other import forms no longer enforced", () => {
     loosens(rules(config({ import_forms: { enforce: true } })), rules(), [
       "rule-off | import rules on forms other than import declarations | import_forms.enforce is no longer true",
+    ]);
+  });
+
+  it("reports the browser-global rule no longer enforced", () => {
+    loosens(rules(config({ domain_globals: { enforce: true } })), rules(), [
+      "rule-off | dom-global-in-domain | domain_globals.enforce is no longer true",
     ]);
   });
 
