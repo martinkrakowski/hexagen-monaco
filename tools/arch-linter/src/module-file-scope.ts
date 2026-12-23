@@ -3,19 +3,22 @@ import type { SourceFile } from "ts-morph";
 
 const toPosix = (filePath: string) => filePath.replace(/\\/g, "/");
 
+/** Whether `target`, as written, is `root` itself or below it. */
+export function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return (
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
 /** The entries whose directory is not `rootDir` itself or below it. */
 export function moduleRootsOutside<T extends { readonly root: string }>(
   rootDir: string,
   modules: readonly T[],
 ): T[] {
-  return modules.filter(({ root }) => {
-    const relative = path.relative(rootDir, root);
-    return (
-      relative === ".." ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    );
-  });
+  return modules.filter(({ root }) => !isInside(rootDir, root));
 }
 
 /**
