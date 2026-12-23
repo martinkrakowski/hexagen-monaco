@@ -4,12 +4,17 @@
  * commitFiles (RepositoryWriter) without duplication or cross-plane imports.
  */
 
+import { branchUrlPath, describeInvalidTarget } from "./github-names.js";
+
 /**
  * Machine-readable failure classes carried alongside the HTTP status, so
  * adapters can map a failure without sentinel-substring matching on message
  * text. Currently only the workflow-scope remap (see `createTree`).
  */
-export type GitHubApiErrorCode = "workflow-scope-missing";
+export type GitHubApiErrorCode =
+  | "workflow-scope-missing"
+  | "invalid-target"
+  | "repository-not-found";
 
 export class GitHubApiError extends Error {
   constructor(
@@ -67,6 +72,17 @@ export function parseOAuthScopesHeader(
   );
 }
 
+/** `/repos/{owner}/{repo}`, refused before any request when a part is invalid. */
+function repoPath(
+  owner: string,
+  repo: string,
+  more: { branch?: string; paths?: readonly string[] } = {},
+): string {
+  const problem = describeInvalidTarget({ owner, repo, ...more });
+  if (problem) throw new GitHubApiError(400, problem, "invalid-target");
+  return `/repos/${owner}/${repo}`;
+}
+
 export class GitHubGitDataClient {
   private baseUrl = "https://api.github.com";
 
@@ -109,7 +125,7 @@ export class GitHubGitDataClient {
     const res = (await this.request(
       token,
       "POST",
-      `/repos/${owner}/${repo}/git/blobs`,
+      `${repoPath(owner, repo)}/git/blobs`,
       {
         content,
         encoding,
@@ -137,7 +153,7 @@ export class GitHubGitDataClient {
       const res = (await this.request(
         token,
         "POST",
-        `/repos/${owner}/${repo}/git/trees`,
+        `${repoPath(owner, repo, { paths: tree.map((e) => e.path) })}/git/trees`,
         body,
       )) as { sha: string };
       return res.sha;
@@ -175,7 +191,7 @@ export class GitHubGitDataClient {
     const res = (await this.request(
       token,
       "POST",
-      `/repos/${owner}/${repo}/git/commits`,
+      `${repoPath(owner, repo)}/git/commits`,
       {
         message,
         tree: treeSha,
@@ -197,7 +213,7 @@ export class GitHubGitDataClient {
     const res = (await this.request(
       token,
       "GET",
-      `/repos/${owner}/${repo}/git/commits/${commitSha}`,
+      `${repoPath(owner, repo)}/git/commits/${encodeURIComponent(commitSha)}`,
     )) as { tree?: { sha?: string } };
     return res.tree?.sha;
   }
@@ -212,7 +228,7 @@ export class GitHubGitDataClient {
       const res = (await this.request(
         token,
         "GET",
-        `/repos/${owner}/${repo}/git/ref/heads/${branch}`,
+        `${repoPath(owner, repo, { branch })}/git/ref/heads/${branchUrlPath(branch)}`,
       )) as { object?: { sha?: string } };
       return res.object?.sha ?? null;
     } catch (err) {
@@ -236,7 +252,8 @@ export class GitHubGitDataClient {
       return;
     }
     try {
-      await this.request(token, "POST", `/repos/${owner}/${repo}/git/refs`, {
+      const refs = `${repoPath(owner, repo, { branch })}/git/refs`;
+      await this.request(token, "POST", refs, {
         ref: `refs/heads/${branch}`,
         sha: commitSha,
       });
@@ -268,7 +285,7 @@ export class GitHubGitDataClient {
     await this.request(
       token,
       "PATCH",
-      `/repos/${owner}/${repo}/git/refs/heads/${branch}`,
+      `${repoPath(owner, repo, { branch })}/git/refs/heads/${branchUrlPath(branch)}`,
       {
         sha: commitSha,
         force: false,

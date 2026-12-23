@@ -106,6 +106,9 @@ export async function POST(request: NextRequest) {
         owner,
         repoName: body.repoName,
         isPrivate: body.isPrivate,
+        // A request that names an owner is a republish into a linked
+        // repository, which must never create one.
+        existingRepository: body.owner != null,
         // Defensive: ignore non-string commitMessage from untrusted bodies so a
         // malformed payload can't reach `.trim()` in the exporter.
         commitMessage:
@@ -132,6 +135,14 @@ export async function POST(request: NextRequest) {
           { error: message, code: "workflow_scope_required" },
           { status: 403 },
         );
+      }
+      if (result.error instanceof ExportError) {
+        if (result.error.code === "invalid-target") {
+          return NextResponse.json({ error: message }, { status: 400 });
+        }
+        if (result.error.code === "repository-not-found") {
+          return NextResponse.json({ error: message }, { status: 404 });
+        }
       }
       // Map a downstream GitHub auth failure (revoked/expired token → 401/403)
       // to reauth_required so the UI prompts a re-login, mirroring

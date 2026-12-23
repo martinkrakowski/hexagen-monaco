@@ -43,6 +43,37 @@ describe("POST /api/export/github", () => {
     execute.mockReset();
   });
 
+  it("asks for an existing repository only when the request names an owner", async () => {
+    execute.mockResolvedValue({ success: false, error: new Error("stop") });
+
+    await POST(post(validBody));
+    await POST(post({ ...validBody, owner: "octocat" }));
+
+    assert.deepEqual(
+      execute.mock.calls.map(
+        ([input]) => input.exportConfig.github?.existingRepository,
+      ),
+      [false, true],
+    );
+  });
+
+  it("answers 404 for a missing repository and 400 for an invalid target", async () => {
+    for (const [code, status] of [
+      ["repository-not-found", 404],
+      ["invalid-target", 400],
+    ] as const) {
+      execute.mockResolvedValue({
+        success: false,
+        error: new ExportError("nothing was published", code),
+      });
+
+      const res = await POST(post(validBody));
+
+      assert.equal(res.status, status);
+      assert.equal((await res.json()).error, "nothing was published");
+    }
+  });
+
   it("maps a workflow-scope-missing ExportError to 403 + workflow_scope_required", async () => {
     execute.mockResolvedValue({
       success: false,
