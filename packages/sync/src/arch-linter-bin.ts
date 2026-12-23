@@ -76,8 +76,8 @@ function resolveFromPackage(dir: string): string | null {
  * Windows, extensionless symlink on posix.
  *
  * Returns an absolute path, or **`null`** if no installed bin is found while
- * walking up. Callers must handle `null` explicitly —
- * path yields a generic "command not found" (exit 127), which is
+ * walking up. Callers must handle `null` explicitly — starting a
+ * non-existent path yields a generic "command not found" (exit 127), which is
  * indistinguishable from a real lint failure, so the missing-bin case is
  * reported separately ("arch-linter not installed", not "architecture invalid").
  *
@@ -85,6 +85,9 @@ function resolveFromPackage(dir: string): string | null {
  * start it, use {@link resolveArchLinterExec}, which yields a file and an
  * argument list for `execFile`.
  */
+// Kept for apps/web (project-scan workspace-root test) and the exec resolver's
+// "installed" semantics; the sync package itself starts the linter through
+// resolveArchLinterExec.
 export function resolveArchLinterBin(startDir: string): string | null {
   let dir = path.resolve(startDir);
   for (;;) {

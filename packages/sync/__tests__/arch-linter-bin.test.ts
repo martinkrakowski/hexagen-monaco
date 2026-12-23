@@ -1,4 +1,6 @@
 import { describe, it } from "vitest";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -237,6 +239,57 @@ describe("resolveArchLinterExec", () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-exec-"));
     try {
       assert.equal(resolveArchLinterExec(root), null);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("resolveToolLinterBin", () => {
+  it("returns the package's entry found above the tool's folder, not a .bin shim", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "arch-bin-"));
+    try {
+      const binDir = path.join(root, "node_modules", ".bin");
+      await fs.mkdir(binDir, { recursive: true });
+      await fs.writeFile(path.join(binDir, BIN), "");
+      const entry = await installPackage(root, "@hexagen-monaco/arch-linter", {
+        built: true,
+      });
+      const toolDir = path.join(root, "node_modules", "tool", "dist");
+
+      assert.equal(resolveToolLinterBin(toolDir), entry);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("starting a real child process without a shell", () => {
+  it("delivers every argument byte-for-byte, including a stub path with spaces, quotes, $() and backticks", async () => {
+    // Works on every platform: the stub is a .js file started through the
+    // current Node, so no shell or shim is involved.
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "arch-bin-"));
+    try {
+      const odd =
+        process.platform === "win32"
+          ? "a b $(x) `y` #"
+          : 'a b "q" $(touch pwned) `touch pwned2` ; &';
+      const dir = path.join(root, odd);
+      await fs.mkdir(dir, { recursive: true });
+      const stub = path.join(dir, "stub.js");
+      await fs.writeFile(
+        stub,
+        "process.stdout.write(JSON.stringify(process.argv.slice(2)));",
+      );
+      const wanted = [odd, "--base-ref", 'x "y" $(z) `w`'];
+      const found = archLinterExecFromBin(stub, wanted);
+      assert.notEqual(found, null);
+      const { stdout } = await promisify(execFile)(found!.file, found!.args, {
+        cwd: root,
+      });
+      assert.deepEqual(JSON.parse(stdout), wanted);
+      await assert.rejects(fs.access(path.join(root, "pwned")));
+      await assert.rejects(fs.access(path.join(root, "pwned2")));
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
