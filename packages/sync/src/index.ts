@@ -26,6 +26,7 @@ export * from "./config.js";
 export * from "./results.js";
 export * from "./types/index.js";
 export * from "./domain/index.js";
+export { findInvalidManifestNames } from "./domain/services/manifest-paths.js";
 export * from "./application/ports/out/index.js";
 export * from "./manifest-service.js";
 export { isIndexManifest, mergeSplitManifest } from "./loaders/index.js";

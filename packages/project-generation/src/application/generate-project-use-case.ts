@@ -161,7 +161,12 @@ export class GenerateProjectUseCase {
       if (!genResult.success) {
         return {
           success: false,
-          error: new Error(genResult.error.message),
+          error: new ExportError(
+            genResult.error.message,
+            genResult.error.code === "MANIFEST_INVALID"
+              ? "manifest-invalid"
+              : undefined,
+          ),
         };
       }
 

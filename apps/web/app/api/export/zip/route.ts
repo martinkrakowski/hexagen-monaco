@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { InitiateExportUseCase } from "@hexagen/project-generation";
+import {
+  ExportError,
+  InitiateExportUseCase,
+} from "@hexagen/project-generation";
 import { getGenerateProject } from "@/lib/wire.server";
 import { wizardToManifest } from "@hexagen/wizard-orchestration";
 import { readAddOnAnswers } from "@/lib/add-on-answers";
@@ -56,7 +59,13 @@ export async function POST(request: NextRequest) {
     if (!result.success) {
       return NextResponse.json(
         { error: result.error.message },
-        { status: 500 },
+        {
+          status:
+            result.error instanceof ExportError &&
+            result.error.code === "manifest-invalid"
+              ? 400
+              : 500,
+        },
       );
     }
 
