@@ -62,6 +62,8 @@ interface Harness {
   /** argv of every `hexagen-orchestration-sweep config requiredCheck` call. */
   readonly configMarkerFile: string;
   readonly stubBinDir: string;
+  /** An empty `ZDOTDIR`, so a user's `~/.zshenv` is never read. */
+  readonly zshDir: string;
   cleanup(): void;
 }
 
@@ -93,6 +95,8 @@ function makeHarness(): Harness {
 
   const stubBinDir = join(root, "bin");
   mkdirSync(stubBinDir, { recursive: true });
+  const zshDir = join(root, "zdotdir");
+  mkdirSync(zshDir, { recursive: true });
   const markerFile = join(root, "marker.log");
   const configMarkerFile = join(root, "config-marker.log");
   const stub = [
@@ -129,6 +133,7 @@ function makeHarness(): Harness {
     markerFile,
     configMarkerFile,
     stubBinDir,
+    zshDir,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
 }
@@ -145,6 +150,7 @@ const runEnv = (harness: Harness, extra: Readonly<Record<string, string>>) => {
   return {
     ...inherited,
     PATH: `${harness.stubBinDir}:${inherited.PATH ?? ""}`,
+    ZDOTDIR: harness.zshDir,
     MARKER_FILE: harness.markerFile,
     CONFIG_MARKER_FILE: harness.configMarkerFile,
     ...extra,
@@ -174,6 +180,29 @@ function configMarker(harness: Harness): string {
     ? readFileSync(harness.configMarkerFile, "utf8")
     : "";
 }
+
+describe.skipIf(!hasZsh())("merge-prs — shell startup files", () => {
+  test("a user's .zshenv that shadows the stub tools does not change which npx runs", () => {
+    const harness = makeHarness();
+    const home = mkdtempSync(join(tmpdir(), "merge-prs-home-"));
+    try {
+      const shadow = join(home, "shadow");
+      mkdirSync(shadow, { recursive: true });
+      for (const name of ["gh", "git", "npx"]) {
+        writeFileSync(join(shadow, name), "#!/bin/sh\nexit 97\n");
+        chmodSync(join(shadow, name), 0o755);
+      }
+      writeFileSync(join(home, ".zshenv"), `export PATH="${shadow}:$PATH"\n`);
+      runMergePrs(harness, ["42|wt|feat/x|RX-1|wv-2"], {
+        HOME: home,
+      });
+      expect(marker(harness)).toContain("pre-pr-check RX-1 --wave wv-2");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      harness.cleanup();
+    }
+  });
+});
 
 describe.skipIf(!hasZsh())("merge-prs — the pre-PR-review merge gate", () => {
   test("a refused lane dies before the script prints anything about the PR at all", () => {
@@ -563,6 +592,7 @@ describe.skipIf(!hasZsh())(
       readonly repoDir: string;
       readonly stubBinDir: string;
       readonly root: string;
+      readonly zshDir: string;
       cleanup(): void;
     }
 
@@ -663,6 +693,8 @@ describe.skipIf(!hasZsh())(
         'exec "$REAL_GIT" "$@"',
         "",
       ].join("\n");
+      const zshDir = join(root, "zdotdir");
+      mkdirSync(zshDir, { recursive: true });
       for (const [name, body] of [
         ["npx", npx],
         ["gh", gh],
@@ -675,6 +707,7 @@ describe.skipIf(!hasZsh())(
         repoDir,
         stubBinDir,
         root,
+        zshDir,
         cleanup: () => rmSync(root, { recursive: true, force: true }),
       };
     }
@@ -690,6 +723,7 @@ describe.skipIf(!hasZsh())(
         env: {
           ...inherited,
           PATH: `${s.stubBinDir}:${inherited.PATH ?? ""}`,
+          ZDOTDIR: s.zshDir,
           REPO_DIR: s.repoDir,
           SWEEP_BIN,
           GH_LOG: join(s.root, "gh.log"),
