@@ -7,28 +7,48 @@ name: "Publish to NPM"
 # prepare-publish-package.js, which strips workspace/private/dev fields and
 # rewrites @hexagen/* → @hexagen-monaco/*. No @hexagen/shared publish and no
 # propagation `sleep`s — the packages don't depend on each other at publish time.
+#
+# Three jobs, so that each permission exists only where it is used:
+#   build    installs, builds, tests and packs; read-only.
+#   publish  waits for approval in the npm-publish environment, then publishes
+#            the packed files. No checkout, install or cache.
+#   release  creates the GitHub Release.
+#
+# The file name must stay: npm's trusted publisher is tied to it.
+#
+# A manual run (workflow_dispatch) runs the build job only. publish and release
+# require a pushed v* tag; no input can change that.
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+# Tag runs share one group. Manual runs get their own, so they can neither
+# displace a tag run that is waiting nor wait behind one.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'publish' || format('publish-manual-{0}', github.ref) }}
+  cancel-in-progress: false
 
 jobs:
-  publish:
-    name: "Build & Publish @hexagen-monaco packages"
+  build:
+    name: "Build, test and pack"
     runs-on: ubuntu-latest
     permissions:
-      contents: write # softprops/action-gh-release creates a GitHub Release
-      id-token: write # required for OIDC Trusted Publishing + provenance
+      contents: read
+    outputs:
+      sums_sha256: ${{ steps.pack.outputs.sums_sha256 }}
     steps:
       - name: "Checkout Repository"
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      # Corepack must be enabled BEFORE setup-node: setup-node@v5's environment
-      # probe runs `yarn` (e.g. `yarn cache dir`), and the repo pins yarn@4 via
-      # packageManager — classic global yarn errors on that. Enabling Corepack
-      # first makes `yarn` resolve to the pinned yarn@4 shim during the probe.
+      # The repo pins yarn@4 via packageManager, and classic global yarn errors
+      # on that. Corepack's shim makes `yarn` resolve to the pinned version.
       - name: "Enable Corepack"
         run: corepack enable
 
@@ -39,35 +59,21 @@ jobs:
         run: corepack prepare --activate
 
       - name: "Setup Node.js"
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          # >= 22.9.0: npm 11 (Trusted Publishing) requires node ^20.17 || >=22.9.
           node-version: "22.12.0"
-          registry-url: "https://registry.npmjs.org"
+          # A release build restores no shared cache.
+          package-manager-cache: false
 
-      # OIDC Trusted Publishing requires npm >= 11.5.1; Node 22.7 ships npm 10.x.
-      # Pinned to a current stable (not @latest) so the release toolchain is
-      # deterministic; bump deliberately rather than drifting on every npm release.
-      - name: "Upgrade npm (Trusted Publishing support)"
-        run: npm install -g npm@11.16.0
-
-      # Fail fast (before the build) if the tag doesn't match what would be
-      # published, and enforce the co-release invariant (both packages share a
-      # version). GITHUB_REF_NAME is the tag, e.g. "v0.4.0".
-      - name: "Verify tag matches package versions"
-        run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          SYNC=$(node -p "require('./packages/sync/package.json').version")
-          ARCH=$(node -p "require('./tools/arch-linter/package.json').version")
-          if [[ "$SYNC" != "$ARCH" ]]; then
-            echo "::error::Co-release version mismatch: sync=$SYNC, arch-linter=$ARCH"
-            exit 1
-          fi
-          if [[ "$SYNC" != "$TAG" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME (version $TAG) does not match package version $SYNC"
-            exit 1
-          fi
-          echo "Tag and both package versions agree: $TAG"
+      # Fail fast (before the install) if the tag doesn't match what would be
+      # published or is not in origin/main, and enforce the co-release
+      # invariant (both packages share a version).
+      - name: "Verify the release ref"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: bash scripts/ci/check-release-ref.sh
 
       # Yarn 4 default httpTimeout is 60s. Public-PR hardened mode makes
       # resolution slower; a single TLS socket stall (YN0001 RequestError)
@@ -106,12 +112,10 @@ jobs:
 
       # THE RELEASE TEST GATE.
       #
-      # Until this step existed, publish.yml ran build + typecheck and then
-      # pushed two packages to the public npm registry. No test ran anywhere on
-      # the release path: sync-integrity.yml runs the suite, but only on
-      # push/pull_request to main|develop — a `v*` tag triggers neither, and a
-      # tag can be pushed at any commit. Generated customer projects consume the
-      # `hexagen` binary from that registry.
+      # sync-integrity.yml runs the suite only on push/pull_request to
+      # main|develop, which a `v*` tag does not trigger, so the release path
+      # runs it itself. Generated customer projects consume the `hexagen`
+      # binary that is published here.
       #
       # Scope is the *bundled* closure, not just the two root packages. The
       # staging script strips `workspace:` deps because tsup inlines
@@ -161,31 +165,107 @@ jobs:
             fi
           done
 
-      # Pick the npm dist-tag from the version: a pre-release (e.g. 0.4.0-rc.1,
-      # any version with a `-` identifier) publishes under `next` so it never
-      # overwrites `latest`; a stable version publishes under `latest`. Both
-      # packages share a version, so one tag covers the co-release.
-      - name: "Resolve npm dist-tag"
-        id: disttag
-        run: |
-          VERSION=$(node -p "require('./packages/sync/package.json').version")
-          if [[ "$VERSION" == *-* ]]; then TAG=next; else TAG=latest; fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Publishing $VERSION under dist-tag '$TAG'"
+      # Packs both staged folders, refuses any file publish-files.json does not
+      # allow, and hashes what the publish job will receive.
+      - name: "Pack and check the tarballs"
+        id: pack
+        run: node scripts/ci/pack-release.mjs "$RUNNER_TEMP/release" packages/sync tools/arch-linter
 
-      # No NODE_AUTH_TOKEN: auth is via OIDC Trusted Publishing. npm exchanges the
-      # workflow's id-token for a short-lived publish credential, scoped to the
-      # trusted publisher configured on each package (repo + this workflow). This
-      # also produces provenance. Requires npm >= 11.5.1 (installed above).
-      - name: "Publish @hexagen-monaco/sync"
-        run: npm publish --provenance --access public --tag "${{ steps.disttag.outputs.tag }}"
-        working-directory: packages/sync/publish
-
-      - name: "Publish @hexagen-monaco/arch-linter"
-        run: npm publish --provenance --access public --tag "${{ steps.disttag.outputs.tag }}"
-        working-directory: tools/arch-linter/publish
-
-      - name: "Create GitHub Release"
-        uses: softprops/action-gh-release@v2
+      - name: "Upload the tarballs"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          generate_release_notes: true
+          name: release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: "Publish @hexagen-monaco packages"
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      id-token: write # OIDC Trusted Publishing and provenance
+    steps:
+      # Trusted Publishing needs npm >= 11.5.1. Node 24.18.0 bundles npm
+      # 11.16.0, so nothing is installed here.
+      - name: "Setup Node.js"
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24.18.0"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: "Download the tarballs"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      # Before any downloaded script runs: SHA256SUMS must be the file the build
+      # job hashed, and every file it lists must match it.
+      - name: "Verify the downloaded files"
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sums_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          if [[ -z "$EXPECTED_SHA256" ]] || ! echo "$EXPECTED_SHA256  SHA256SUMS" | sha256sum -c -; then
+            echo "::error::SHA256SUMS is not the file the build job hashed ('$EXPECTED_SHA256')"
+            exit 1
+          fi
+          sha256sum -c SHA256SUMS
+          grep -q '  publish-tarballs.mjs$' SHA256SUMS
+          # Nothing may arrive that the sums do not cover. A line is 64 hex
+          # digits, two spaces and the name.
+          # The three patterns cover hidden names too. One that matches nothing
+          # stays literal and is skipped by the existence test.
+          for file in * .[!.]* ..?*; do
+            [[ -e "$file" || -L "$file" ]] || continue
+            [[ "$file" != *$'\n'* ]] || exit 1
+            if [[ "$file" != SHA256SUMS ]] && ! cut -c 67- SHA256SUMS | grep -qxF -- "$file"; then
+              echo "::error::Downloaded file is not listed in SHA256SUMS: $file"
+              exit 1
+            fi
+          done
+
+      # No NODE_AUTH_TOKEN: auth is via OIDC Trusted Publishing. npm exchanges
+      # the job's OIDC token for a short-lived publish credential, scoped to
+      # the trusted publisher configured on each package.
+      - name: "Publish"
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node "$RUNNER_TEMP/release/publish-tarballs.mjs" "$RUNNER_TEMP/release"
+
+  release:
+    name: "Create GitHub Release"
+    needs: publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Only "release not found" leads to a create; any other failure of the
+      # lookup fails the job.
+      - name: "Create the release unless it exists"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if found=$(gh release view "$TAG" --json tagName 2>&1); then
+            echo "Release $TAG already exists"
+            exit 0
+          fi
+          if [[ "$found" != *"release not found"* ]]; then
+            echo "$found"
+            exit 1
+          fi
+          # A version with a `-` is a pre-release and must not be marked Latest.
+          if [[ "$TAG" == *-* ]]; then
+            gh release create "$TAG" --verify-tag --generate-notes --prerelease
+          else
+            gh release create "$TAG" --verify-tag --generate-notes
+          fi
