@@ -92,9 +92,8 @@ export class ReportGovernanceAdapter implements ReportGovernancePort {
         success: true,
       };
     } catch (err) {
-      const featureId = createFeatureId(input.featureId);
       return {
-        featureId: featureIdValue(featureId),
+        featureId: String(input.featureId),
         phase: "02-implementation",
         success: false,
         error: err instanceof Error ? err.message : String(err),
@@ -130,9 +129,8 @@ export class ReportGovernanceAdapter implements ReportGovernancePort {
         logged: true,
       };
     } catch (err) {
-      const featureId = createFeatureId(input.featureId);
       return {
-        featureId: featureIdValue(featureId),
+        featureId: String(input.featureId),
         logged: false,
         error: err instanceof Error ? err.message : String(err),
       };
