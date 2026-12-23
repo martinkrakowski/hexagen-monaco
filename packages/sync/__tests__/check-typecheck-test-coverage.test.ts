@@ -67,8 +67,27 @@ describe("check-typecheck-test-coverage", () => {
       "echo ok",
       "echo tsc",
       "tsc --version",
+      "tsc --showConfig -p tsconfig.test.json",
       `${SCRIPT} || true`,
       `${SCRIPT}; exit 0`,
+    ]) {
+      const result = checkTypecheckTestCoverage(await repo({ script }));
+      assert.equal(result.code, 1, script);
+    }
+  });
+
+  it("reads the project flag as tsc does, and rejects other arguments", async () => {
+    const upper = await repo({
+      script: "tsc --Project tsconfig.test.json --noEmit",
+    });
+    assert.equal(checkTypecheckTestCoverage(upper).code, 0);
+
+    for (const script of [
+      "tsc --project=tsconfig.test.json --noEmit",
+      `${SCRIPT} --noCheck`,
+      "tsc -b tsconfig.test.json",
+      "tsc --noEmit src/index.ts",
+      "tsc -p",
     ]) {
       const result = checkTypecheckTestCoverage(await repo({ script }));
       assert.equal(result.code, 1, script);

@@ -44,6 +44,23 @@ function testFiles(dir) {
 }
 
 /**
+ * The config one `tsc` command checks, or null when its arguments are not
+ * understood. Only `--noEmit` and `-p`/`--project <file>` are: another flag
+ * can change what is checked, or whether anything is. Like `tsc`, this ignores
+ * the case of flag names.
+ */
+function configOf(args) {
+  let config = "tsconfig.json";
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i].toLowerCase();
+    if (flag === "--noemit") continue;
+    if ((flag !== "-p" && flag !== "--project") || !args[i + 1]) return null;
+    config = args[++i];
+  }
+  return config;
+}
+
+/**
  * The config files the script's `tsc` commands check, or null when the script
  * is not one whose failure fails the task. Only `&&` chains are accepted:
  * `||`, `;` and pipes can all swallow a failing `tsc`.
@@ -62,15 +79,8 @@ function checkedConfigs(script) {
     if (words[0] === "run") words.shift();
     if (words[0] === "-T") words.shift();
     if (words[0] !== "tsc") continue;
-    if (
-      words.some((w) =>
-        /^--(version|showConfig|listFilesOnly|noCheck|help|init)$/.test(w),
-      )
-    ) {
-      continue;
-    }
-    const flag = words.findIndex((w) => w === "-p" || w === "--project");
-    configs.push(flag === -1 ? "tsconfig.json" : words[flag + 1]);
+    const config = configOf(words.slice(1));
+    if (config) configs.push(config);
   }
   return configs.length > 0 ? configs : null;
 }
@@ -82,7 +92,7 @@ function includedFiles(dir, config) {
     onUnRecoverableConfigFileDiagnostic: () => {},
   };
   const parsed = ts.getParsedCommandLineOfConfigFile(
-    resolve(dir, config ?? ""),
+    resolve(dir, config),
     {},
     host,
   );
