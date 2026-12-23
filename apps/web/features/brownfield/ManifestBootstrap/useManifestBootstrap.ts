@@ -66,24 +66,37 @@ export function useManifestBootstrap(
     requestRef.current = controller;
     setSaveFailed(false);
     setState({ phase: "creating" });
-    // Covers the body as well as the headers: the signal ends both.
     const timer = setTimeout(
       () => controller.abort(),
       BOOTSTRAP_CLIENT_TIMEOUT_MS,
     );
+    // Raced as well as passed on: `fetchWithCsrf` may first wait for a token
+    // request it shares with other callers, and that one takes no signal.
+    const aborted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener(
+        "abort",
+        () => reject(controller.signal.reason),
+        { once: true },
+      );
+    });
 
     let next: ManifestBootstrapState;
     try {
-      const response = await fetchWithCsrf(BOOTSTRAP_ENDPOINT, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+      const response = await Promise.race([
+        fetchWithCsrf(BOOTSTRAP_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        }),
+        aborted,
+      ]);
       // A body that is not JSON is the same as one without the file: the
       // status still picks the copy, and a 200 becomes "unexpected response".
-      const body: unknown = await response.json().catch(() => null);
-      controller.signal.throwIfAborted();
+      const body: unknown = await Promise.race([
+        response.json().catch(() => null),
+        aborted,
+      ]);
       if (response.ok) {
         const manifestYaml = readManifestFile(body);
         next =
