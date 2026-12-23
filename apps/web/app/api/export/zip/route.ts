@@ -7,6 +7,7 @@ import { getGenerateProject } from "@/lib/wire.server";
 import { wizardToManifest } from "@hexagen/wizard-orchestration";
 import { readAddOnAnswers } from "@/lib/add-on-answers";
 import type { Manifest } from "@hexagen/sync";
+import { readGenerationBody } from "@/lib/generation-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +20,9 @@ interface ZipExportRequest {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as ZipExportRequest;
+    const read = await readGenerationBody<ZipExportRequest>(request);
+    if (!read.ok) return read.response;
+    const body = read.body;
 
     const manifest =
       body.manifest ??

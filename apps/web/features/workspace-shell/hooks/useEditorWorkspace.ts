@@ -249,6 +249,11 @@ export function useEditorWorkspace() {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
       }
+      // Another session's files must not stay on screen, or be pushed, while
+      // this one loads.
+      if (sessionIdRef.current !== sessionId) {
+        setState({ selectedFileId: null, files: new Map(), unpushed: false });
+      }
       sessionIdRef.current = sessionId;
       setNotSaving(false);
       await loadWorkspace(sessionId);

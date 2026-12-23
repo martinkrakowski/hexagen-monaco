@@ -7,6 +7,7 @@ import { getProxyRequestUseCase } from "@/lib/byok-wire.js";
 import { SSE_HEADERS } from "@/lib/sse-helpers";
 import { enforceDailyQuota } from "../../../../lib/enforce-quota";
 import { checkRateLimit } from "../../../../lib/rate-limiter";
+import { checkChatMessages } from "../../../../lib/chat-request-limits";
 import type { ChatMessage } from "@hexagen/local-llm";
 import type { ByokProvider } from "@hexagen/byok";
 
@@ -21,7 +22,6 @@ interface ByokChatBody {
   byokProvider?: string;
   provider?: string;
   model?: string;
-  apiKey?: string;
   temperature?: number;
   maxTokens?: number;
 }
@@ -93,6 +93,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const checked = checkChatMessages(body.messages);
+  if (!checked.ok) {
+    return NextResponse.json({ error: checked.error }, { status: 400 });
+  }
+
   if (isByokRequest) {
     if (!VALID_BYOK_PROVIDERS.has(body.byokProvider!)) {
       return NextResponse.json(
@@ -107,7 +112,7 @@ export async function POST(request: NextRequest) {
         ciphertext: body.byokCiphertext!,
         provider: body.byokProvider! as ByokProvider,
         payload: {
-          messages: body.messages,
+          messages: checked.messages,
           model: body.model ?? "gpt-4o-mini",
           stream: true,
           ...(body.temperature !== undefined && {
@@ -162,7 +167,7 @@ export async function POST(request: NextRequest) {
       process.env.LLM_MODEL || "gpt-4o-mini",
     );
     const stream = await port.handleRequest(
-      { messages: body.messages as ChatMessage[] },
+      { messages: checked.messages as ChatMessage[] },
       { id: userId },
     );
 

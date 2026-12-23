@@ -78,7 +78,7 @@ function GraphCanvasInner({ projectId, wizardData }: GraphCanvasWrapperProps) {
     );
   }
 
-  if (state.nodes.length === 0 && !state.isLayoutCalculating) {
+  if (state.nodes.length === 0) {
     return (
       <div className="flex items-center justify-center w-full h-full min-h-96 bg-muted/20">
         <div className="text-center text-muted-foreground">
@@ -105,7 +105,6 @@ function GraphCanvasInner({ projectId, wizardData }: GraphCanvasWrapperProps) {
         onCleanup={handleCleanup}
         canUndo={canUndo}
         canRedo={canRedo}
-        isCalculating={state.isLayoutCalculating}
       />
       <div className="flex-1 relative">
         <HexagonCanvas

@@ -49,7 +49,11 @@ export class InMemoryGitForge {
       return reply(201, { default_branch: "main" });
     }
     const rest = path.replace(/^\/repos\/[^/]+\/[^/]+/, "");
-    if (rest === "") return reply(200, { default_branch: "main" });
+    if (rest === "") {
+      return this.exists
+        ? reply(200, { default_branch: "main" })
+        : reply(404, { message: "Not Found" });
+    }
     if (rest === "/git/blobs") {
       const sha = this.nextSha("blob");
       this.blobs.set(sha, Buffer.from(body.content, "base64").toString());
