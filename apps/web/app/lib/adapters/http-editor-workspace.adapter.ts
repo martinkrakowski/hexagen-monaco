@@ -208,6 +208,9 @@ export class CachedEditorWorkspaceAdapter
     { ifMatch: number } | { createOnly: true }
   >();
 
+  /** The last user id the session gave this tab; used for writes only. */
+  private lastUserId: string | null = null;
+
   constructor(
     private readonly cache: EditorWorkspaceCachePort,
     private readonly remote: HttpEditorWorkspaceAdapter,
@@ -236,7 +239,7 @@ export class CachedEditorWorkspaceAdapter
           [resolve.promise],
           DISCARD_LOAD_WAIT_MS,
         );
-        if (!ended) return this.cache.loadWorkspace(sessionId);
+        if (!ended) return this.loadCacheChecked(sessionId);
         continue;
       }
       if (!this.discarding.has(sessionId)) break;
@@ -287,10 +290,14 @@ export class CachedEditorWorkspaceAdapter
     sessionId: string,
     epochAtStart: number,
   ): Promise<Result<PersistedEditorWorkspace | null, PersistenceError>> {
+    if (await this.cacheStampedForOther(sessionId)) {
+      return this.loadServerCopyOnly(sessionId);
+    }
     if (this.tenantIdSource() !== null) {
       return this.cache.loadWorkspace(sessionId);
     }
     const userId = await this.userIdSource();
+    if (userId !== null) this.lastUserId = userId;
     if (userId === null) {
       return this.cache.loadWorkspace(sessionId);
     }
@@ -302,7 +309,71 @@ export class CachedEditorWorkspaceAdapter
       this.logger.warn(`workspace ${sessionId} skipped: id is not a UUID`);
       return this.cache.loadWorkspace(sessionId);
     }
-    return this.loadFromRemote(sessionId, userId, epochAtStart);
+    const result = await this.loadFromRemote(sessionId, userId, epochAtStart);
+    // Asked again: the server may have refused the session during the load.
+    if (
+      result.success &&
+      result.value !== null &&
+      (await this.cacheStampedForOther(sessionId))
+    ) {
+      return this.loadServerCopyOnly(sessionId);
+    }
+    return result;
+  }
+
+  /** True when the browser copy carries an owner other than the current user. */
+  private async cacheStampedForOther(sessionId: string): Promise<boolean> {
+    const stamp = await this.cache.getLiftStamp(sessionId);
+    return stamp !== null && stamp.ownerId !== (await this.userIdSource());
+  }
+
+  /**
+   * The same for a write. The content to write is what this tab already holds,
+   * so a session that has since ended still counts as its last user.
+   */
+  private async cacheClosedToWrites(sessionId: string): Promise<boolean> {
+    const stamp = await this.cache.getLiftStamp(sessionId);
+    if (stamp === null) return false;
+    const userId = await this.userIdSource();
+    if (userId !== null) this.lastUserId = userId;
+    return stamp.ownerId !== (userId ?? this.lastUserId);
+  }
+
+  private async loadCacheChecked(
+    sessionId: string,
+  ): Promise<Result<PersistedEditorWorkspace | null, PersistenceError>> {
+    if (await this.cacheStampedForOther(sessionId)) {
+      return { success: true, value: null };
+    }
+    return this.cache.loadWorkspace(sessionId);
+  }
+
+  /**
+   * For a browser copy that is not the current user's: their server copy, or
+   * nothing. The browser copy and its stamp are neither read nor written.
+   */
+  private async loadServerCopyOnly(
+    sessionId: string,
+  ): Promise<Result<PersistedEditorWorkspace | null, PersistenceError>> {
+    const none = { success: true as const, value: null };
+    const userId = await this.userIdSource();
+    if (
+      userId === null ||
+      this.tenantIdSource() !== null ||
+      !UUID_PATTERN.test(sessionId)
+    ) {
+      return none;
+    }
+    const read = await this.remote.read(userId, sessionId);
+    if (!read.ok) {
+      if (read.reason === "unauthenticated") resetCachedUserId();
+      return none;
+    }
+    const workspace =
+      read.workspace as Partial<PersistedEditorWorkspace> | null;
+    return workspace?.schemaVersion === 1
+      ? { success: true, value: workspace as PersistedEditorWorkspace }
+      : none;
   }
 
   /** Resolves true when every promise has settled, false when `ms` passed first. */
@@ -1552,6 +1623,20 @@ export class CachedEditorWorkspaceAdapter
     const refused = this.saveRefusedByResolve(sessionId);
     if (refused !== null) return refused;
     const replacementsAtStart = this.replacements.get(sessionId) ?? 0;
+    if (await this.cacheClosedToWrites(sessionId)) {
+      return {
+        success: false,
+        error: {
+          kind: "Unknown",
+          message: `workspace ${sessionId}: the copy in this browser belongs to another sign-in; nothing was saved`,
+        },
+      };
+    }
+    // A discard or a resolve may have begun while the owner was checked.
+    if (this.discarding.has(sessionId))
+      return { success: true, value: undefined };
+    const refusedAfterCheck = this.saveRefusedByResolve(sessionId);
+    if (refusedAfterCheck !== null) return refusedAfterCheck;
     const cacheResult = await this.cache.saveWorkspace(sessionId, workspace);
     if (!cacheResult.success) return cacheResult;
 

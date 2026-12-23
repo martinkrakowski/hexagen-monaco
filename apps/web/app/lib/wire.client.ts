@@ -73,6 +73,7 @@ import {
   CachedEditorWorkspaceAdapter,
   HttpEditorWorkspaceAdapter,
 } from "./adapters/http-editor-workspace.adapter";
+import { OwnerCheckedChatPersistence } from "./adapters/owner-checked-chat-persistence.adapter";
 import type { StorageQuotaMonitor } from "@hexagen/web-driver";
 import { getStorageQuotaMonitor as createStorageQuotaMonitor } from "@hexagen/web-driver";
 import {
@@ -247,7 +248,10 @@ export const wireDependencies = (): {
   }
 
   // Chat Persistence → IndexedDB adapter
-  const chatPersistence = new IDBChatPersistenceAdapter();
+  const chatPersistence = new OwnerCheckedChatPersistence(
+    new IDBChatPersistenceAdapter(),
+    () => localSavedProjects.getCacheOwner(),
+  );
   registry.set(
     PORT_NAMES.CHAT_PERSISTENCE,
     chatPersistence satisfies ChatPersistencePort,

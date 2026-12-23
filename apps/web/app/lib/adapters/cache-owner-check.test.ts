@@ -1,0 +1,261 @@
+import { describe, it, vi, beforeEach, afterEach } from "vitest";
+import assert from "node:assert/strict";
+
+const idb = vi.hoisted(() => ({ store: new Map<string, unknown>() }));
+vi.mock("idb-keyval", () => ({
+  get: vi.fn(async (key: string) => idb.store.get(key)),
+  set: vi.fn(async (key: string, value: unknown) => {
+    idb.store.set(key, value);
+  }),
+  del: vi.fn(async (key: string) => {
+    idb.store.delete(key);
+  }),
+  update: vi.fn(async (key: string, updater: (val: unknown) => unknown) => {
+    idb.store.set(key, updater(idb.store.get(key)));
+  }),
+}));
+
+import type { ChatPersistencePort, GovernanceEntry } from "@hexagen/local-llm";
+import type { PersistedEditorWorkspace, SavedProject } from "@hexagen/shared";
+import {
+  CachedSavedProjectsAdapter,
+  HttpSavedProjectsAdapter,
+} from "./http-saved-projects.adapter";
+import {
+  CachedEditorWorkspaceAdapter,
+  HttpEditorWorkspaceAdapter,
+} from "./http-editor-workspace.adapter";
+import { IDBEditorWorkspaceAdapter } from "./idb-editor-workspace.adapter";
+import { IDBSavedProjectsAdapter } from "./idb-saved-projects.adapter";
+import { OwnerCheckedChatPersistence } from "./owner-checked-chat-persistence.adapter";
+
+const ALICE = "user-alice";
+const BOB = "user-bob";
+const ID = "11111111-1111-4111-8111-111111111111";
+
+/** Who the session names now; null is signed out or unreachable. */
+let user: string | null = ALICE;
+const userId = async () => user;
+
+beforeEach(() => {
+  idb.store.clear();
+  user = ALICE;
+});
+
+const project: SavedProject = {
+  id: ID,
+  name: "alice-shop",
+  schemaVersion: 4,
+  createdAt: 1,
+  updatedAt: 1,
+  formState: { systemName: "alice-shop" } as SavedProject["formState"],
+  manifestYaml: "system: alice-shop\n",
+};
+
+/** A server that lists Alice's project until `status` is set. */
+function projectsSetup() {
+  const server = { status: 200 };
+  const fetchImpl = (async () =>
+    server.status === 200
+      ? new Response(
+          JSON.stringify({
+            projects: [project],
+            initialized: true,
+            ownerId: ALICE,
+          }),
+        )
+      : new Response(null, { status: server.status })) as typeof fetch;
+  const cache = new IDBSavedProjectsAdapter();
+  const open = () =>
+    new CachedSavedProjectsAdapter(
+      cache,
+      new HttpSavedProjectsAdapter(fetchImpl, () => null),
+      () => null,
+      userId,
+    );
+  return { server, cache, open };
+}
+
+describe("saved projects: the cache owner is checked", () => {
+  for (const status of [401, 503]) {
+    it(`does not read another user's cache after a ${status}`, async () => {
+      const { server, open } = projectsSetup();
+      await open().loadProjects();
+      server.status = status;
+      user = status === 401 ? null : BOB;
+      const loaded = await open().loadProjects();
+      assert.equal(loaded.success, false);
+    });
+  }
+
+  it("does not change another user's cache", async () => {
+    const { server, cache, open } = projectsSetup();
+    await open().loadProjects();
+    server.status = 401;
+    user = BOB;
+    const port = open();
+    await port.saveProjects([]);
+    await port.updateProjectRecord(ID, (p) => ({ ...p, name: "bob" }));
+    await port.deleteProjectRecord(ID);
+    const kept = await cache.loadProjects();
+    assert.ok(kept.success);
+    assert.deepEqual(
+      kept.value.map((p) => p.name),
+      ["alice-shop"],
+    );
+  });
+
+  it("keeps a signed-in user's own cache readable without the server", async () => {
+    const { server, open } = projectsSetup();
+    const tab = open();
+    await tab.loadProjects();
+    server.status = 503;
+    user = null; // the session cannot be reached either
+    const sameTab = await tab.loadProjects();
+    assert.ok(sameTab.success);
+    assert.equal(sameTab.value.length, 1);
+    user = ALICE;
+    const newTab = await open().loadProjects();
+    assert.ok(newTab.success);
+    assert.equal(newTab.value.length, 1);
+  });
+});
+
+function workspace(text: string, updatedAt = 1000): PersistedEditorWorkspace {
+  return {
+    schemaVersion: 1,
+    sessionId: ID,
+    updatedAt,
+    selectedFileId: null,
+    files: { [text]: {} } as unknown as PersistedEditorWorkspace["files"],
+    unpushed: false,
+  };
+}
+
+async function workspaceSetup(status: number) {
+  const cache = new IDBEditorWorkspaceAdapter();
+  await cache.saveWorkspace(ID, workspace("alice"));
+  await cache.setLiftStamp(ID, {
+    ownerId: ALICE,
+    rev: 1,
+    syncedUpdatedAt: 1000,
+    confirmed: true,
+  });
+  const server = { status };
+  const fetchImpl = (async () =>
+    new Response(null, { status: server.status })) as typeof fetch;
+  const open = () =>
+    new CachedEditorWorkspaceAdapter(
+      cache,
+      new HttpEditorWorkspaceAdapter(fetchImpl),
+      () => null,
+      userId,
+      {
+        info: () => {},
+        warn: () => {},
+        error: () => {},
+        debug: () => {},
+        errorWithException: () => {},
+      },
+    );
+  return { cache, server, open };
+}
+
+describe("editor workspace: the cache owner is checked", () => {
+  afterEach(() => vi.useRealTimers());
+
+  for (const [who, name] of [
+    [BOB, "another user"],
+    [null, "a signed-out visitor"],
+  ] as const) {
+    it(`does not read or replace it for ${name}`, async () => {
+      const { cache, open } = await workspaceSetup(404);
+      user = who;
+      const port = open();
+      const loaded = await port.loadWorkspace(ID);
+      assert.deepEqual(loaded, { success: true, value: null });
+      const saved = await port.saveWorkspace(ID, workspace("bob", 2000));
+      assert.equal(saved.success, false);
+      const kept = await cache.loadWorkspace(ID);
+      assert.ok(kept.success);
+      assert.deepEqual(kept.value, workspace("alice"));
+    });
+  }
+
+  it("keeps the owner's own copy usable without the server", async () => {
+    const { server, open } = await workspaceSetup(503);
+    const port = open();
+    const loaded = await port.loadWorkspace(ID);
+    assert.ok(loaded.success);
+    assert.deepEqual(loaded.value, workspace("alice"));
+    // The session ends while the tab is open: what it holds is still cached.
+    server.status = 401;
+    user = null;
+    const saved = await port.saveWorkspace(ID, workspace("alice-2", 2000));
+    assert.equal(saved.success, true);
+  });
+});
+
+const entry = (id: string): GovernanceEntry =>
+  ({ id, questionLabel: id, answer: id }) as GovernanceEntry;
+
+function threadsSetup(cacheOwner: string | null = null) {
+  const threads = new Map<string, GovernanceEntry[]>();
+  const inner = {
+    loadGovernanceThread: async (key: string) => ({
+      success: true as const,
+      value: threads.get(key) ?? [],
+    }),
+    saveGovernanceThread: async (key: string, entries: GovernanceEntry[]) => {
+      threads.set(key, entries);
+      return { success: true as const, value: undefined };
+    },
+    clearGovernanceThread: async (key: string) => {
+      threads.delete(key);
+      return { success: true as const, value: undefined };
+    },
+  } as unknown as ChatPersistencePort;
+  const open = () =>
+    new OwnerCheckedChatPersistence(inner, async () => cacheOwner, userId);
+  return { threads, open };
+}
+
+async function read(port: ChatPersistencePort, key: string) {
+  const result = await port.loadGovernanceThread(key);
+  assert.ok(result.success);
+  return result.value.map((e) => e.id);
+}
+
+describe("governance threads: the cache owner is checked", () => {
+  it("does not read, replace or clear another user's thread", async () => {
+    const { threads, open } = threadsSetup();
+    await open().saveGovernanceThread("key", [entry("alice")]);
+    for (const who of [BOB, null]) {
+      user = who;
+      const port = open();
+      assert.deepEqual(await read(port, "key"), []);
+      const saved = await port.saveGovernanceThread("key", [entry("bob")]);
+      assert.equal(saved.success, false);
+      assert.equal((await port.clearGovernanceThread("key")).success, false);
+    }
+    assert.deepEqual(threads.get("key"), [entry("alice")]);
+    user = ALICE;
+    assert.deepEqual(await read(open(), "key"), ["alice"]);
+  });
+
+  it("checks an older thread against the saved-projects cache owner", async () => {
+    const { threads, open } = threadsSetup(ALICE);
+    threads.set("old", [entry("alice")]);
+    user = BOB;
+    assert.deepEqual(await read(open(), "old"), []);
+    user = ALICE;
+    assert.deepEqual(await read(open(), "old"), ["alice"]);
+  });
+
+  it("keeps a thread written with nobody signed in", async () => {
+    const { open } = threadsSetup(ALICE);
+    user = null;
+    await open().saveGovernanceThread("key", [entry("local")]);
+    assert.deepEqual(await read(open(), "key"), ["local"]);
+  });
+});

@@ -243,6 +243,7 @@ export const DATA_KEYS = [
 export const PREFERENCE_KEYS = [
   "hexagen:saved-projects-owner", // IDB: cache bookkeeping (idb-saved-projects.adapter.ts)
   "hexagen:workspace-lift", // IDB: lift stamp bookkeeping (idb-editor-workspace.adapter.ts)
+  "hexagen:governance-owner:", // IDB: cache bookkeeping (owner-checked-chat-persistence.adapter.ts)
   "hexagen:workspace-conflicts", // IDB: conflict diagnostics, counts only (idb-editor-workspace.adapter.ts)
   "hexagen:workspace-conflict-backup:", // IDB: the copy that lost a workspace conflict choice, newest three per project (idb-editor-workspace.adapter.ts)
   "hexagen:generation:", // IDB: generation-result cache (idb-generation-result.adapter.ts)
