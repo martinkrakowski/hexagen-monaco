@@ -175,6 +175,9 @@ mcp-server's homonym** to a context-specific name (e.g.
 `ManifestGenerationOrchestrationPort`) as low-priority polish. This is a rename
 within one package, not a cross-context import and not an ADR-blocking change.
 
+_2026-12-23: the rename is done; mcp-server's port is now
+`ManifestGenerationOrchestrationPort`._
+
 ### 3. Shared-kernel lift is the exception, taken only for truly generic operations
 
 A port moves into `@hexagen/shared` **only** when its operations are

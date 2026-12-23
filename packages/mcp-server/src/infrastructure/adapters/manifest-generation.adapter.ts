@@ -1,12 +1,12 @@
 import type {
-  ManifestGenerationPort,
+  ManifestGenerationOrchestrationPort,
   TopologyGenerationRequest,
   TopologyGenerationResponse,
   AdapterGenerationRequest,
   AdapterGenerationResponse,
   PipelineGenerationRequest,
   PipelineGenerationResponse,
-} from "../../application/ports/out/manifest-generation.port.js";
+} from "../../application/ports/out/manifest-generation-orchestration.port.js";
 import type { ManifestWritePort } from "../../application/ports/out/manifest-write.port.js";
 import type { EventBusPort } from "@hexagen/messaging";
 import type { BoundedContextType } from "@hexagen/shared";
@@ -71,7 +71,7 @@ async function callLLM(
   return data.choices?.[0]?.message?.content ?? "";
 }
 
-export class OpenAIManifestGenerationAdapter implements ManifestGenerationPort {
+export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrchestrationPort {
   constructor(
     private readonly config: LLMApiConfig,
     private readonly manifestWritePort?: ManifestWritePort,

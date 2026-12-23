@@ -71,7 +71,7 @@ layers:
         - GovernanceReadPort
         - ManifestDiffPort
         - ReportGovernancePort
-        - ManifestGenerationPort
+        - ManifestGenerationOrchestrationPort
   infrastructure:
     adapters:
       - MCPServerAdapter

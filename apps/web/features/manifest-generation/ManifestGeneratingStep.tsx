@@ -4,30 +4,43 @@ import { CheckCircle2 } from "lucide-react";
 import type {
   StagedPhase,
   StageProgress,
-} from "../../../app/lib/staged-generation-types";
+} from "../../app/lib/staged-generation-types";
 import type {
   StageValidationReport,
   StageRepairSummary,
-} from "../../../app/lib/useStagedGenerationStream";
-import { ThinkingBlock } from "../GenerateWithAi/ThinkingBlock";
+} from "../../app/lib/useStagedGenerationStream";
+import { ThinkingBlock } from "./GenerateWithAi/ThinkingBlock";
 import {
   ValidationFindingsPanel,
   splitReviewFindings,
-} from "../ValidationFindingsPanel";
-import { SPEC_STAGE_LABELS } from "./utils";
+} from "./ValidationFindingsPanel";
 
 interface ManifestGeneratingStepProps {
-  generationError: string | null;
+  /** Shown as a banner above the progress; omitted by a flow that has none. */
+  generationError?: string | null;
   phase: StagedPhase;
   stepDetail: string;
   stageProgress: Record<number, StageProgress>;
   verboseLog?: string[];
+  /** Overrides ThinkingBlock's built-in stage labels. */
+  stageLabels?: Partial<Record<StagedPhase, string>>;
   /** Stage-6 advisory review findings on the produced manifest. */
   validationReport?: StageValidationReport | null;
   /** Stage-7 verify-and-repair outcome, when the reviewer model ran. */
   repairSummary?: StageRepairSummary | null;
+  /** Ends the findings panel's auto-adjustment notice; see ValidationFindingsPanel. */
+  intendedItemRemedy?: string;
+  /**
+   * Whether a completed run without an error says so: the "Manifest Generated"
+   * heading and the box pointing at Next. Off where the heading stays as it is.
+   */
+  showSuccessSummary?: boolean;
 }
 
+/**
+ * Dedicated full-height generation view, shared by the "Generate with AI" and
+ * the spec import flows.
+ */
 export function ManifestGeneratingStep({
   generationError,
   phase,
@@ -36,16 +49,20 @@ export function ManifestGeneratingStep({
   verboseLog,
   validationReport,
   repairSummary,
+  stageLabels,
+  intendedItemRemedy,
+  showSuccessSummary = true,
 }: ManifestGeneratingStepProps) {
-  // Findings/notices split shared with the /stage flow's AiGeneratingStep —
-  // see ValidationFindingsPanel (extracted from here, markup unchanged).
+  // Same findings/notices split as ValidationFindingsPanel, which was
+  // extracted from here (markup unchanged).
   const { hasFindings } = splitReviewFindings(validationReport);
   // Stage-6 findings are ADVISORY: generation succeeding means the manifest is
   // produced, valid, and ready to accept. Only a real generation/accept error
   // makes this step a failure — the summary must lead with success, not with
   // findings (users read the old findings-first panel as "generated with
   // errors" and didn't realize they could proceed).
-  const isSuccess = phase === "complete" && !generationError;
+  const isSuccess =
+    showSuccessSummary && phase === "complete" && !generationError;
 
   return (
     <>
@@ -71,7 +88,7 @@ export function ManifestGeneratingStep({
             phase={phase}
             stepDetail={stepDetail}
             stageProgress={stageProgress}
-            stageLabels={SPEC_STAGE_LABELS}
+            stageLabels={stageLabels}
             verboseLog={verboseLog}
           />
         </Suspense>
@@ -98,6 +115,7 @@ export function ManifestGeneratingStep({
         <ValidationFindingsPanel
           validationReport={validationReport}
           repairSummary={repairSummary}
+          intendedItemRemedy={intendedItemRemedy}
         />
       )}
     </>

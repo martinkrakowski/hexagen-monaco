@@ -375,6 +375,9 @@ describe("ImportProjectSpecPage", () => {
     await waitFor(() =>
       assert.ok(screen.getByRole("button", { name: /next/i })),
     );
+    // This flow keeps the success summary of the shared generating step.
+    assert.ok(screen.getByRole("heading", { name: "Manifest Generated" }));
+    assert.ok(screen.getByText(/Manifest generated successfully/));
     await user.click(screen.getByRole("button", { name: /next/i }));
 
     await waitFor(() =>
@@ -404,14 +407,17 @@ describe("ImportProjectSpecPage", () => {
     });
     const encoder = new TextEncoder();
     const frames = [
-      JSON.stringify({
-        type: "manifest",
-        yaml: "bounded_contexts:\n  - name: early\n",
-        contextCount: 1,
-        portCount: 0,
-        adapterCount: 0,
-        transactionId: "",
-      }) + "\n",
+      JSON.stringify({ type: "stage-start", stage: 1 }) +
+        "\n" +
+        JSON.stringify({
+          type: "manifest",
+          yaml: "bounded_contexts:\n  - name: early\n",
+          contextCount: 1,
+          portCount: 0,
+          adapterCount: 0,
+          transactionId: "",
+        }) +
+        "\n",
       JSON.stringify({
         type: "done",
         yaml: "bounded_contexts:\n  - name: final\n",
@@ -471,6 +477,9 @@ describe("ImportProjectSpecPage", () => {
       await waitFor(() => assert.ok(screen.getByText(/validating manifest/i)));
       assert.ok(screen.getByRole("button", { name: /next/i }));
       assert.ok(screen.getByRole("button", { name: /cancel/i }));
+      // This flow passes the shared generating step its own stage labels.
+      assert.ok(screen.getAllByText("Building Domain Model").length >= 1);
+      assert.strictEqual(screen.queryByText("Extracting Domain"), null);
 
       // User clicks Next (never auto-navigated): the EARLY yaml is stored with
       // validationPending and an explicit null report — findings don't exist

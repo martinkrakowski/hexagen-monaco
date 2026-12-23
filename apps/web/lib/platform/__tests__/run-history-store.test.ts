@@ -2,7 +2,10 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 import { BACKENDS, openBackend } from "../../../test-support/platform-backends";
-import { computeCostCents } from "../run-history-store";
+import {
+  computeCostCents,
+  createRunHistoryRepository,
+} from "../run-history-store";
 
 const telemetry = {
   stage: 3,
@@ -18,13 +21,11 @@ const telemetry = {
 };
 
 /**
- * Noon UTC, `daysAgo` days back. The trend window is computed from `Date.now()`
- * inside `trend()` (run-history-store.ts:254), so a record seeded at a fixed
- * calendar date silently ages out of it: this suite pinned 2026-08-17 and began
- * failing on 2026-09-17, thirty-one days later, with no code change. Seeding
- * relative to now keeps the record inside any window these tests ask for, and
- * snapping to noon UTC keeps both records of a pair on the same UTC day so the
- * daily grouping stays a single row regardless of when the suite runs.
+ * Noon UTC, `daysAgo` days back from the real clock. These records are read
+ * through stores built by the platform store, which use `Date.now`, so they are
+ * seeded relative to now to stay inside any window a test asks for, and snapped
+ * to noon so a pair lands on one UTC day. Window edges are tested below with a
+ * fixed clock.
  */
 function noonUtcDaysAgo(daysAgo: number): number {
   const d = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
@@ -37,6 +38,10 @@ function noonUtcDaysAgo(daysAgo: number): number {
     0,
   );
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** A fixed instant, well away from a UTC day boundary. */
+const FIXED_NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
 
 describe("run history + price table", () => {
   it("computes cost-per-run from the seeded price table", () => {
@@ -251,13 +256,13 @@ describe.each(BACKENDS)("run history store (%s)", (kind) => {
   it("R4 the trend groups by UTC day, counts distinct runs, and excludes events before the window", async () => {
     const backend = await openBackend(kind);
     try {
-      const store = backend.store;
-      const runs = store.runsFor("owner-a");
-      const now = Date.now();
-      const midnight = Math.floor(now / 86_400_000) * 86_400_000;
+      const runs = createRunHistoryRepository(
+        backend.db,
+        "owner-a",
+        () => FIXED_NOW,
+      );
+      const midnight = Date.UTC(2026, 0, 15);
       const prevDay = midnight - 1;
-      const yesterday = new Date(prevDay).toISOString().slice(0, 10);
-      const today = new Date(midnight).toISOString().slice(0, 10);
 
       // Day boundary: two events same run on prevDay (distinct → 1), one on today
       await runs.record({ runId: "run-a", telemetry, now: prevDay });
@@ -270,25 +275,63 @@ describe.each(BACKENDS)("run history store (%s)", (kind) => {
 
       const trend = await runs.trend(30);
       assert.equal(trend.length, 2);
-      assert.equal(trend[0]?.day, yesterday);
-      assert.equal(trend[1]?.day, today);
+      assert.equal(trend[0]?.day, "2026-01-14");
+      assert.equal(trend[1]?.day, "2026-01-15");
       assert.equal(typeof trend[0]?.runs, "number");
       assert.equal(trend[0]?.runs, 1);
       assert.equal(typeof trend[0]?.costCents, "number");
       assert.equal(trend[0]?.costCents, 150);
+    } finally {
+      await backend.close();
+    }
+  });
 
-      // Window: trend(1) includes 23h ago, excludes 25h ago; other owner excluded
-      const runsB = store.runsFor("owner-b");
-      const h23 = now - 23 * 60 * 60 * 1000;
-      const h25 = now - 25 * 60 * 60 * 1000;
-      await runsB.record({ runId: "run-c", telemetry, now: h23 });
-      await runsB.record({ runId: "run-d", telemetry, now: h25 });
-      await store.runsFor("owner-c").record({ runId: "run-e", telemetry, now });
+  it("the trend window ends exactly `days` before the injected clock, per owner", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const runsA = createRunHistoryRepository(
+        backend.db,
+        "owner-a",
+        () => FIXED_NOW,
+      );
+      const runsB = createRunHistoryRepository(
+        backend.db,
+        "owner-b",
+        () => FIXED_NOW,
+      );
+      const edge = FIXED_NOW - DAY_MS;
+      await runsA.record({ runId: "on-edge", telemetry, now: edge });
+      await runsA.record({ runId: "outside", telemetry, now: edge - 1 });
+      await runsB.record({ runId: "other", telemetry, now: FIXED_NOW });
 
-      const recent = await runsB.trend(1);
-      assert.equal(recent.length, 1);
-      assert.equal(typeof recent[0]?.runs, "number");
-      assert.equal(recent[0]?.runs, 1);
+      const trend = await runsA.trend(1);
+      assert.deepStrictEqual(trend, [
+        { day: "2026-01-14", runs: 1, costCents: 75 },
+      ]);
+    } finally {
+      await backend.close();
+    }
+  });
+
+  it("the trend window follows Date.now when no clock is given", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const runs = createRunHistoryRepository(backend.db, "owner-a");
+      const now = Date.now();
+      await runs.record({
+        runId: "inside",
+        telemetry,
+        now: now - 23 * 60 * 60 * 1000,
+      });
+      await runs.record({
+        runId: "outside",
+        telemetry,
+        now: now - 25 * 60 * 60 * 1000,
+      });
+
+      const trend = await runs.trend(1);
+      assert.equal(trend.length, 1);
+      assert.equal(trend[0]?.runs, 1);
     } finally {
       await backend.close();
     }
