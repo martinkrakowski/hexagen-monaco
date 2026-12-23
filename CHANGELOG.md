@@ -11,7 +11,7 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
-`hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings.
+`hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings. `hexagen report` runs the same linter, so its "Drift vs baseline" section is filled in.
 
 ## 0.20.0
 

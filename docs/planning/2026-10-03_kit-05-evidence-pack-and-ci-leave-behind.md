@@ -1,7 +1,7 @@
 # Kit plan 5: evidence pack close-out and the CI leave-behind
 
 **Date:** 2026-10-03
-**Status:** plan. `evidence pack` is shipped; what remains is proving the leave-behind runs end to end in CI. Checked against `origin/main` at `951acf1d`.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #760 (lane 5A, `docs/ci/brownfield-gate-recipe.md` and `docs/ci/brownfield-gate.yml`) and #762 (lane 5B, the recipe's own steps run on a fixture repository in `packages/sync/__tests__/contract/brownfield-gate.contract.test.ts`). Nothing is left. Earlier status: plan. `evidence pack` is shipped; what remains is proving the leave-behind runs end to end in CI. Checked against `origin/main` at `951acf1d`.
 **Kernel object written:** Trace (read and bundle only). No new object.
 **Type of output:** audit, a documented recipe, and acceptance tests.
 

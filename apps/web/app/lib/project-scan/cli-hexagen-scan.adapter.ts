@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import path from "node:path";
+import { safeParseScanEnvelope, type ScanEnvelope } from "@hexagen/shared";
 import { resolveInstallationRoot } from "./workspace-root";
 import { scanWorkspaceBaseDir } from "./workspace-root";
 import { classifyScanExit } from "./classify-scan-exit";
@@ -128,10 +129,39 @@ function stdioOf(failure: ExecFailure): { stdout: string; stderr: string } {
   };
 }
 
+/** Shown when the scan ran, but what it reported cannot be read. */
+const UNREADABLE_RESULT =
+  "hexagen scan finished, but its result could not be read. This does not say whether the project passes.";
+
+/**
+ * The LAST line that starts with `{`, not the whole of stdout. `hexagen scan`
+ * prints its human next-steps first and appends the envelope, so requiring
+ * stdout to *begin* with `{` meant this never fired against the real CLI. Same
+ * shape as parseLintJson, which reads `hexagen-lint --json` this way.
+ *
+ * The CLI prints this line on success and on failure, so a missing one is as
+ * unreadable as a broken one.
+ */
+function readEnvelope(stdout: string): ScanEnvelope | "unreadable" {
+  const line = stdout
+    .split(/\r?\n/)
+    .map((candidate) => candidate.trim())
+    .filter((candidate) => candidate.startsWith("{"))
+    .at(-1);
+  if (line === undefined) return "unreadable";
+  try {
+    const parsed = safeParseScanEnvelope(JSON.parse(line));
+    return parsed.success ? parsed.data : "unreadable";
+  } catch {
+    return "unreadable";
+  }
+}
+
 async function collectArtifacts(
   root: string,
   stdout: string,
   stderr: string,
+  envelope: ScanEnvelope | null,
   hide: HideServerPaths,
 ): Promise<{
   layoutExcerpt: string | null;
@@ -144,41 +174,22 @@ async function collectArtifacts(
   let reportMarkdown: string | null = null;
   let parsedError: string | null = null;
 
-  // The LAST line that starts with `{`, not the whole of stdout. `hexagen scan`
-  // prints its human next-steps first and appends the envelope, so requiring
-  // stdout to *begin* with `{` meant this branch never fired against the real
-  // CLI. Same shape as parseLintJson, which reads `hexagen-lint --json` this way.
-  const envelopeLine = stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("{"))
-    .at(-1);
-  if (envelopeLine) {
-    try {
-      const parsed: unknown = JSON.parse(envelopeLine);
-      if (typeof parsed === "object" && parsed !== null) {
-        const rec = parsed as Record<string, unknown>;
-        if (typeof rec.layout === "string") {
-          layoutExcerpt = clip(hide(rec.layout), MAX_SCAN_LAYOUT_EXCERPT_CHARS);
-        }
-        if (
-          typeof rec.filesScanned === "number" &&
-          Number.isFinite(rec.filesScanned)
-        ) {
-          filesScanned = rec.filesScanned;
-        }
-        if (typeof rec.reportMarkdown === "string") {
-          reportMarkdown = clip(
-            hide(rec.reportMarkdown),
-            MAX_SCAN_REPORT_CHARS,
-          );
-        }
-        if (typeof rec.error === "string") {
-          parsedError = clip(hide(rec.error), MAX_SCAN_ERROR_CHARS);
-        }
-      }
-    } catch {
-      // stdout is not JSON — fall through to files / regex.
+  if (envelope !== null) {
+    if (typeof envelope.layout === "string") {
+      layoutExcerpt = clip(
+        hide(envelope.layout),
+        MAX_SCAN_LAYOUT_EXCERPT_CHARS,
+      );
+    }
+    filesScanned = envelope.filesScanned ?? null;
+    if (typeof envelope.reportMarkdown === "string") {
+      reportMarkdown = clip(
+        hide(envelope.reportMarkdown),
+        MAX_SCAN_REPORT_CHARS,
+      );
+    }
+    if (typeof envelope.error === "string") {
+      parsedError = clip(hide(envelope.error), MAX_SCAN_ERROR_CHARS);
     }
   }
 
@@ -369,9 +380,26 @@ export class CliHexagenScanAdapter {
         exitCode = failure.code ?? null;
       }
 
-      const artifacts = await collectArtifacts(dir, stdout, stderr, hide);
       const verdict = classifyScanExit(exitCode);
       const numericExit = typeof exitCode === "number" ? exitCode : null;
+      const envelope = readEnvelope(stdout);
+      if (envelope === "unreadable" && verdict !== "could-not-run") {
+        // The exit code alone is no verdict. No fallback either: files read
+        // beside a result that cannot be read would look like that result.
+        return {
+          kind: "scanned",
+          result: couldNotRun(input.projectName, numericExit, {
+            errorMessage: UNREADABLE_RESULT,
+          }),
+        };
+      }
+      const artifacts = await collectArtifacts(
+        dir,
+        stdout,
+        stderr,
+        envelope === "unreadable" ? null : envelope,
+        hide,
+      );
       const errorMessage =
         verdict === "could-not-run"
           ? artifacts.parsedError ||

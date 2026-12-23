@@ -6,7 +6,7 @@
  */
 import { describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
 import { CliHexagenScanAdapter } from "../cli-hexagen-scan.adapter";
@@ -15,7 +15,10 @@ import { removeInstalledPackages, scanChildEnv } from "../scan-child";
 // `hexagen scan` can walk up from `--root` and find hexagen-lint. Asserting
 // against the helper rather than a literal keeps this test honest about WHERE
 // staging must be, instead of pinning it to whatever it happens to be.
-import { scanWorkspaceBaseDir } from "../workspace-root";
+import {
+  resolveInstallationRoot,
+  scanWorkspaceBaseDir,
+} from "../workspace-root";
 import {
   MAX_SCAN_ERROR_CHARS,
   MAX_SCAN_REPORT_CHARS,
@@ -33,6 +36,8 @@ vi.mock("../scan-child", async (importOriginal) => {
 const ROOT = "/repo/root";
 const CLI = "/repo/packages/sync/dist/cli.js";
 const NODE = "/usr/bin/node";
+/** The smallest result line the CLI can print. */
+const RESULT_LINE = '{"schemaVersion":"1.0.0"}';
 
 async function zipBuffer(files: Record<string, string>): Promise<Buffer> {
   const zip = new JSZip();
@@ -73,7 +78,7 @@ describe("CliHexagenScanAdapter", () => {
     const zip = await zipBuffer({ "package.json": '{"name":"demo"}' });
     const inst = adapter(async (file, args, opts) => {
       seen = { file, args, cwd: opts.cwd };
-      return { stdout: "Files scanned: 1\n", stderr: "" };
+      return { stdout: `Files scanned: 1\n${RESULT_LINE}\n`, stderr: "" };
     });
 
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
@@ -153,7 +158,7 @@ describe("CliHexagenScanAdapter", () => {
         path.join(root, ".architecture", "layout.yaml"),
         "contexts:\n  demo:\n    root: packages/demo\n",
       );
-      return { stdout: "Files scanned: 4\n", stderr: "" };
+      return { stdout: `Files scanned: 4\n${RESULT_LINE}\n`, stderr: "" };
     });
 
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
@@ -168,7 +173,11 @@ describe("CliHexagenScanAdapter", () => {
   it("classifies exit 1 as violations", async () => {
     const zip = await zipBuffer({ "package.json": "{}" });
     const inst = adapter(async () => {
-      throw execFailure(1, "Layer Violation: domain imports infrastructure\n");
+      throw execFailure(
+        1,
+        "Layer Violation: domain imports infrastructure\n",
+        RESULT_LINE,
+      );
     });
 
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
@@ -287,7 +296,7 @@ describe("CliHexagenScanAdapter", () => {
         path.join(root, ".architecture", "HEXAGEN-SCAN-REPORT.md"),
         "R".repeat(MAX_SCAN_REPORT_CHARS + 4_000),
       );
-      return { stdout: "", stderr: "" };
+      return { stdout: RESULT_LINE, stderr: "" };
     });
 
     const outcome = await inst.scanZip({ zip, projectName: "Demo" });
@@ -302,6 +311,7 @@ describe("CliHexagenScanAdapter", () => {
     const zip = await zipBuffer({ "package.json": "{}" });
     const inst = adapter(async () => ({
       stdout: JSON.stringify({
+        schemaVersion: "1.0.0",
         reportMarkdown: "J".repeat(MAX_SCAN_REPORT_CHARS + 2_000),
       }),
       stderr: "",
@@ -354,6 +364,7 @@ describe("CliHexagenScanAdapter", () => {
     it("in every field of the CLI's envelope", async () => {
       const result = await scan(async (dir) => ({
         stdout: JSON.stringify({
+          schemaVersion: "1.0.0",
           layout: `# ${dir}/package.json\n`,
           reportMarkdown: `Workspace: ${dir}\nCommand failed: ${LINT} --json`,
           error: `no layers in ${dir}`,
@@ -389,6 +400,7 @@ describe("CliHexagenScanAdapter", () => {
       const before = MAX_SCAN_REPORT_CHARS - 12;
       const inEnvelope = await scan(async (dir) => ({
         stdout: JSON.stringify({
+          schemaVersion: "1.0.0",
           reportMarkdown: "R".repeat(before) + ` ${dir}`,
         }),
         stderr: "",
@@ -400,7 +412,7 @@ describe("CliHexagenScanAdapter", () => {
           path.join(dir, "hexagen-report.md"),
           "R".repeat(before) + ` ${dir}/a.ts`,
         );
-        return { stdout: "", stderr: "" };
+        return { stdout: RESULT_LINE, stderr: "" };
       });
       assert.equal(inFile.reportMarkdown, `${"R".repeat(before)} \n…`);
     });
@@ -499,5 +511,104 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
     if (outcome.kind !== "scanned") return;
     assert.equal(outcome.result.verdict, "could-not-run");
     assert.match(outcome.result.errorMessage ?? "", /Refusing to write/);
+  });
+
+  /**
+   * Runs the adapter over a CLI that leaves a layout and a report beside its
+   * output, so a fallback would show in the result.
+   */
+  async function scan(
+    stdout: string,
+    exitCode = 0,
+    stderr = "Files scanned: 7",
+  ) {
+    const zip = await zipBuffer({ "package.json": "{}" });
+    const inst = adapter(async (_f, args) => {
+      const root = args[args.indexOf("--root") + 1];
+      await mkdir(path.join(root, ".architecture"), { recursive: true });
+      await writeFile(
+        path.join(root, ".architecture", "layout.yaml"),
+        "contexts: {}\n",
+      );
+      await writeFile(path.join(root, "hexagen-report.md"), "# From a file");
+      if (exitCode !== 0) {
+        throw execFailure(exitCode, stderr, stdout);
+      }
+      return { stdout, stderr };
+    });
+    const outcome = await inst.scanZip({ zip, projectName: "Demo" });
+    assert.equal(outcome.kind, "scanned");
+    if (outcome.kind !== "scanned") throw new Error("not scanned");
+    return outcome.result;
+  }
+
+  it("shows the shared fixture as it is", async () => {
+    const text = await readFile(
+      path.join(
+        resolveInstallationRoot(),
+        "packages/shared/__tests__/fixtures/scan-envelope.v1.json",
+      ),
+      "utf8",
+    );
+    const fixture = JSON.parse(text);
+    const line = JSON.stringify({ ...fixture, addedLater: { a: 1 } });
+    assert.deepEqual(await scan(`next steps\n${line}\n`), {
+      verdict: "pass",
+      exitCode: 0,
+      projectName: "Demo",
+      layoutExcerpt: fixture.layout,
+      filesScanned: fixture.filesScanned,
+      reportMarkdown: fixture.reportMarkdown,
+      errorMessage: null,
+    });
+  });
+
+  const line = (overrides: Record<string, unknown>) =>
+    JSON.stringify({ ...envelope, ...overrides });
+  const unreadable: Array<[string, string]> = [
+    ["no version", line({ schemaVersion: undefined })],
+    ["another major", line({ schemaVersion: "2.0.0" })],
+    ["a version that is no text", line({ schemaVersion: 1 })],
+    ["a layout that is no text", line({ layout: { contexts: {} } })],
+    ["a count that is no number", line({ filesScanned: "7" })],
+    ["a negative count", line({ filesScanned: -1 })],
+    ["a count that is no integer", line({ filesScanned: 1.5 })],
+    ["a report that is no text", line({ reportMarkdown: ["# x"] })],
+    ["an error that is no text", line({ error: { message: "x" } })],
+    ["a cut-off line", line({}).slice(0, -10)],
+    ["no result line", "Architecture is compliant."],
+  ];
+  it.each(unreadable)(
+    "never calls a result it cannot read a pass: %s",
+    async (_, stdout) => {
+      for (const exitCode of [0, 1]) {
+        const result = await scan(`next steps\n${stdout}\n`, exitCode);
+        assert.deepEqual(result, {
+          verdict: "could-not-run",
+          exitCode,
+          projectName: "Demo",
+          layoutExcerpt: null,
+          filesScanned: null,
+          reportMarkdown: null,
+          errorMessage:
+            "hexagen scan finished, but its result could not be read. This does not say whether the project passes.",
+        });
+      }
+    },
+  );
+
+  it("keeps the CLI's own words when it failed and its result is unreadable", async () => {
+    const result = await scan("{ cut", 2, "Refusing to write.\n");
+    assert.equal(result.verdict, "could-not-run");
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.errorMessage, "Refusing to write.");
+  });
+
+  it("reads the files beside a result line that leaves them out", async () => {
+    const result = await scan(`${RESULT_LINE}\n`);
+    assert.equal(result.verdict, "pass");
+    assert.equal(result.layoutExcerpt, "contexts: {}\n");
+    assert.equal(result.reportMarkdown, "# From a file");
+    assert.equal(result.filesScanned, 7);
   });
 });

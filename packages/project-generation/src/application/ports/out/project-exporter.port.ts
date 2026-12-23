@@ -27,7 +27,10 @@ export type ExportErrorCode = "workflow-scope-missing";
 export interface ExportResult {
   success: boolean;
   destinationUrl: string;
-  /** Branch the project was committed to (GitHub export) — the repo's actual default branch. */
+  /**
+   * Branch the project was committed to (GitHub export): the default branch of
+   * a newly created repo, or a new branch in a repo that already existed.
+   */
   defaultBranch?: string;
   error?: string;
   /** Typed failure class accompanying `error` (see {@link ExportErrorCode}). */
