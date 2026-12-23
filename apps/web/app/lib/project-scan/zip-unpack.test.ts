@@ -1,6 +1,6 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
@@ -9,6 +9,7 @@ import {
   EmptyZipError,
   InvalidZipError,
   ZipResourceLimitError,
+  UnsupportedZipLayoutError,
   ZipSlipError,
   assertSafeZipEntry,
   isUnsafeZipEntry,
@@ -65,6 +66,42 @@ describe("unpackZipToDir", () => {
       assert.equal(
         await readFile(path.join(dir, "package.json"), "utf8"),
         '{"name":"demo"}',
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves out installed packages and git data at any depth", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "hexagen-scan-left-out-"));
+    try {
+      const buf = await zipBuffer({
+        "src/index.ts": "export {}",
+        "src/node_modules.ts": "export {}",
+        ".gitignore": "dist",
+        "node_modules/.bin/tool": "x",
+        "Node_Modules/a/index.js": "x",
+        "packages/one/node_modules/a/index.js": "x",
+        "packages\\two\\node_modules\\a.js": "x",
+        ".git/config": "x",
+        "packages/one/.git": "x",
+      });
+      const { filesWritten } = await unpackZipToDir(buf, dir);
+      assert.equal(filesWritten, 3);
+      const written = await readdir(dir, {
+        recursive: true,
+        withFileTypes: true,
+      });
+      assert.deepEqual(
+        written
+          .filter((entry) => entry.isFile())
+          .map((entry) => entry.name)
+          .sort(),
+        [".gitignore", "index.ts", "node_modules.ts"],
+      );
+      assert.deepEqual(
+        written.filter((entry) => /^(node_modules|\.git)$/i.test(entry.name)),
+        [],
       );
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -222,6 +259,54 @@ describe("unpackZipToDir", () => {
 
       // Nothing may reach disk.
       await assert.rejects(() => readFile(path.join(dir, "bomb.txt")));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("unpackZipToDir folder layout", () => {
+  const layout = (prefix: string): Record<string, string> => ({
+    [`${prefix}HEAD`]: "ref: refs/heads/main\n",
+    [`${prefix}config`]: "[marker]\n\tvalue = harmless\n",
+    [`${prefix}objects/marker`]: "marker",
+    [`${prefix}refs/marker`]: "marker",
+  });
+
+  const refused: Array<[string, Record<string, string>]> = [
+    ["at the root", layout("")],
+    ["in a nested folder", layout("project/vendor/")],
+    ["with other letter case", { head: "x", "Objects/a": "x", "REFS/b": "x" }],
+    ["with a commondir file", { HEAD: "x", commondir: "elsewhere" }],
+  ];
+
+  for (const [label, files] of refused) {
+    it(`rejects an unsupported folder layout ${label}, writing nothing`, async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "hexagen-scan-layout-"));
+      try {
+        const buf = await zipBuffer({ "package.json": "{}", ...files });
+        await assert.rejects(
+          () => unpackZipToDir(buf, dir),
+          UnsupportedZipLayoutError,
+        );
+        assert.deepEqual(await readdir(dir), []);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("accepts a project that only shares some of those names", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "hexagen-scan-layout-"));
+    try {
+      const buf = await zipBuffer({
+        HEAD: "a header partial",
+        config: "x",
+        "objects/user.ts": "x",
+        "src/refs/index.ts": "x",
+      });
+      const { filesWritten } = await unpackZipToDir(buf, dir);
+      assert.equal(filesWritten, 4);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

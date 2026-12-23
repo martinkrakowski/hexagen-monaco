@@ -36,6 +36,7 @@
  */
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -114,19 +115,22 @@ if (failures.length > 0) {
 // ---------------------------------------------------------------------------
 // End-to-end: run the packaged binary against a throwaway project.
 //
-// The linter is reached the way the container reaches it -- a package link at
-// the node_modules shape resolveArchLinterBin walks up to -- rather than by
-// pointing the CLI straight at a path, so this exercises resolution and not
-// just executability.
+// The tree is copied out of the checkout, and the linter is reached the way the
+// container reaches it -- a package link under the application root -- rather
+// than by pointing the CLI straight at a path, so this exercises resolution and
+// not just executability.
 console.log("\n3. Running the packaged CLI against a throwaway project");
 const base = mkdtempSync(path.join(tmpdir(), "hexagen-standalone-smoke-"));
 let exitCode = 0;
 try {
+  const app = path.join(base, "app");
+  cpSync(standalone, app, { recursive: true, verbatimSymlinks: true });
   if (haveLint) {
-    const linkDir = path.join(base, "node_modules", "@hexagen");
+    const linkDir = path.join(app, "node_modules", "@hexagen");
     mkdirSync(linkDir, { recursive: true });
+    rmSync(path.join(linkDir, "arch-linter"), { recursive: true, force: true });
     symlinkSync(
-      path.join(standalone, "tools/arch-linter"),
+      path.join("..", "..", "tools", "arch-linter"),
       path.join(linkDir, "arch-linter"),
       "dir",
     );
@@ -157,7 +161,7 @@ try {
   const stdout = execFileSync(
     process.execPath,
     [
-      path.join(standalone, "packages/sync/dist/cli.js"),
+      path.join(app, "packages/sync/dist/cli.js"),
       "scan",
       "--yes",
       "--root",
@@ -187,7 +191,7 @@ try {
     // nothing else in CI would notice it.
     throw new Error(
       `the packaged CLI ran but collected no findings (${findings.failureReason ?? "no reason given"}). ` +
-        "The binaries ship but the linter is not resolvable from the scanned tree.",
+        "The binaries ship but the linter is not resolvable from the CLI.",
     );
   }
   console.log("\nPASSED — the packaged artifact scans and collects findings.");
