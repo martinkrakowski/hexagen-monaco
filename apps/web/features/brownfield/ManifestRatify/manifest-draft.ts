@@ -169,6 +169,8 @@ export const MANIFEST_LIMITS = {
   contextNameChars: 100,
   descriptionChars: 1_000,
   contexts: 200,
+  /** The whole request, as UTF-8 JSON. Many edges reach it before the rest. */
+  requestBytes: 256 * 1024,
 } as const;
 
 /** C0 controls and DEL. A pasted tab is the usual way one gets in. */
@@ -303,6 +305,19 @@ export function validateManifestDraft(
       id: "contexts-too-many",
       field: "contexts",
       message: `${included.length} contexts are included and at most ${MANIFEST_LIMITS.contexts} can be written from here. Untick some, or run hexagen bootstrap in your repository.`,
+    });
+  }
+
+  // Measured on exactly what the report screen sends. Every single value can be
+  // within its bound while the request as a whole is not.
+  const requestBytes = new TextEncoder().encode(
+    JSON.stringify(toRatificationPayload(draft)),
+  ).length;
+  if (requestBytes > MANIFEST_LIMITS.requestBytes) {
+    problems.push({
+      id: "request-too-large",
+      field: "contexts",
+      message: `These answers add up to ${Math.ceil(requestBytes / 1024)} KB and at most ${MANIFEST_LIMITS.requestBytes / 1024} KB can be written from here. Shorten descriptions, remove dependencies or untick contexts, or run hexagen bootstrap in your repository.`,
     });
   }
 

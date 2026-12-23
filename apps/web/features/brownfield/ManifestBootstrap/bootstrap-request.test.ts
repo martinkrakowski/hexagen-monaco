@@ -235,6 +235,75 @@ describe("the ratified payload against the real route", () => {
   );
 });
 
+describe("the size of the whole request", () => {
+  const bytesOf = (draft: BrownfieldManifestDraft) =>
+    new TextEncoder().encode(JSON.stringify(toRatificationPayload(draft)))
+      .length;
+
+  const problemIdsOf = (draft: BrownfieldManifestDraft) =>
+    validateManifestDraft(draft).map((problem) => problem.id);
+
+  /** Every context depends on every other: each value is within its bound. */
+  function denselyConnected(count: number): BrownfieldManifestDraft {
+    const names = Array.from({ length: count }, (_, index) => `ctx-${index}`);
+    return draftOf({
+      contexts: names.map((name) => ({
+        name,
+        include: true,
+        type: "core",
+        description: "",
+        dependsOn: names.filter((other) => other !== name),
+      })),
+    });
+  }
+
+  /** The same draft, topped up with description text to an exact size. */
+  function sizedTo(bytes: number): BrownfieldManifestDraft {
+    const draft = denselyConnected(150);
+    let missing = bytes - bytesOf(draft);
+    const contexts = draft.contexts.map((context) => {
+      const length = Math.min(missing, MANIFEST_LIMITS.descriptionChars);
+      missing -= length;
+      return { ...context, description: "d".repeat(length) };
+    });
+    return { ...draft, contexts };
+  }
+
+  it("both S4 and the route accept a request of exactly the limit", async () => {
+    const draft = sizedTo(MANIFEST_LIMITS.requestBytes);
+    expect(bytesOf(draft)).toBe(MANIFEST_LIMITS.requestBytes);
+    expect(validateManifestDraft(draft)).toEqual([]);
+    expect((await post(toRatificationPayload(draft))).status).toBe(200);
+  });
+
+  it("both S4 and the route refuse one byte more, S4 first", async () => {
+    const draft = sizedTo(MANIFEST_LIMITS.requestBytes + 1);
+    expect(problemIdsOf(draft)).toEqual(["request-too-large"]);
+    expect((await post(toRatificationPayload(draft))).status).toBe(413);
+  });
+
+  it("S4 refuses a draft whose edges alone exceed the limit", async () => {
+    const draft = denselyConnected(MANIFEST_LIMITS.contexts);
+    expect(problemIdsOf(draft)).toEqual(["request-too-large"]);
+    expect((await post(toRatificationPayload(draft))).status).toBe(413);
+  });
+
+  it("counts bytes, not characters", () => {
+    const draft = denselyConnected(100);
+    const wide = {
+      ...draft,
+      contexts: draft.contexts.map((context) => ({
+        ...context,
+        description: "é".repeat(MANIFEST_LIMITS.descriptionChars),
+      })),
+    };
+    expect(JSON.stringify(toRatificationPayload(wide)).length).toBeLessThan(
+      MANIFEST_LIMITS.requestBytes,
+    );
+    expect(problemIdsOf(wide)).toEqual(["request-too-large"]);
+  });
+});
+
 describe("readManifestFile", () => {
   it("takes manifest.yaml and not the baseline beside it", () => {
     expect(
