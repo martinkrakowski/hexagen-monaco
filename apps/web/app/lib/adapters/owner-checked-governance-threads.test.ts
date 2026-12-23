@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GovernanceEntry } from "@hexagen/local-llm";
 import type { LoggerPort, Result } from "@hexagen/shared";
 import { ownerCheckedGovernanceThreads } from "./owner-checked-governance-threads";
-import { HttpOwnerDocumentAdapter } from "./http-owner-document.adapter";
+import {
+  HttpOwnerDocumentAdapter,
+  resetCachedUserId,
+} from "./http-owner-document.adapter";
 import { FakeOwnerDocumentsServer } from "../../../test-support/fake-owner-documents-server";
 import {
   FakeGovernanceStamps,
@@ -44,11 +47,12 @@ let stamps: FakeGovernanceStamps;
 let server: FakeOwnerDocumentsServer;
 let user: string | null;
 let tenant: string | null;
+let firstOwner: string | null;
 
 const openPage = () =>
   ownerCheckedGovernanceThreads({
     browser: cache,
-    fallbackOwner: async () => null,
+    fallbackOwner: async () => firstOwner,
     stamps,
     documents: new HttpOwnerDocumentAdapter(
       "governance",
@@ -94,6 +98,7 @@ beforeEach(() => {
   server = new FakeOwnerDocumentsServer("governance");
   user = "alice";
   tenant = null;
+  firstOwner = null;
 });
 
 describe("governance threads: each sign-in sees its own", () => {
@@ -217,6 +222,54 @@ describe("governance threads: a discard and a lost session", () => {
     ]);
     await settle(next);
     expect(server.docs.size).toBe(1);
+  });
+});
+
+describe("governance threads: a sign-in in another tab", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetCachedUserId();
+  });
+
+  it("leaves the first user's copies when the second discards in an idle tab", async () => {
+    resetCachedUserId();
+    vi.stubGlobal("fetch", async () => Response.json({ user: { sub: user } }));
+    server.put("alice", KEY, payload([entry("a")]), PROJECT);
+    // No session source given: the page asks as the application does.
+    const idle = ownerCheckedGovernanceThreads({
+      browser: cache,
+      fallbackOwner: async () => null,
+      stamps,
+      documents: new HttpOwnerDocumentAdapter(
+        "governance",
+        (input, init) => server.fetch(input, init),
+        1_000,
+        true,
+      ),
+      logger,
+      tenantIdSource: () => null,
+    });
+    await idle.loadGovernanceThread(KEY);
+    server.before = () => new Response(null, { status: 503 });
+    await idle.saveGovernanceThread(KEY, [entry("a"), entry("unsent")]);
+    await settle(idle);
+    server.before = () => {};
+    user = "bob";
+
+    await idle.purgeProjectData(PROJECT);
+
+    expect(cache.threads.get(KEY)).toEqual([entry("a"), entry("unsent")]);
+    expect(stamps.stamps.get(KEY)?.discarded).toBeUndefined();
+  });
+
+  it("keeps a thread with no owner record that counts as the first owner's", async () => {
+    idb.store.set(`hexagen:governance:${KEY}`, [entry("old")]);
+    cache.threads.set(KEY, [entry("old")]);
+    firstOwner = "alice";
+    user = "bob";
+
+    await openPage().purgeProjectData(PROJECT);
+    expect(cache.threads.get(KEY)).toEqual([entry("old")]);
   });
 });
 

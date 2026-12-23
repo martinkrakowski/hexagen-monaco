@@ -6,9 +6,15 @@ import type {
 } from "@hexagen/local-llm";
 import type { Result } from "@hexagen/shared";
 import { UNCONFIRMED_OWNER_MESSAGE } from "../unconfirmed-owner";
-import { defaultUserIdSource } from "./http-owner-document.adapter";
+import {
+  REMOTE_REQUEST_TIMEOUT_MS,
+  defaultUserIdSource,
+  resetCachedUserId,
+} from "./http-owner-document.adapter";
 
 const THREAD_OWNER_PREFIX = "hexagen:governance-owner:";
+/** The browser adapter's key prefix for a stored thread. */
+const STORED_THREAD_PREFIX = "hexagen:governance:";
 /** Recorded for a thread written with nobody signed in. */
 const NO_OWNER = "";
 
@@ -54,7 +60,8 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
 
   async purgeProjectData(projectId: string): Promise<Result<void>> {
     try {
-      const kept = await this.threadsOfOthers(projectId);
+      const userId = await this.confirmedUser();
+      const kept = await this.threadsOfOthers(projectId, userId);
       const purged = await this.inner.purgeProjectData(projectId);
       for (const [contextKey, entries] of kept) {
         const back = await this.inner.saveGovernanceThread(contextKey, entries);
@@ -147,17 +154,44 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
     );
   }
 
-  /** The project's stored threads that are recorded for someone else. */
+  /**
+   * Asks the session again before something is removed: the remembered id is
+   * out of date once another tab has signed in someone else. Null when the
+   * session does not say in time.
+   */
+  private async confirmedUser(): Promise<string | null> {
+    resetCachedUserId();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), REMOTE_REQUEST_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([this.currentUser(), timedOut]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The project's stored threads that are not this user's to remove, with or
+   * without an owner record.
+   */
   private async threadsOfOthers(
     projectId: string,
+    userId: string | null,
   ): Promise<[string, GovernanceEntry[]][]> {
-    const prefix = `${THREAD_OWNER_PREFIX}${projectId}-`;
-    const found: [string, GovernanceEntry[]][] = [];
+    const contextKeys = new Set<string>();
     for (const key of await keys()) {
-      if (typeof key !== "string" || !key.startsWith(prefix)) continue;
-      const owner = await get<string>(key);
-      if (owner === NO_OWNER || owner === (await this.writer())) continue;
-      const contextKey = key.slice(THREAD_OWNER_PREFIX.length);
+      if (typeof key !== "string") continue;
+      for (const prefix of [THREAD_OWNER_PREFIX, STORED_THREAD_PREFIX]) {
+        if (key.startsWith(`${prefix}${projectId}-`)) {
+          contextKeys.add(key.slice(prefix.length));
+        }
+      }
+    }
+    const found: [string, GovernanceEntry[]][] = [];
+    for (const contextKey of contextKeys) {
+      if (await this.isOpenTo(contextKey, userId)) continue;
       const stored = await this.inner.loadGovernanceThread(contextKey);
       // Not purging is better than purging what cannot be put back.
       if (!stored.success) throw stored.error;
