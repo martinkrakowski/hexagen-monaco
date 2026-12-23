@@ -8,6 +8,7 @@ import { GovernanceAssistantPanel } from "./GovernanceAssistantPanel";
 import { ArchitectureModificationPanel } from "./architecture-modification";
 import { useWizardData } from "../workspace-shell/contexts/WizardLifecycleContext";
 import { useActiveWorkspace } from "@/contexts/ActiveWorkspaceContext";
+import { ARCHITECTURE_EDIT_ENABLED } from "@/lib/architecture-edit";
 
 type PanelMode = "qa" | "modify";
 
@@ -48,7 +49,9 @@ export const GovernancePanelWrapper = React.memo(
           >
             <Tabs.List>
               <Tabs.Trigger value="qa">Q&A</Tabs.Trigger>
-              <Tabs.Trigger value="modify">Modify</Tabs.Trigger>
+              {ARCHITECTURE_EDIT_ENABLED && (
+                <Tabs.Trigger value="modify">Modify</Tabs.Trigger>
+              )}
             </Tabs.List>
 
             <Tabs.Content value="qa" className="flex-1 overflow-hidden">
@@ -63,9 +66,11 @@ export const GovernancePanelWrapper = React.memo(
               />
             </Tabs.Content>
 
-            <Tabs.Content value="modify" className="flex-1 overflow-hidden">
-              <ArchitectureModificationPanel />
-            </Tabs.Content>
+            {ARCHITECTURE_EDIT_ENABLED && (
+              <Tabs.Content value="modify" className="flex-1 overflow-hidden">
+                <ArchitectureModificationPanel />
+              </Tabs.Content>
+            )}
           </Tabs.Root>
         </div>
       </ErrorBoundary>
