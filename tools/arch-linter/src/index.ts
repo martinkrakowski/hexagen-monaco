@@ -198,3 +198,10 @@ export {
   isInPortFile,
   checkInPortUnknown,
 } from "./in-port-unknown-violation.js";
+
+export type { DomGlobalViolation } from "./dom-global-violation.js";
+export {
+  DOM_GLOBALS,
+  DOM_GLOBAL_RULE,
+  checkDomGlobals,
+} from "./dom-global-violation.js";

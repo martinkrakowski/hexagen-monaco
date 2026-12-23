@@ -73,6 +73,7 @@ import {
   resolveFileHexagonalLayer,
 } from "./layer-purity-violation.js";
 import type { BaselineEntry, ViolationRecord } from "./ratchet-baseline.js";
+import { checkDomGlobals } from "./dom-global-violation.js";
 import { checkInPortUnknown } from "./in-port-unknown-violation.js";
 import {
   DEFAULT_BASELINE_RELATIVE_PATH,
@@ -467,6 +468,9 @@ const ENFORCE_IMPORT_FORMS = linterConfig.import_forms?.enforce === true;
 /** Opt-in, same shape: see `application_packages` in LinterConfig. */
 const ENFORCE_APPLICATION_PACKAGES =
   linterConfig.application_packages?.enforce === true;
+
+/** Opt-in, same shape: see `domain_globals` in LinterConfig. */
+const ENFORCE_DOMAIN_GLOBALS = linterConfig.domain_globals?.enforce === true;
 
 const layoutLoad = await loadLayoutConfig(LAYOUT_PATH, readUtf8);
 let layout: LayoutConfig | undefined;
@@ -1208,6 +1212,22 @@ function checkArchitecturalIntegrity(): {
           target: () => declaration.getModuleSpecifierSourceFile(),
         }),
       );
+      if (
+        ENFORCE_DOMAIN_GLOBALS &&
+        fileLayer === "domain" &&
+        !isColocatedTestFile(filePath)
+      ) {
+        for (const { rule, specifier, detail } of checkDomGlobals(file)) {
+          errors.push(
+            record(
+              rule,
+              filePath,
+              specifier,
+              `Domain Violation in [${moduleName}]:\n  Domain file: ${path.relative(ROOT_DIR, filePath)}\n  ${detail}`,
+            ),
+          );
+        }
+      }
       const other = collectOtherReferences(file);
       other.references.forEach(checkReference);
       if (fileLayer === "domain") {
@@ -1723,6 +1743,7 @@ async function reportAndExit(
     "Architecture is compliant. Checked: cross-context imports (manifest depends_on + shared-kernel types + linter-config), layer rules (incl. cross-layer relative imports, node builtins in domain/application, npm packages in domain" +
       (ENFORCE_APPLICATION_PACKAGES ? " and application" : "") +
       "), subpath conventions, server markers, required communication, in-port unknown check" +
+      (ENFORCE_DOMAIN_GLOBALS ? ", browser globals in domain" : "") +
       (ENFORCE_CONTEXT_DECLARATIONS
         ? ", context-declaration accuracy (declared ports/adapters name an exported symbol)."
         : "."),

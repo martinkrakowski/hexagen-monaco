@@ -342,6 +342,27 @@ type-only import counts, as it does in the domain. An alias from `tsconfig`
 on a re-export, a dynamic import or another [import form](#import-forms) is a
 warning unless `import_forms.enforce` is on too.
 
+### Browser globals in the domain
+
+`dom-global-in-domain` is **opt-in**:
+
+```yaml
+domain_globals:
+  enforce: true
+```
+
+It reports `window`, `document`, `localStorage`, `sessionStorage`, `navigator`,
+`indexedDB`, `XMLHttpRequest` and `location` used as a value in a `domain/` file,
+once per name and file. `typeof window === "undefined"`, `globalThis.document`,
+`globalThis["document"]` and `const { document } = globalThis` are uses. A name the
+file binds itself (a variable, a parameter, an import), a property called
+`location`, a type, a comment and a string are not; `declare const window` binds
+nothing. The project's `lib` setting makes no difference. `*.test.*` and `*.spec.*`
+files are exempt. There is no allow-list; existing uses go into the baseline.
+
+Not read: a global reached through another name for the global object, such as
+`self`, or a variable that holds `globalThis`.
+
 ### The ratchet baseline
 
 An existing project rarely starts clean, so the linter fails only on violations
