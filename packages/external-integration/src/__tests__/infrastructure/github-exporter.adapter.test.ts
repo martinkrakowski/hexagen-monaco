@@ -415,6 +415,33 @@ describe("GitHubExporterAdapter", () => {
     assert.match(result.warnings?.[0] ?? "", new RegExp(published));
   });
 
+  it("creates no tree, commit or ref when the files of an existing repo cannot be read", async () => {
+    const mock = installFetchMock([
+      route("GET", "/user", 200, { login: "octocat" }),
+      route("POST", "/user/repos", 422, {
+        errors: [{ message: "name already exists on this account" }],
+      }),
+      route("GET", "/repos/octocat/hexagen-app", 200, {
+        default_branch: "main",
+      }),
+      route("POST", "/git/blobs", 201, { sha: "blob1" }),
+      route("POST", "/git/blobs", 201, { sha: "blob2" }),
+      route("GET", "/git/ref/heads/main", 200, {
+        object: { sha: "prior-head" },
+      }),
+      route("GET", "/git/commits/prior-head", 200, {}),
+    ]);
+    restore = mock.restore;
+
+    const result = await new GitHubExporterAdapter().export(
+      sourceDir,
+      githubConfig(),
+    );
+
+    assert.strictEqual(result.success, false);
+    assert.match(result.error ?? "", /Could not read the files/);
+  });
+
   it("publishes a repo it has just created to the default branch", async () => {
     const forge = new InMemoryGitForge();
     const original = globalThis.fetch;

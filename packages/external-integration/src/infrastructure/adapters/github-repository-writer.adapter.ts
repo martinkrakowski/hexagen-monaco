@@ -60,12 +60,25 @@ export class GitHubRepositoryWriterAdapter implements RepositoryWriterPort {
         }
       }
 
-      // 1. Get current head for parent + base tree
+      // 1. Get current head for parent + base tree. The files are only the
+      // edited ones, so there must be a branch to add them to.
       const headSha = await client.getBranchHeadSha(token, owner, repo, branch);
-      const baseTreeSha = headSha
-        ? await client.getCommitTreeSha(token, owner, repo, headSha)
-        : undefined;
-      if (headSha && !baseTreeSha) {
+      if (!headSha) {
+        return {
+          success: false,
+          error: {
+            code: "conflict",
+            message: `The branch '${branch}' no longer exists, publish again.`,
+          },
+        };
+      }
+      const baseTreeSha = await client.getCommitTreeSha(
+        token,
+        owner,
+        repo,
+        headSha,
+      );
+      if (!baseTreeSha) {
         return {
           success: false,
           error: {
@@ -94,7 +107,7 @@ export class GitHubRepositoryWriterAdapter implements RepositoryWriterPort {
         });
       }
 
-      // 3. Create tree (base on current if any, override the paths)
+      // 3. Create tree (base on current, override the paths)
       const newTreeSha = await client.createTree(
         token,
         owner,
@@ -104,7 +117,6 @@ export class GitHubRepositoryWriterAdapter implements RepositoryWriterPort {
       );
 
       // 4. Create commit
-      const parents = headSha ? [headSha] : [];
       const commitMessage = message || "Update from editor";
       const newCommitSha = await client.createCommit(
         token,
@@ -112,18 +124,11 @@ export class GitHubRepositoryWriterAdapter implements RepositoryWriterPort {
         repo,
         newTreeSha,
         commitMessage,
-        parents,
+        [headSha],
       );
 
       // 5. Fast-forward ref
-      await client.upsertRef(
-        token,
-        owner,
-        repo,
-        branch,
-        newCommitSha,
-        headSha !== null,
-      );
+      await client.upsertRef(token, owner, repo, branch, newCommitSha, true);
 
       const commitUrl = `https://github.com/${owner}/${repo}/commit/${newCommitSha}`;
       return {

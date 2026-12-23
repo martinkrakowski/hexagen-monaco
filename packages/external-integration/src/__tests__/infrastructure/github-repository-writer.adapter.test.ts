@@ -128,13 +128,9 @@ describe("GitHubRepositoryWriterAdapter", () => {
     assert.deepStrictEqual(patch?.body, { sha: "newcommit1", force: false });
   });
 
-  it("creates a parentless commit + POST ref when the branch does not exist yet", async () => {
+  it("writes nothing and asks to publish again when the branch does not exist", async () => {
     const mock = installFetchMock([
       route("GET", "/git/ref/heads/main", 404, { message: "Not Found" }),
-      route("POST", "/git/blobs", 201, { sha: "blob1" }),
-      route("POST", "/git/trees", 201, { sha: "tree1" }),
-      route("POST", "/git/commits", 201, { sha: "newcommit2" }),
-      route("POST", "/git/refs", 201, { ref: "refs/heads/main" }),
     ]);
     restore = mock.restore;
 
@@ -145,22 +141,12 @@ describe("GitHubRepositoryWriterAdapter", () => {
       "ghp_test",
     );
 
-    assert.strictEqual(result.success, true);
-    // No base_tree probe and no base_tree on the tree for a fresh branch.
-    assert.ok(
-      !mock.calls.some(
-        (c) => c.method === "GET" && c.path.includes("/git/commits/"),
-      ),
-      "should not fetch a base tree when the branch is absent",
-    );
-    const tree = mock.calls.find((c) => c.path.endsWith("/git/trees"));
-    assert.ok(!("base_tree" in (tree!.body as Record<string, unknown>)));
-    const commit = mock.calls.find((c) => c.path.endsWith("/git/commits"));
-    assert.ok(!("parents" in (commit!.body as Record<string, unknown>)));
-    assert.ok(
-      !mock.calls.some((c) => c.method === "PATCH"),
-      "must POST (not PATCH) a ref that does not exist",
-    );
+    assert.strictEqual(result.success, false);
+    if (!result.success) {
+      assert.strictEqual(result.error.code, "conflict");
+      assert.match(result.error.message, /no longer exists, publish again/);
+    }
+    assert.ok(!mock.calls.some((c) => c.method !== "GET"));
   });
 
   it("writes nothing when the files of the branch head cannot be read", async () => {
