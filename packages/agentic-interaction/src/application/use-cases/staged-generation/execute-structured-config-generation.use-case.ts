@@ -11,7 +11,7 @@ import type {
   ContextPorts,
   AdapterBindings,
 } from "../../../domain/value-objects/pipeline-state";
-import { normalizeContextName, normalizePortName } from "../../../domain/index";
+import { normalizeContextName } from "../../../domain/index";
 import { synthesizeMissingRepositoryPorts } from "../../../domain/manifest/synthesize-repository-ports";
 import {
   buildPortAdapterCounts,
@@ -23,11 +23,7 @@ import {
   dedupeAdapterNames,
   type RenamedAdapter,
 } from "../../../domain/manifest/dedupe-adapter-names";
-import {
-  isBannedContextName,
-  bannedTokensInContextName,
-  sanitizeContextName,
-} from "../../../domain/prompts/architecture-contract";
+import { isBannedContextName } from "../../../domain/prompts/architecture-contract";
 import { ExecutePortMappingUseCase } from "./execute-port-mapping.use-case";
 import { ExecuteAdapterAssignmentUseCase } from "./execute-adapter-assignment.use-case";
 import { ExecuteManifestAssemblyUseCase } from "./execute-manifest-assembly.use-case";
@@ -70,16 +66,22 @@ import { buildContextMappingsFromConfig } from "./structured-config/context-mapp
 import {
   ctxHasPreDefinedPorts,
   ctxHasPreDefinedAdapters,
-  ctxIsSharedKernel,
   lookupUseCases,
 } from "./structured-config/context-predicates";
 import {
   inferInboundPortType,
-  inferOutboundPortType,
   deriveOutboundPortsFromConfig,
-  inferAdapterType,
-  inferAdapterImplements,
 } from "./structured-config/port-inference";
+import {
+  summarizeError,
+  collectMalformedManifestEntries,
+  sanitizeBannedContextNames,
+} from "./structured-config/sanitize";
+import {
+  detectSharedPortOwnership,
+  buildPreDefinedPortMap,
+  buildPreDefinedAdapterBindings,
+} from "./structured-config/pre-defined-maps";
 export type {
   StructuredConfigContext,
   StructuredConfig,
@@ -100,6 +102,16 @@ export {
   inferOutboundPortType,
   deriveOutboundPortsFromConfig,
 } from "./structured-config/port-inference";
+export {
+  coercePortName,
+  collectMalformedManifestEntries,
+  sanitizeBannedContextNames,
+} from "./structured-config/sanitize";
+export {
+  detectSharedPortOwnership,
+  buildPreDefinedPortMap,
+  buildPreDefinedAdapterBindings,
+} from "./structured-config/pre-defined-maps";
 
 export interface StructuredConfigGenerationCallbacks {
   onProgress?: (stage: number, durationMs: number) => void;
@@ -119,312 +131,6 @@ export type StructuredConfigInput = {
   rawConfig: string;
   options: Record<string, unknown>;
 };
-
-/** First line of an error, truncated — surfaces a previously-swallowed reason. */
-function summarizeError(e: unknown): string {
-  const msg = e instanceof Error ? e.message : String(e);
-  return msg.split("\n")[0].slice(0, 160);
-}
-
-/**
- * Coerce one port/adapter entry to its NAME. A manifest carries these as bare
- * name STRINGS, but a repair model often "helpfully" emits a typed object
- * (`{ name, type }`) because the findings talk about port types — that used to
- * throw `name.toLowerCase is not a function` deep in the rebuild and was swallowed
- * as "not a valid manifest". Salvage the name from either shape; return null for a
- * genuinely un-nameable entry so the caller can DISCARD it (and report it) instead
- * of crashing or silently keeping garbage. (Stage-7 robustness.)
- */
-export function coercePortName(entry: unknown): string | null {
-  if (typeof entry === "string") return entry.trim() || null;
-  if (entry && typeof entry === "object") {
-    const name = (entry as { name?: unknown }).name;
-    if (typeof name === "string" && name.trim()) return name.trim();
-  }
-  return null;
-}
-
-/**
- * Coerce a ports/adapters list SLOT to an array. A manifest carries these as YAML
- * lists, but a repair model may emit a single item as a scalar (`out: FooPort`)
- * or, less recoverably, an object. Salvage a scalar as a one-element list;
- * anything else (object, number) yields [] — and is reported by
- * collectMalformedManifestEntries, never silently dropped. Without this the bare
- * `.map` / `for…of` over the slot would throw and discard the whole repair (PR #346).
- */
-function toEntryArray(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (typeof value === "string" && value.trim().length > 0) return [value];
-  return [];
-}
-
-/**
- * Port/adapter entries a repair model emitted that aren't a usable bare name —
- * collected so the orchestrator can REPORT them. A silently-dropped port the
- * model was trying to add would make an applied repair quietly incomplete, which
- * is harder to notice than an outright failure (PR #344 review follow-up).
- */
-export function collectMalformedManifestEntries(
-  manifest: StructuredConfig,
-): Array<{ context: string; kind: string; raw: unknown }> {
-  const malformed: Array<{ context: string; kind: string; raw: unknown }> = [];
-  const scan = (ctx: string, kind: string, value: unknown) => {
-    // A present-but-wrong-shape slot (an object/number, not a list or a scalar
-    // name) can't be salvaged — report the slot itself rather than throw on
-    // `for…of` over a non-iterable.
-    if (
-      value != null &&
-      !Array.isArray(value) &&
-      !(typeof value === "string" && value.trim().length > 0)
-    ) {
-      malformed.push({ context: ctx, kind, raw: value });
-      return;
-    }
-    for (const entry of toEntryArray(value)) {
-      if (coercePortName(entry) === null)
-        malformed.push({ context: ctx, kind, raw: entry });
-    }
-  };
-  for (const ctx of manifest.bounded_contexts) {
-    scan(ctx.name, "in-port", ctx.layers?.application?.ports?.in);
-    scan(ctx.name, "out-port", ctx.layers?.application?.ports?.out);
-    scan(ctx.name, "adapter", ctx.layers?.infrastructure?.adapters);
-  }
-  return malformed;
-}
-
-/**
- * Deterministically resolve R01 (a banned technology token in a context name) at
- * the SOURCE: rename each offending context to a token-free name and rewrite every
- * reference (context_mappings upstream/downstream + use_cases keys). `depends_on`
- * is derived from the mappings during Stage-5 assembly, so it inherits the clean
- * name. A name that can't be salvaged (every token banned, e.g. `api-gateway`) is
- * left untouched for the user as an R01 advisory. Mutates `config` in place and
- * returns the renames — reported as an adjustment, never silent (mirrors R12/R03).
- */
-export function sanitizeBannedContextNames(config: StructuredConfig): {
-  renamed: Array<{ from: string; to: string; tokens: string[] }>;
-} {
-  const taken = new Set(
-    config.bounded_contexts.map((c) => c.name).filter(Boolean),
-  );
-  const rename = new Map<string, string>();
-  const renamed: Array<{ from: string; to: string; tokens: string[] }> = [];
-  for (const ctx of config.bounded_contexts) {
-    if (!ctx.name || !isBannedContextName(ctx.name)) continue;
-    const base = sanitizeContextName(ctx.name);
-    if (!base) continue; // unsalvageable → leave as an R01 advisory
-    taken.delete(ctx.name);
-    let candidate = base;
-    for (let n = 2; taken.has(candidate); n++) candidate = `${base}-${n}`;
-    taken.add(candidate);
-    rename.set(ctx.name, candidate);
-    renamed.push({
-      from: ctx.name,
-      to: candidate,
-      tokens: bannedTokensInContextName(ctx.name),
-    });
-    ctx.name = candidate;
-  }
-  if (rename.size === 0) return { renamed };
-
-  // Rewrite references by NORMALIZED identity (casing/alias-tolerant, matching the
-  // rest of the pipeline's `normalizeContextName` lookups) — an exact-string match
-  // would orphan a mapping/use_case that points at the context via a casing or
-  // alias variant of the old name (e.g. `PaymentGateway` for `payment-gateway`).
-  const renameNorm = new Map(
-    [...rename].map(([from, to]) => [normalizeContextName(from), to]),
-  );
-  const remap = (ref: string): string | undefined =>
-    renameNorm.get(normalizeContextName(ref));
-
-  for (const m of config.context_mappings ?? []) {
-    if (m.upstream) m.upstream = remap(m.upstream) ?? m.upstream;
-    if (m.downstream) m.downstream = remap(m.downstream) ?? m.downstream;
-  }
-  if (config.use_cases) {
-    for (const [key, value] of Object.entries(config.use_cases)) {
-      const to = remap(key);
-      if (to && to !== key) {
-        config.use_cases[to] = value;
-        delete config.use_cases[key];
-      }
-    }
-  }
-  return { renamed };
-}
-
-/**
- * Single-ownership advisory: a port NAME declared in the SAME direction (in/out)
- * by more than one context is a DDD ownership smell — each context wires its own
- * adapter to a "shared" contract whose owner is ambiguous. Surfaced as a warning
- * to ADDRESS (consolidate to one owner + a context-mapping, or give distinct
- * names), never auto-fixed. Inbound EVENT ports are exempt: multiple listeners of
- * one event is legitimate pub/sub fan-out, not contested ownership. (Cross-context
- * duplicates don't trip the per-context R04/R05 gate, so without this they're
- * invisible.)
- */
-export function detectSharedPortOwnership(portMap: PortMap): string[] {
-  const warnings: string[] = [];
-  for (const slot of ["in", "out"] as const) {
-    const owners = new Map<string, Set<string>>();
-    for (const ctx of portMap.contexts) {
-      for (const port of ctx[slot]) {
-        if (slot === "in" && port.type === "event") continue;
-        let set = owners.get(port.name);
-        if (!set) owners.set(port.name, (set = new Set<string>()));
-        set.add(ctx.contextName);
-      }
-    }
-    for (const [name, ctxs] of owners) {
-      if (ctxs.size < 2) continue;
-      const list = [...ctxs].sort();
-      warnings.push(
-        `${slot === "in" ? "Inbound" : "Outbound"} port '${name}' is declared by ${ctxs.size} contexts (${list.join(", ")}) — in DDD a port has one owning context. Consolidate it to a single owner (the others depend via a context-mapping) or give them distinct names.`,
-      );
-    }
-  }
-  return warnings.sort();
-}
-
-export function buildPreDefinedPortMap(config: StructuredConfig): PortMap {
-  // Coerce + drop un-nameable entries so a typed-object port doesn't throw the
-  // whole rebuild; discards are reported separately (collectMalformedManifestEntries).
-  const names = (entries: unknown): string[] =>
-    toEntryArray(entries)
-      .map(coercePortName)
-      .filter((n): n is string => n !== null);
-  return {
-    contexts: config.bounded_contexts
-      .filter(ctxHasPreDefinedPorts)
-      // R09: a shared-kernel owns no ports, even when the imported spec declares
-      // some — drop them so the output matches Stage 3's "no ports" recognition.
-      .filter((ctx) => !ctxIsSharedKernel(ctx))
-      .map((ctx) => {
-        // Prefer the author's declared description (dialect sidecar) — the
-        // name-derived stub is a last resort and reads as trivial to R16.
-        const declaredDesc = ctx.layers?.application?.port_descriptions ?? {};
-        const describe = (name: string) =>
-          declaredDesc[name] ?? name.replace(/Port$/, "");
-        return {
-          contextName: ctx.name,
-          in: names(ctx.layers?.application?.ports?.in).map((name) => ({
-            name,
-            type: inferInboundPortType(name),
-            description: describe(name),
-          })),
-          out: names(ctx.layers?.application?.ports?.out).map((name) => ({
-            name,
-            type: inferOutboundPortType(name),
-            description: describe(name),
-          })),
-        };
-      }),
-  };
-}
-
-export function buildPreDefinedAdapterBindings(
-  config: StructuredConfig,
-  portMap: PortMap,
-  onAdvisory?: (message: string) => void,
-): AdapterBindings {
-  return {
-    contexts: config.bounded_contexts
-      .filter(ctxHasPreDefinedAdapters)
-      // R09: a shared-kernel owns no adapters either — drop pre-defined ones.
-      .filter((ctx) => !ctxIsSharedKernel(ctx))
-      .map((ctx) => {
-        const ctxPorts = portMap.contexts.find(
-          (p) => p.contextName === ctx.name,
-        );
-        const portNames = [
-          ...(ctxPorts?.in ?? []).map((p) => p.name),
-          ...(ctxPorts?.out ?? []).map((p) => p.name),
-        ];
-        // Author-declared bindings (dialect sidecar) win over name inference:
-        // inference is same-context containment only and left every alvaro-ai
-        // adapter unbound. A declared target is honored when it resolves to a
-        // port in this context's map (the dialect mapper seeds cross-context
-        // targets locally, so declared bindings resolve here by construction);
-        // an unresolvable declaration falls back to inference rather than
-        // carrying a dangling reference into the R04/R06 gates.
-        const declared = ctx.layers?.infrastructure?.adapter_implements ?? {};
-        const resolveDeclared = (adapterName: string): string | undefined => {
-          const target = declared[adapterName];
-          if (!target) return undefined;
-          const normalizedTarget = normalizePortName(target);
-          return portNames.find(
-            (p) => normalizePortName(p) === normalizedTarget,
-          );
-        };
-        // R04 allows exactly one adapter per port, but a declared prod + mock
-        // pair implementing the same port is a legitimate authoring pattern
-        // (alvaro-ai: RealESRGANAdapter + MockUpscaleAdapter → UpscalePort).
-        // Keep the FIRST implementer bound, leave later ones unbound (the
-        // adapter itself stays in the manifest), and disclose — the same
-        // auto-resolve-and-disclose treatment as R01/R03/R12, instead of
-        // failing the import with a true-by-rule R04 the user must resolve by
-        // deleting their own mock.
-        //
-        // Two passes, so DECLARED bindings claim their ports before any
-        // inference runs: in a single pass an earlier adapter's INFERRED
-        // binding could claim a port out from under a later adapter's explicit
-        // declaration, inverting the declared-over-inferred precedence this
-        // function exists to provide.
-        const adapterNames = toEntryArray(ctx.layers?.infrastructure?.adapters)
-          .map(coercePortName)
-          .filter((name): name is string => name !== null);
-        const boundPorts = new Set<string>();
-        const declaredClaims = new Map<string, string>();
-        for (const name of adapterNames) {
-          if (declaredClaims.has(name)) continue;
-          const target = resolveDeclared(name);
-          if (!target) continue;
-          if (boundPorts.has(target)) {
-            declaredClaims.set(name, "");
-            onAdvisory?.(
-              `Port '${target}' in context '${ctx.name}' has multiple declared implementers — kept the first and left '${name}' unbound (R04 allows exactly one adapter per port). If '${name}' is a test double, remove it from the spec's adapters list.`,
-            );
-          } else {
-            boundPorts.add(target);
-            declaredClaims.set(name, target);
-          }
-        }
-        return {
-          contextName: ctx.name,
-          adapters: adapterNames.map((name) => {
-            const adapterType = inferAdapterType(name);
-            let bound: string;
-            const declared = declaredClaims.get(name);
-            if (declared !== undefined) {
-              bound = declared;
-            } else {
-              // Inference must also respect already-claimed ports — a mixed
-              // declared+inferred pair on one port is the same R04 collision
-              // through a side door (an UNDECLARED mock whose name contains
-              // the port core infers straight into the declared port).
-              const inferred = inferAdapterImplements(name, portNames);
-              if (inferred && boundPorts.has(inferred)) {
-                bound = "";
-                onAdvisory?.(
-                  `Port '${inferred}' in context '${ctx.name}' already has an implementer — left '${name}' (name-inferred binding) unbound (R04 allows exactly one adapter per port). Declare an explicit binding in the spec if '${name}' should own a different port.`,
-                );
-              } else {
-                bound = inferred;
-                if (inferred) boundPorts.add(inferred);
-              }
-            }
-            return {
-              name,
-              type: adapterType ?? "adapter",
-              implements: bound,
-              adapterType,
-            };
-          }),
-        };
-      }),
-  };
-}
 
 /**
  * Summary of the optional Stage-7 verify-and-repair pass. Present on the result

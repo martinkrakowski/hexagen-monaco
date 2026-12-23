@@ -8,5 +8,7 @@ export * from "./domain-analysis.js";
 export * from "./normalized-prompt.js";
 export * from "./parse.js";
 export * from "./port-inference.js";
+export * from "./pre-defined-maps.js";
+export * from "./sanitize.js";
 export * from "./shape.js";
 export * from "./types.js";
