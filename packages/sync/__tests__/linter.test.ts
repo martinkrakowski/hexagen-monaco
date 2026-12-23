@@ -3,47 +3,61 @@ import assert from "node:assert/strict";
 import type { LoggerPort } from "@hexagen/shared";
 import type { SyncConfig } from "../src/config.js";
 
-// `runArchLinter` binds `execPromise = promisify(exec)` at MODULE LOAD, so a
+// `runArchLinter` binds `execPromise = promisify(execFile)` at MODULE LOAD, so a
 // spread/async mock does not intercept it — a plain factory listing `exec`
 // (plus its siblings) does. `execState` is shared in via vi.hoisted so both the
 // mock factory and each test can drive the child process's outcome.
 const { execState, binState } = vi.hoisted(() => ({
   execState: {
     callCount: 0,
-    // Every `exec` call's (cmd, opts) pair, so tests can assert what was
-    // actually forwarded to the child process — notably the resolved timeout.
-    calls: [] as Array<{ cmd: string; opts: { timeout?: number } }>,
+    // Every `execFile` call's (file, args, opts) triple, so tests can assert
+    // what was actually forwarded to the child process — notably the resolved
+    // timeout and that every argument stays one argv element.
+    calls: [] as Array<{
+      file: string;
+      args: string[];
+      opts: { timeout?: number };
+    }>,
+    // Calls to the shell-based `exec`: must stay zero.
+    shellCalls: 0,
     impl: (cb: (err: unknown, res?: unknown) => void) =>
       cb(null, { stdout: "", stderr: "" }),
   },
-  // Drives resolveArchLinterBin: a path = "installed", null = "not installed".
-  binState: { path: "/fake/node_modules/.bin/hexagen-lint" as string | null },
+  // Drives resolveArchLinterExec: a value = "installed", null = "not installed".
+  binState: {
+    exec: { file: "/fake/node_modules/.bin/hexagen-lint", args: [] } as {
+      file: string;
+      args: string[];
+    } | null,
+  },
 }));
 
 vi.mock("node:child_process", () => ({
-  exec: (
-    cmd: string,
+  execFile: (
+    file: string,
+    args: string[],
     opts: { timeout?: number },
     cb: (err: unknown, res?: unknown) => void,
   ) => {
     execState.callCount++;
-    execState.calls.push({ cmd, opts });
+    execState.calls.push({ file, args, opts });
     return execState.impl(cb);
   },
+  exec: () => {
+    execState.shellCalls++;
+    throw new Error("the shell-based exec must not be used");
+  },
   execSync: vi.fn(),
-  execFile: vi.fn(),
   spawn: vi.fn(),
   spawnSync: vi.fn(),
   default: {},
 }));
 
 // Defaults to "installed" so most tests exercise the exec path; the missing-bin
-// tests flip binState.path to null. Only the resolver is stubbed —
-// `archLinterCommand` keeps its real implementation so the command handed to
-// `exec` is the one production builds.
+// tests flip binState.exec to null. Only the resolver is stubbed.
 vi.mock("../src/arch-linter-bin.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/arch-linter-bin.js")>()),
-  resolveArchLinterBin: () => binState.path,
+  resolveArchLinterExec: () => binState.exec,
 }));
 
 const {
@@ -99,7 +113,8 @@ beforeEach(() => {
   execState.callCount = 0;
   execState.calls.length = 0;
   execState.impl = (cb) => cb(null, { stdout: "", stderr: "" });
-  binState.path = "/fake/node_modules/.bin/hexagen-lint";
+  binState.exec = { file: "/fake/node_modules/.bin/hexagen-lint", args: [] };
+  execState.shellCalls = 0;
   vi.unstubAllEnvs();
 });
 
@@ -212,7 +227,7 @@ describe("runArchLinter", () => {
   // Review (coderabbitai): without these, dropping `timeout: timeoutMs` from
   // the exec options would still leave the suite green — the timeout error is
   // injected by the mock, so nothing else proves the budget is forwarded.
-  it("forwards the DEFAULT timeout to exec when ARCH_LINTER_TIMEOUT_MS is unset", async () => {
+  it("forwards the DEFAULT timeout to execFile when ARCH_LINTER_TIMEOUT_MS is unset", async () => {
     vi.stubEnv("ARCH_LINTER_TIMEOUT_MS", undefined);
     const { config } = makeConfig();
 
@@ -225,7 +240,7 @@ describe("runArchLinter", () => {
     );
   });
 
-  it("forwards an ARCH_LINTER_TIMEOUT_MS override to exec", async () => {
+  it("forwards an ARCH_LINTER_TIMEOUT_MS override to execFile", async () => {
     vi.stubEnv("ARCH_LINTER_TIMEOUT_MS", "12345");
     const { config } = makeConfig();
 
@@ -234,7 +249,7 @@ describe("runArchLinter", () => {
     assert.equal(execState.calls[0]!.opts.timeout, 12_345);
   });
 
-  it("forwards the default to exec for a malformed ARCH_LINTER_TIMEOUT_MS (never an unbounded run)", async () => {
+  it("forwards the default to execFile for a malformed ARCH_LINTER_TIMEOUT_MS (never an unbounded run)", async () => {
     vi.stubEnv("ARCH_LINTER_TIMEOUT_MS", "0");
     const { config } = makeConfig();
 
@@ -243,15 +258,36 @@ describe("runArchLinter", () => {
     assert.equal(
       execState.calls[0]!.opts.timeout,
       DEFAULT_ARCH_LINTER_TIMEOUT_MS,
-      "a 0 budget means 'no timeout' to child_process — it must not reach exec",
+      "a 0 budget means 'no timeout' to child_process — it must not reach execFile",
     );
+  });
+
+  it("starts the linter without a shell: every argument reaches execFile as one argv element", async () => {
+    const hostile = [
+      "/work space/a b/dist/index.js",
+      '/w/"quoted"/index.js',
+      "/w/$(touch pwned)/index.js",
+      "/w/`touch pwned`/index.js",
+    ];
+    for (const entry of hostile) {
+      execState.calls.length = 0;
+      binState.exec = { file: "/usr/bin/node", args: [entry] };
+      const { config } = makeConfig();
+
+      await runArchLinter(config);
+
+      assert.equal(execState.calls.length, 1);
+      assert.equal(execState.calls[0]!.file, "/usr/bin/node");
+      assert.deepEqual(execState.calls[0]!.args, [entry]);
+    }
+    assert.equal(execState.shellCalls, 0, "the shell-based exec must never run");
   });
 
   // Review (coderabbitai / qodo-code-review): a strict run that cannot find the
   // linter used to exit 0 having verified nothing — the exact silent pass the
   // CI gate exists to prevent (AUD-010).
   it("strict mode aborts when the linter binary cannot be resolved", async () => {
-    binState.path = null;
+    binState.exec = null;
     const { config } = makeConfig({ strict: true });
 
     await assert.rejects(runArchLinter(config), (err: Error) => {
@@ -266,7 +302,7 @@ describe("runArchLinter", () => {
   });
 
   it("non-strict mode still warns and skips when the linter is not installed", async () => {
-    binState.path = null;
+    binState.exec = null;
     const { config, logs } = makeConfig({ strict: false });
 
     await assert.doesNotReject(runArchLinter(config));
@@ -278,7 +314,7 @@ describe("runArchLinter", () => {
   });
 
   it("dry-run wins over strict when the linter is not installed (nothing is claimed either way)", async () => {
-    binState.path = null;
+    binState.exec = null;
     const { config, logs } = makeConfig({ strict: true, dryRun: true });
 
     await assert.doesNotReject(runArchLinter(config));

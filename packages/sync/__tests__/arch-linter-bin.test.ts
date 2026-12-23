@@ -4,7 +4,8 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  archLinterCommand,
+  archLinterExecFromBin,
+  resolveArchLinterExec,
   resolveArchLinterBin,
   resolveToolLinterBin,
 } from "../src/arch-linter-bin.js";
@@ -142,51 +143,95 @@ describe("resolveArchLinterBin", () => {
   });
 });
 
-describe("archLinterCommand", () => {
-  it("execs a .bin shim directly", () => {
-    assert.equal(
-      archLinterCommand("/w/node_modules/.bin/hexagen-lint", "/usr/bin/node"),
-      '"/w/node_modules/.bin/hexagen-lint"',
-    );
-  });
-
-  it("launches a raw .js bin target through the current interpreter", () => {
-    // A .js module is not directly executable on Windows, and on posix only if
-    // the shebang + exec bit survived; going through node works either way.
-    assert.equal(
-      archLinterCommand(
-        "/w/node_modules/@hexagen/arch-linter/dist/index.js",
+describe("archLinterExecFromBin", () => {
+  it("runs a .bin shim directly with the extra arguments", () => {
+    assert.deepEqual(
+      archLinterExecFromBin(
+        "/w/node_modules/.bin/hexagen-lint",
+        ["--json"],
         "/usr/bin/node",
+        "linux",
       ),
-      '"/usr/bin/node" "/w/node_modules/@hexagen/arch-linter/dist/index.js"',
+      { file: "/w/node_modules/.bin/hexagen-lint", args: ["--json"] },
     );
   });
 
-  it("quotes paths containing spaces on both branches", () => {
-    assert.equal(
-      archLinterCommand("/my dir/.bin/hexagen-lint.cmd", "/usr/bin/node"),
-      '"/my dir/.bin/hexagen-lint.cmd"',
+  it("launches a raw .js bin target through the given interpreter", () => {
+    assert.deepEqual(
+      archLinterExecFromBin(
+        "/w/node_modules/@hexagen/arch-linter/dist/index.js",
+        ["--json"],
+        "/usr/bin/node",
+        "linux",
+      ),
+      {
+        file: "/usr/bin/node",
+        args: ["/w/node_modules/@hexagen/arch-linter/dist/index.js", "--json"],
+      },
     );
+  });
+
+  it("keeps spaces, quotes, $() and backticks inside one argument", () => {
+    for (const odd of [
+      "/my dir/dist/index.mjs",
+      '/my"dir/dist/index.js',
+      "/my$(x)dir/dist/index.js",
+      "/my`x`dir/dist/index.cjs",
+    ]) {
+      assert.deepEqual(
+        archLinterExecFromBin(odd, ["--base-ref", "a b"], "/my node/node", "linux"),
+        { file: "/my node/node", args: [odd, "--base-ref", "a b"] },
+      );
+    }
+  });
+
+  it("refuses a non-.js shim on win32, where it cannot start without a shell", () => {
     assert.equal(
-      archLinterCommand("/my dir/dist/index.mjs", "/my node/node"),
-      '"/my node/node" "/my dir/dist/index.mjs"',
+      archLinterExecFromBin("/w/.bin/hexagen-lint.cmd", [], "node", "win32"),
+      null,
     );
   });
 });
 
-describe("resolveToolLinterBin", () => {
-  it("returns the package's entry found above the tool's folder, not a .bin shim", async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "arch-bin-"));
+describe("resolveArchLinterExec", () => {
+  it("prefers the package .js entry over a .bin shim at the same level", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-exec-"));
     try {
       const binDir = path.join(root, "node_modules", ".bin");
       await fs.mkdir(binDir, { recursive: true });
       await fs.writeFile(path.join(binDir, BIN), "");
-      const entry = await installPackage(root, "@hexagen-monaco/arch-linter", {
+      const entry = await installPackage(root, "@hexagen/arch-linter", {
         built: true,
       });
-      const toolDir = path.join(root, "node_modules", "tool", "dist");
+      assert.deepEqual(resolveArchLinterExec(root, ["--json"]), {
+        file: process.execPath,
+        args: [entry, "--json"],
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 
-      assert.equal(resolveToolLinterBin(toolDir), entry);
+  it("runs a lone posix .bin shim directly", async () => {
+    if (process.platform === "win32") return;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-exec-"));
+    try {
+      const binDir = path.join(root, "node_modules", ".bin");
+      await fs.mkdir(binDir, { recursive: true });
+      await fs.writeFile(path.join(binDir, BIN), "");
+      assert.deepEqual(resolveArchLinterExec(root, ["x y"]), {
+        file: path.join(binDir, BIN),
+        args: ["x y"],
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("returns null when nothing is installed", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-exec-"));
+    try {
+      assert.equal(resolveArchLinterExec(root), null);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

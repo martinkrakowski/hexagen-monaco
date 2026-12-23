@@ -1,27 +1,37 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
-// validateCommand binds `promisify(exec)` at module load, so a plain factory
+// validateCommand binds `promisify(execFile)` at module load, so a plain factory
 // mock of node:child_process is needed (same pattern as linter.test.ts).
 const { execState } = vi.hoisted(() => ({
   execState: {
-    calls: [] as Array<{ cmd: string; opts: { timeout?: number } }>,
+    calls: [] as Array<{
+      file: string;
+      args: string[];
+      opts: { timeout?: number };
+    }>,
+    shellCalls: 0,
+    exe: { file: "/fake/node_modules/.bin/hexagen-lint", args: [] as string[] },
     impl: (cb: (err: unknown, res?: unknown) => void) =>
       cb(null, { stdout: "", stderr: "" }),
   },
 }));
 
 vi.mock("node:child_process", () => ({
-  exec: (
-    cmd: string,
+  execFile: (
+    file: string,
+    args: string[],
     opts: { timeout?: number },
     cb: (err: unknown, res?: unknown) => void,
   ) => {
-    execState.calls.push({ cmd, opts });
+    execState.calls.push({ file, args, opts });
     return execState.impl(cb);
   },
+  exec: () => {
+    execState.shellCalls++;
+    throw new Error("the shell-based exec must not be used");
+  },
   execSync: vi.fn(),
-  execFile: vi.fn(),
   spawn: vi.fn(),
   spawnSync: vi.fn(),
   default: {},
@@ -29,7 +39,10 @@ vi.mock("node:child_process", () => ({
 
 vi.mock("../../../src/arch-linter-bin.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../src/arch-linter-bin.js")>()),
-  resolveArchLinterBin: () => "/fake/node_modules/.bin/hexagen-lint",
+  resolveArchLinterExec: (_dir: string, extra: string[] = []) => ({
+    file: execState.exe.file,
+    args: [...execState.exe.args, ...extra],
+  }),
 }));
 
 vi.mock("../../../src/commands/shared/project-root.js", () => ({
@@ -50,6 +63,8 @@ const origLog = console.log;
 
 beforeEach(() => {
   execState.calls = [];
+  execState.shellCalls = 0;
+  execState.exe = { file: "/fake/node_modules/.bin/hexagen-lint", args: [] };
   execState.impl = (cb) => cb(null, { stdout: LINE + "\n", stderr: "" });
   errors = [];
   console.error = (...a: unknown[]) =>
@@ -78,6 +93,32 @@ describe("arch validate linter timeout", () => {
     vi.stubEnv("ARCH_LINTER_TIMEOUT_MS", undefined);
     await validateCommand({ json: true });
     assert.equal(execState.calls[0]!.opts.timeout, 300_000);
+  });
+
+  it("passes the base ref as one argv element, never split by a shell", async () => {
+    execState.exe = { file: "/usr/bin/node", args: ["/my dir/$(x)/`y`/\"z\"/index.js"] };
+    await validateCommand({ json: true, baseRef: "origin/main" });
+    assert.equal(execState.calls.length, 1);
+    assert.equal(execState.calls[0]!.file, "/usr/bin/node");
+    assert.deepEqual(execState.calls[0]!.args, [
+      "/my dir/$(x)/`y`/\"z\"/index.js",
+      "--json",
+      "--pr-diff",
+      "--base-ref",
+      "origin/main",
+    ]);
+    assert.equal(execState.shellCalls, 0);
+  });
+
+  it("a base ref with a space is refused and the linter is not started", async () => {
+    await validateCommand({ json: true, baseRef: "a b" });
+    assert.equal(execState.calls.length, 0);
+    assert.equal(execState.shellCalls, 0);
+  });
+
+  it("without a base ref only --json is added", async () => {
+    await validateCommand({ json: true });
+    assert.deepEqual(execState.calls[0]!.args, ["--json"]);
   });
 
   it("sync's default timeout is still 60000", () => {
