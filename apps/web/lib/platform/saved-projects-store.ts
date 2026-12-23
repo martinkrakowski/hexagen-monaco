@@ -1,8 +1,7 @@
 import type { PlatformDb } from "./db";
 import { revokeSharesForProject } from "./project-shares-store";
 import { appendAudit } from "./audit-log-store";
-import { projectCan, type ProjectActor } from "./project-access";
-import type { OrgRole } from "./orgs-store";
+import { projectRightsInTx } from "./project-access-tx";
 import type {
   PersistenceError,
   Result,
@@ -231,12 +230,8 @@ export function createSavedProjectsStore(
         AND (CAST(@expected_updated_at AS BIGINT) IS NULL OR updated_at = hx_ts(@expected_updated_at))
     RETURNING rev
   `;
-  const selectDeleteFacts =
-    "SELECT name, created_by FROM saved_projects WHERE owner_id = ? AND id = ?";
   const selectCreators =
     "SELECT id, created_by FROM saved_projects WHERE owner_id = ?";
-  const selectMemberRole =
-    "SELECT role FROM org_members WHERE org_id = ? AND user_id = ?";
   const remove = "DELETE FROM saved_projects WHERE owner_id = ? AND id = ?";
   const clear = "DELETE FROM saved_projects WHERE owner_id = ?";
   const selectIds = "SELECT id FROM saved_projects WHERE owner_id = ?";
@@ -500,29 +495,9 @@ export function createSavedProjectsStore(
 
     async deleteProjectAs(id, actorUserId) {
       return db.transaction(async (tx): Promise<ProjectDeleteOutcome> => {
-        const row = await tx.get<{ name: string; created_by: string | null }>(
-          selectDeleteFacts,
-          [ownerId, id],
-        );
-        if (!row) return { kind: "missing" };
-        let actor: ProjectActor | null = null;
-        if (actorUserId === ownerId) {
-          actor = { kind: "personal-owner" };
-        } else {
-          const member = await tx.get<{ role: OrgRole }>(selectMemberRole, [
-            ownerId,
-            actorUserId,
-          ]);
-          if (member) {
-            actor = {
-              kind: "org-member",
-              orgRole: member.role,
-              actorId: actorUserId,
-              creatorId: row.created_by,
-            };
-          }
-        }
-        if (!actor || !projectCan(actor).delete) return { kind: "refused" };
+        const rights = await projectRightsInTx(tx, ownerId, id, actorUserId);
+        if (!rights) return { kind: "missing" };
+        if (!rights.can.delete) return { kind: "refused" };
         await revokeSharesForProject(tx, ownerId, id);
         await tx.run(remove, [ownerId, id]);
         await appendAudit(tx, {
@@ -530,7 +505,7 @@ export function createSavedProjectsStore(
           action: "project.delete",
           subjectOwnerId: ownerId,
           subjectId: id,
-          detail: { name: row.name },
+          detail: { name: rights.name },
         });
         return { kind: "deleted" };
       });

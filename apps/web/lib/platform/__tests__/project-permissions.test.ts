@@ -13,6 +13,7 @@ import {
   type ProjectAccessReaders,
 } from "../require-owner";
 import type { SavedProject } from "@hexagen/shared";
+import { ShareNotPermittedError } from "../project-shares-store";
 
 function must<T>(
   r: { success: true; value: T } | { success: false; error: unknown },
@@ -316,6 +317,131 @@ describe.each(BACKENDS)(
         assert.equal(
           (await store.deleteProjectAs(P_ORG, ORG_ADMIN)).kind,
           "deleted",
+        );
+      } finally {
+        await backend.close();
+      }
+    });
+
+    it("a creator whose role became unknown cannot delete", async () => {
+      const backend = await openBackend(kind);
+      try {
+        await seed(backend);
+        const store = backend.store.projectsFor(ORG);
+        try {
+          await backend.db.run(
+            "UPDATE org_members SET role = 'bogus' WHERE org_id = ? AND user_id = ?",
+            [ORG, CREATOR],
+          );
+        } catch {
+          // The schema refuses an unknown role outright: nothing to resolve.
+        }
+        assert.equal(
+          (await store.deleteProjectAs(P_ORG, CREATOR)).kind,
+          "refused",
+        );
+        assert.ok(must(await store.getProject(P_ORG)));
+      } finally {
+        await backend.close();
+      }
+    });
+
+    it("a creator removed before the share is written cannot grant", async () => {
+      const backend = await openBackend(kind);
+      try {
+        await seed(backend);
+        await backend.store.orgs.removeMember(ORG, CREATOR);
+        await assert.rejects(
+          backend.store.shares.grant(
+            {
+              ownerId: ORG,
+              projectId: P_ORG,
+              granteeType: "user",
+              granteeId: OUTSIDER,
+              role: "read",
+              grantedBy: CREATOR,
+            },
+            { actorId: CREATOR, requires: "share" },
+          ),
+          ShareNotPermittedError,
+        );
+        const live = await backend.store.shares.listForProject(ORG, P_ORG);
+        assert.equal(
+          live.some((x) => x.granteeId === OUTSIDER),
+          false,
+        );
+        assert.equal(
+          await backend.store.audit.countFor("share.grant", P_ORG),
+          0,
+        );
+      } finally {
+        await backend.close();
+      }
+    });
+
+    it("an admin removed before the take-back is written cannot revoke", async () => {
+      const backend = await openBackend(kind);
+      try {
+        await seed(backend);
+        await backend.store.orgs.removeMember(ORG, WS_ADMIN);
+        const input = {
+          ownerId: ORG,
+          projectId: P_ORG,
+          granteeType: "user" as const,
+          granteeId: READ_SHARE,
+        };
+        await assert.rejects(
+          backend.store.shares.revoke(input, {
+            actorId: WS_ADMIN,
+            requires: "revokeShare",
+          }),
+          ShareNotPermittedError,
+        );
+        const live = await backend.store.shares.listForProject(ORG, P_ORG);
+        assert.equal(
+          live.some((x) => x.granteeId === READ_SHARE),
+          true,
+        );
+        await backend.store.shares.revoke(input, {
+          actorId: ORG_ADMIN,
+          requires: "revokeShare",
+        });
+        const after = await backend.store.shares.listForProject(ORG, P_ORG);
+        assert.equal(
+          after.some((x) => x.granteeId === READ_SHARE),
+          false,
+        );
+      } finally {
+        await backend.close();
+      }
+    });
+
+    it("the creator may grant and another member may not, inside the write", async () => {
+      const backend = await openBackend(kind);
+      try {
+        await seed(backend);
+        const input = {
+          ownerId: ORG,
+          projectId: P_ORG,
+          granteeType: "user" as const,
+          granteeId: OUTSIDER,
+          role: "read" as const,
+          grantedBy: CREATOR,
+        };
+        await assert.rejects(
+          backend.store.shares.grant(input, {
+            actorId: OTHER,
+            requires: "share",
+          }),
+          ShareNotPermittedError,
+        );
+        await backend.store.shares.grant(input, {
+          actorId: CREATOR,
+          requires: "share",
+        });
+        assert.equal(
+          await backend.store.audit.countFor("share.grant", P_ORG),
+          1,
         );
       } finally {
         await backend.close();

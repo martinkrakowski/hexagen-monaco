@@ -9,6 +9,7 @@ import {
   resolveProjectAccess,
 } from "../../lib/platform/require-owner";
 import {
+  ShareNotPermittedError,
   ShareProjectNotFoundError,
   type GranteeType,
   type ShareRole,
@@ -199,9 +200,10 @@ export async function handleShareCreate(
         role: role as ShareRole,
         grantedBy: access.actorUserId,
       },
-      { actorId: access.actorUserId },
+      { actorId: access.actorUserId, requires: "share" },
     );
   } catch (error) {
+    if (error instanceof ShareNotPermittedError) return ownerOnly();
     // The project was there at the check above and is gone now: the store
     // re-reads it in the grant's own transaction. Same answer as the check.
     if (error instanceof ShareProjectNotFoundError) return projectNotFound();
@@ -250,15 +252,20 @@ export async function handleShareRevoke(
   // Revocation is idempotent (D-A5): the HTTP response is the same whether
   // or not a live grant existed. The audit row is written only when a live
   // grant actually changed (`changes > 0`), matching team membership.
-  await store.shares.revoke(
-    {
-      ownerId: access.ownerId,
-      projectId: parsedId.data,
-      granteeType: granteeType as GranteeType,
-      granteeId,
-    },
-    { actorId: access.actorUserId },
-  );
+  try {
+    await store.shares.revoke(
+      {
+        ownerId: access.ownerId,
+        projectId: parsedId.data,
+        granteeType: granteeType as GranteeType,
+        granteeId,
+      },
+      { actorId: access.actorUserId, requires: "revokeShare" },
+    );
+  } catch (error) {
+    if (error instanceof ShareNotPermittedError) return ownerOnly();
+    throw error;
+  }
 
   return NextResponse.json({ ok: true });
 }
