@@ -540,9 +540,21 @@ describe("useProjectLifecycle - imported-manifest autosave guard", () => {
         assert.strictEqual(result.current.projects.length, 1);
       });
 
+      let outcome: unknown;
       await act(async () => {
-        await result.current.handleGenerate();
+        outcome = await result.current.handleGenerate();
       });
+
+      // The caller is told that nothing was generated, and nothing is stored.
+      assert.deepStrictEqual(outcome, {
+        kind: "validation-error",
+        errors: ["stop here"],
+      });
+      assert.strictEqual(result.current.generationError, "stop here");
+      assert.strictEqual(
+        persistencePort.state.projects[0].manifestYaml,
+        RICH_MANIFEST_YAML,
+      );
 
       assert.strictEqual(fetchMock.mock.calls.length, 1);
       const body = JSON.parse(

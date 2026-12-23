@@ -38,6 +38,3 @@ export interface IntentLineage {
     reason?: string; // Human-readable explanation if invalid
   };
 }
-
-// Runtime functions moved to @hexagen/runtime
-// Use generateIntentId() and isIntentLineage() from @hexagen/runtime instead
