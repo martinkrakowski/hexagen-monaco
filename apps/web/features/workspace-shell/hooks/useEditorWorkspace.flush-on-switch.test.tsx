@@ -335,4 +335,71 @@ describe("useEditorWorkspace save before switching", () => {
     assert.deepEqual(harness.order, ["load:B"]);
     assert.equal(result.current.notSaving, true);
   });
+
+  it("never lets an older write of a project land after a newer one", async () => {
+    const { result } = renderHook(() => useEditorWorkspace());
+    await act(async () => result.current.setSessionId("A"));
+    const gates = [deferred(), deferred()];
+    gates[1].resolve();
+    let calls = 0;
+    let stored = "";
+    harness.saveWorkspace.mockImplementation(
+      async (
+        _id: string,
+        ws: { files: Record<string, { content: string }> },
+      ) => {
+        const n = calls++;
+        await gates[n].promise;
+        stored = ws.files["a.ts"].content;
+        return { success: true, value: undefined };
+      },
+    );
+    act(() => result.current.updateFile("a.ts", "old"));
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    act(() => result.current.updateFile("a.ts", "new"));
+    let switching!: Promise<void>;
+    act(() => {
+      switching = result.current.setSessionId("B");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    gates[0].resolve();
+    await act(async () => {
+      await switching;
+    });
+    assert.equal(calls, 2);
+    assert.equal(stored, "new");
+  });
+
+  it("marks the project whose own write failed after the switch", async () => {
+    const { result } = renderHook(() => useEditorWorkspace());
+    await act(async () => result.current.setSessionId("A"));
+    const gate = deferred();
+    harness.saveWorkspace.mockImplementation(async () => {
+      await gate.promise;
+      return { success: false, error: new Error("disk") };
+    });
+    act(() => result.current.updateFile("a.ts", "edited"));
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    assert.equal(harness.saveWorkspace.mock.calls[0][0], "A");
+    assert.equal(
+      harness.saveWorkspace.mock.calls[0][1].files["a.ts"].content,
+      "edited",
+    );
+    let switching!: Promise<void>;
+    act(() => {
+      switching = result.current.setSessionId("B");
+    });
+    await act(async () => {
+      gate.resolve();
+      await switching;
+    });
+    assert.equal(result.current.unsavedSessionId, "A");
+    assert.equal(result.current.notSaving, true);
+  });
 });
