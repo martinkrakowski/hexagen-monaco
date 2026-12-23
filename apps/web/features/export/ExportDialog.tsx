@@ -20,7 +20,10 @@ import {
   DialogFooter,
   Input,
 } from "@hexagen/ui";
-import type { GithubPublishErrorCode } from "@/lib/github-publish-errors";
+import {
+  githubActionLabel,
+  type GithubPublishErrorCode,
+} from "@/lib/github-publish-errors";
 // The submit contract is owned by the publish context, not by this dialog —
 // see the module comment in `app/contexts/export-payloads.ts` (ADR-0055).
 import type { ScaffoldPublishSubmitPayload } from "@/contexts/export-payloads";
@@ -393,7 +396,8 @@ export function ExportDialog({
                 Back to form
               </Button>
               {errorCode && onReconnect ? (
-                // workflow_scope_required (403): the session is valid, only
+                // publish_access_required (403): no repository access yet →
+                // "Allow". workflow_scope_required (403): the session is valid, only
                 // the scope is missing → "Reconnect". reauth_required (401):
                 // the session expired → "Sign in". Retry keeps autoFocus — a
                 // transient failure remains the most likely case.
@@ -403,9 +407,7 @@ export function ExportDialog({
                   size="sm"
                   onClick={onReconnect}
                 >
-                  {errorCode === "workflow_scope_required"
-                    ? "Reconnect GitHub"
-                    : "Sign in to GitHub"}
+                  {githubActionLabel(errorCode)}
                 </Button>
               ) : null}
               <Button type="button" size="sm" onClick={onRetry} autoFocus>

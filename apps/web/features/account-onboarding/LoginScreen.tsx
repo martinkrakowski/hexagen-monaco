@@ -30,8 +30,8 @@ export function LoginScreen({ onSignIn, busy = false }: LoginScreenProps) {
                 Every plan — including the free tier — requires one.
               </p>
               <p className="text-sm text-muted-foreground">
-                Sign-in uses your GitHub identity. Publishing generated projects
-                to GitHub uses the same authorization later.
+                Sign-in uses your GitHub identity. Access to your repositories
+                is requested only when you publish a project to GitHub.
               </p>
               <Button className="w-full" disabled={busy} onClick={onSignIn}>
                 Continue with GitHub

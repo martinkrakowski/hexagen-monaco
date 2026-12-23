@@ -97,4 +97,35 @@ describe("POST /api/push/github", () => {
     assert.equal(body.success, true);
     assert.equal(body.commitSha, "abc123");
   });
+
+  it("refuses with publish_access_required, before any write, when the grant is identity only", async () => {
+    vi.mocked(getToken).mockResolvedValue({
+      accessToken: "gho_test",
+      login: "octocat",
+      githubScope: "read:user,user:email",
+    } as never);
+
+    const res = await POST(post(validBody));
+
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).code, "publish_access_required");
+    assert.equal(commitFiles.mock.calls.length, 0);
+  });
+
+  it("pushes when the recorded grant covers repositories", async () => {
+    vi.mocked(getToken).mockResolvedValue({
+      accessToken: "gho_test",
+      login: "octocat",
+      githubScope: "read:user,repo,user:email,workflow",
+    } as never);
+    commitFiles.mockResolvedValue({
+      success: true,
+      value: { commitSha: "abc", commitUrl: "https://github.com/c/abc" },
+    } as never);
+
+    const res = await POST(post(validBody));
+
+    assert.equal(res.status, 200);
+    assert.equal(commitFiles.mock.calls.length, 1);
+  });
 });

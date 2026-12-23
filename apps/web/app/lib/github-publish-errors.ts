@@ -3,11 +3,12 @@ import type { FetchJsonResult } from "./fetch-json";
 /**
  * Machine-readable GitHub publish/push failure codes the client acts on.
  * These are the HTTP snake_case vocabulary emitted by /api/export/github and
- * /api/push/github (PR #431). Kebab-case port codes (e.g.
+ * /api/push/github (ADR-0046). Kebab-case port codes (e.g.
  * "workflow-scope-missing", "conflict") never cross the HTTP boundary as
  * actionable codes and must not appear here.
  */
 export type GithubPublishErrorCode =
+  | "publish_access_required"
   | "workflow_scope_required"
   | "reauth_required";
 
@@ -19,6 +20,8 @@ type FetchFailure = Exclude<FetchJsonResult<unknown>, { kind: "success" }>;
  * Consumed by ExportContext (publish via /api/export/github) and
  * useEditorPush (push via /api/push/github).
  *
+ * - `publish_access_required`: the session has no repository access yet; the
+ *   server message is user-ready and passes through verbatim.
  * - `workflow_scope_required`: the server message for this code is user-ready
  *   (it already says "Reconnect GitHub … then retry"), so it passes through
  *   verbatim.
@@ -35,8 +38,11 @@ export function mapGithubPublishFailure(
   action: "publish" | "push",
 ): { message: string; code: GithubPublishErrorCode | null } {
   if (result.kind === "http-error") {
-    if (result.code === "workflow_scope_required") {
-      return { message: result.message, code: "workflow_scope_required" };
+    if (
+      result.code === "publish_access_required" ||
+      result.code === "workflow_scope_required"
+    ) {
+      return { message: result.message, code: result.code };
     }
     if (
       result.code === "reauth_required" ||
@@ -49,4 +55,16 @@ export function mapGithubPublishFailure(
     }
   }
   return { message: result.message, code: null };
+}
+
+/** Label of the button that starts the GitHub authorization for a failure code. */
+export function githubActionLabel(code: GithubPublishErrorCode): string {
+  switch (code) {
+    case "publish_access_required":
+      return "Allow GitHub access";
+    case "workflow_scope_required":
+      return "Reconnect GitHub";
+    case "reauth_required":
+      return "Sign in to GitHub";
+  }
 }

@@ -8,9 +8,9 @@ import { signIn as nextAuthSignIn, useSession } from "next-auth/react";
  * Deliberately separate from `ExternalIntegrationContext`: that context's
  * `signIn` and every consumer label mean "authorize GitHub PUBLISH" (it
  * returns to `window.location.href` and its copy says so). This hook means
- * "sign in to the app" — accounts, orgs, saved work. Same GitHub OAuth under
- * the hood today; the concepts stay separate so a future scope split (the
- * flagged owner decision) touches auth config, not every call site.
+ * "sign in to the app" — accounts, orgs, saved work. Both use the same GitHub
+ * OAuth app: this one with the provider's identity-only scope, the publish one
+ * with repository access on top (`lib/github-scopes.ts`).
  *
  * The defensive destructure mirrors `ExternalIntegrationContext`: `useSession`
  * can be mid-hydration on error routes, so absence degrades to
