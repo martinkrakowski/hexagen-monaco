@@ -189,6 +189,10 @@ describe("useEditorWorkspace save before switching", () => {
       await second;
     });
     assert.deepEqual(harness.order, ["save:A", "saved:A", "load:A"]);
+    assert.equal(
+      harness.saveWorkspace.mock.calls[0][1].files["a.ts"].content,
+      "edited",
+    );
   });
 
   it("writes nothing for the incoming project until its load completes", async () => {
@@ -234,9 +238,14 @@ describe("useEditorWorkspace save before switching", () => {
     assert.deepEqual(harness.order, ["load:B"]);
     assert.equal(result.current.notSaving, true);
     assert.equal(result.current.unsavedSessionId, "A");
+    assert.equal(harness.saveWorkspace.mock.calls[0][0], "A");
+    assert.equal(
+      harness.saveWorkspace.mock.calls[0][1].files["a.ts"].content,
+      "edited",
+    );
   });
 
-  it("still loads when the write throws, and writes the kept copy on the way back", async () => {
+  it("still loads when the write throws and never writes that copy again by itself", async () => {
     const { result } = renderHook(() => useEditorWorkspace());
     await act(async () => result.current.setSessionId("A"));
     act(() => result.current.updateFile("a.ts", "edited"));
@@ -244,23 +253,86 @@ describe("useEditorWorkspace save before switching", () => {
     harness.order = [];
     await act(async () => result.current.setSessionId("B"));
     assert.deepEqual(harness.order, ["load:B"]);
+    assert.equal(result.current.notSaving, true);
     assert.equal(result.current.unsavedSessionId, "A");
+    assert.equal(harness.saveWorkspace.mock.calls[0][0], "A");
+    assert.equal(
+      harness.saveWorkspace.mock.calls[0][1].files["a.ts"].content,
+      "edited",
+    );
 
     harness.saveWorkspace.mockClear();
     await act(async () => result.current.setSessionId("A"));
-    const [id, workspace] = harness.saveWorkspace.mock.calls[0];
-    assert.equal(id, "A");
-    assert.equal(workspace.files["a.ts"].content, "edited");
-    assert.equal(result.current.unsavedSessionId, null);
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    assert.equal(harness.saveWorkspace.mock.calls.length, 0);
   });
 
-  it("writes the pending change when the editor unmounts", async () => {
-    const { result, unmount } = renderHook(() => useEditorWorkspace());
+  it("makes a switch back wait for a write that the debounce timer started", async () => {
+    const { result } = renderHook(() => useEditorWorkspace());
     await act(async () => result.current.setSessionId("A"));
     act(() => result.current.updateFile("a.ts", "edited"));
-    harness.saveWorkspace.mockClear();
-    unmount();
-    assert.equal(harness.saveWorkspace.mock.calls.length, 1);
+    const gate = deferred();
+    harness.saveWorkspace.mockImplementation(
+      async (
+        id: string,
+        ws: { files: Record<string, { content: string }> },
+      ) => {
+        harness.order.push(`save:${id}:${ws.files["a.ts"].content}`);
+        await gate.promise;
+        harness.order.push(`saved:${id}`);
+        return { success: true, value: undefined };
+      },
+    );
+    harness.order = [];
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    assert.deepEqual(harness.order, ["save:A:edited"]);
+
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = result.current.setSessionId("B");
+      second = result.current.setSessionId("A");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    assert.deepEqual(harness.order, ["save:A:edited"]);
+    await act(async () => {
+      gate.resolve();
+      await first;
+      await second;
+    });
+    assert.deepEqual(harness.order, ["save:A:edited", "saved:A", "load:A"]);
+  });
+
+  it("stops waiting for a write that never returns, shows not saved and loads", async () => {
+    const { result } = renderHook(() => useEditorWorkspace());
+    await act(async () => result.current.setSessionId("A"));
+    act(() => result.current.updateFile("a.ts", "edited"));
+    harness.saveWorkspace.mockImplementation(() => new Promise(() => {}));
+    harness.order = [];
+    let switching!: Promise<void>;
+    act(() => {
+      switching = result.current.setSessionId("B");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    assert.deepEqual(harness.order, []);
     assert.equal(harness.saveWorkspace.mock.calls[0][0], "A");
+    assert.equal(
+      harness.saveWorkspace.mock.calls[0][1].files["a.ts"].content,
+      "edited",
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(30000);
+      await switching;
+    });
+    assert.deepEqual(harness.order, ["load:B"]);
+    assert.equal(result.current.notSaving, true);
   });
 });
