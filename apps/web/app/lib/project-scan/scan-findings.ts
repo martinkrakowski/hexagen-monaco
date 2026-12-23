@@ -19,10 +19,18 @@ import type { ScanFinding, ScanFindings } from "./types";
  * meant for the terminal of the machine it ran on.
  */
 
+/** Shown in place of a linter text that names a place outside the checkout. */
+const OUTSIDE_TEXT =
+  "The linter's text for this finding names a place outside the repository, so it is not shown here.";
+
+const OUTSIDE_REASON =
+  "The reason recorded for this finding names a place outside the repository, so it is not shown here.";
+
 /** Completes "The scan reported: …" on the findings and report screens. */
 const NOT_COLLECTED =
   "the architecture check did not finish with a findings list";
 const UNREADABLE = "the findings list came back in a form this page cannot use";
+const OUTSIDE = "a finding names a file outside the repository";
 const TOO_MANY = `there are more than ${MAX_SCAN_FINDINGS} findings`;
 
 function notCollected(
@@ -55,19 +63,89 @@ function relativeTo(checkoutDirs: readonly string[], text: string): string {
   );
 }
 
+function isAbsolutePath(text: string): boolean {
+  return /^(?:[A-Za-z]:)?[\\/]+[^\\/)\]}]/.test(text);
+}
+
+/** `..`, also with a bracket of the sentence around it. */
+const PARENT_FOLDER = /^[([{]*\.\.[)\]}]*$/;
+
+/**
+ * How many folders below the root `relative` ends, read from `depth` folders
+ * below it; -1 once it goes above the root.
+ */
+function depthAfter(depth: number, relative: string): number {
+  for (const part of relative.split(/[\\/]+/)) {
+    if (part === "" || part === ".") continue;
+    depth += PARENT_FOLDER.test(part) ? -1 : 1;
+    if (depth < 0) return -1;
+  }
+  return depth;
+}
+
+/** The linter reports files relative to the repository. */
+function isOutside(file: string): boolean {
+  return /^(?:[A-Za-z]:)?[\\/]/.test(file) || depthAfter(0, file) < 0;
+}
+
+/**
+ * Whether a linter text names a place outside the checkout. The linter quotes an
+ * import as it stands in the code, so a quoted `../` starts at the finding's own
+ * file. A file name is not quoted and starts at the root of the repository. The
+ * finding's own `specifier` is sent beside the text, so it is no news here.
+ */
+function namesOutside(
+  text: string,
+  { file, specifier }: Pick<ScanFinding, "file" | "specifier">,
+): boolean {
+  // Once for the whole text: a file name can be long, and so can the text.
+  const depth = depthAfter(0, file.split(/[\\/]/).slice(0, -1).join("/"));
+  // Neither an address on the web nor "'/server' subpaths" is a place on a disk.
+  const words = text
+    .replace(/\bhttps?:\/\/\S+|'\/[\w-]+'(?= subpaths\b)/g, "")
+    // Brackets belong to folder names such as `[id]` and `(shop)`, except
+    // the one that opens a full path.
+    .replace(/[([{](?=(?:[A-Za-z]:)?[\\/])/g, " ")
+    .matchAll(/(['"`]?)([^\s'"`<>,;:=]+)/g);
+  for (const [, quote, word] of words) {
+    if (word === specifier) continue;
+    if (isAbsolutePath(word)) return true;
+    if (depthAfter(quote === "" ? 0 : depth, word) < 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Findings of all buckets, each counted once: an entry whose date has passed is
+ * in `expired`, and the violation it used to cover is in `fresh` as well.
+ */
+export function countScanFindings(
+  buckets: Pick<ScanFindings, "fresh" | "baselined" | "stale" | "expired">,
+): number {
+  const key = ({ rule, file, specifier }: ScanFinding) =>
+    JSON.stringify([rule, file, specifier]);
+  const fresh = new Set(buckets.fresh.map(key));
+  return (
+    buckets.fresh.length +
+    buckets.baselined.length +
+    buckets.stale.length +
+    buckets.expired.filter((entry) => !fresh.has(key(entry))).length
+  );
+}
+
 function clipText(text: string): string {
   return text.length > MAX_SCAN_FINDING_TEXT_CHARS
     ? `${text.slice(0, MAX_SCAN_FINDING_TEXT_CHARS)}…`
     : text;
 }
 
-/** One rebuilt finding, or `null` when it does not have the agreed shape. */
+/** One rebuilt finding, or why the whole list cannot be sent. */
 function readFinding(
   value: unknown,
   checkoutDirs: readonly string[],
   hide: (text: string) => string,
-): ScanFinding | null {
-  if (!isRecord(value)) return null;
+): ScanFinding | typeof UNREADABLE | typeof OUTSIDE {
+  if (!isRecord(value)) return UNREADABLE;
   const { rule, file, specifier, message, reason, expires } = value;
 
   // Rule, file and specifier identify the finding in a baseline file, and an
@@ -79,19 +157,26 @@ function readFinding(
     !checkoutDirs.some((dir) => text.includes(dir)) &&
     hide(text) === text;
 
-  if (!isWhole(rule) || !isWhole(file) || !isWhole(specifier)) return null;
-  if (typeof message !== "string") return null;
-  if (reason !== undefined && typeof reason !== "string") return null;
-  if (expires !== undefined && !isWhole(expires)) return null;
+  if (!isWhole(rule) || !isWhole(file) || !isWhole(specifier)) {
+    return UNREADABLE;
+  }
+  if (typeof message !== "string") return UNREADABLE;
+  if (reason !== undefined && typeof reason !== "string") return UNREADABLE;
+  if (expires !== undefined && !isWhole(expires)) return UNREADABLE;
+  if (isOutside(file)) return OUTSIDE;
 
-  const shown = (text: string) =>
-    clipText(hide(relativeTo(checkoutDirs, text)));
+  const shown = (text: string, replacement: string) => {
+    const relative = hide(relativeTo(checkoutDirs, text));
+    return namesOutside(relative, { file, specifier })
+      ? replacement
+      : clipText(relative);
+  };
   return {
     rule,
     file,
     specifier,
-    message: shown(message),
-    ...(reason === undefined ? {} : { reason: shown(reason) }),
+    message: shown(message, OUTSIDE_TEXT),
+    ...(reason === undefined ? {} : { reason: shown(reason, OUTSIDE_REASON) }),
     ...(expires === undefined ? {} : { expires }),
   };
 }
@@ -123,39 +208,29 @@ export function forwardScanFindings(
     return notCollected(UNREADABLE);
   }
 
-  // Counted before any entry is read. A shortened list would show a smaller
-  // debt than the repository has, so over the limit there is no list at all.
-  const count = fresh.length + baselined.length + stale.length + expired.length;
-  if (count > MAX_SCAN_FINDINGS) return notCollected(TOO_MANY, "too-many");
+  // A shortened list would show a smaller debt than the repository has, so over
+  // the limit there is no list at all. What is certain without reading an entry
+  // comes first; only `expired` can repeat a finding of another bucket.
+  const tooMany = () => notCollected(TOO_MANY, "too-many");
+  const certain = fresh.length + baselined.length + stale.length;
+  if (Math.max(certain, expired.length) > MAX_SCAN_FINDINGS) return tooMany();
 
-  const readAll = (entries: readonly unknown[]): ScanFinding[] | null => {
-    const read: ScanFinding[] = [];
+  const buckets: Record<
+    "fresh" | "baselined" | "stale" | "expired",
+    ScanFinding[]
+  > = { fresh: [], baselined: [], stale: [], expired: [] };
+  for (const [entries, read] of [
+    [fresh, buckets.fresh],
+    [baselined, buckets.baselined],
+    [stale, buckets.stale],
+    [expired, buckets.expired],
+  ]) {
     for (const entry of entries) {
       const finding = readFinding(entry, checkoutDirs, hide);
-      if (finding === null) return null;
+      if (typeof finding === "string") return notCollected(finding);
       read.push(finding);
     }
-    return read;
-  };
-  const buckets = {
-    fresh: readAll(fresh),
-    baselined: readAll(baselined),
-    stale: readAll(stale),
-    expired: readAll(expired),
-  };
-  if (
-    buckets.fresh === null ||
-    buckets.baselined === null ||
-    buckets.stale === null ||
-    buckets.expired === null
-  ) {
-    return notCollected(UNREADABLE);
   }
-  return {
-    collected: true,
-    fresh: buckets.fresh,
-    baselined: buckets.baselined,
-    stale: buckets.stale,
-    expired: buckets.expired,
-  };
+  if (countScanFindings(buckets) > MAX_SCAN_FINDINGS) return tooMany();
+  return { collected: true, ...buckets };
 }
