@@ -53,7 +53,7 @@ export interface PipelineGenerationResponse {
   registeredInManifest: boolean;
 }
 
-export interface ManifestGenerationPort {
+export interface ManifestGenerationOrchestrationPort {
   generateTopology(
     request: TopologyGenerationRequest,
     signal?: AbortSignal,
