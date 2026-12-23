@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const BIN_NAME =
   process.platform === "win32" ? "hexagen-lint.cmd" : "hexagen-lint";
@@ -91,6 +92,24 @@ export function resolveArchLinterBin(startDir: string): string | null {
     if (fs.existsSync(candidate)) return candidate;
     const fromPackage = resolveFromPackage(dir);
     if (fromPackage !== null) return fromPackage;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * The linter installed with this tool: the arch-linter package found by walking
+ * up from the tool's own files, the way Node resolves a dependency. Returns its
+ * `.js` entry, to be run with `process.execPath` and no shell, or `null`.
+ */
+export function resolveToolLinterBin(
+  fromDir: string = path.dirname(fileURLToPath(import.meta.url)),
+): string | null {
+  let dir = path.resolve(fromDir);
+  for (;;) {
+    const bin = resolveFromPackage(dir);
+    if (bin !== null) return bin;
     const parent = path.dirname(dir);
     if (parent === dir) return null;
     dir = parent;
