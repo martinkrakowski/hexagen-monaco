@@ -67,7 +67,11 @@ export interface ScanReportRunner {
     format?: "html" | "md" | "both";
     handoff?: boolean;
     handoffOut?: string;
-    /** The findings of this scan's own linter run, so the report starts none. */
+    /**
+     * The findings of this scan's own linter run, so the report starts none.
+     * Absent when the report has to start the linter itself (Windows, when the
+     * scan's own start gave no findings).
+     */
     lint?: LintCollector;
   }): Promise<{
     markdownPath: string;
@@ -638,13 +642,22 @@ export async function runScan(
           "Skipped report — no .architecture/manifest.yaml (omit --skip-bootstrap, or run hexagen bootstrap --yes).",
         );
       } else {
+        // The scan starts no `.cmd` shim on Windows, but the report can (it
+        // uses a shell there), so it makes its own start when the scan's gave
+        // no findings. Everywhere else the linter runs once per scan.
+        const reportStartsLinter =
+          process.platform === "win32" &&
+          options.lint === undefined &&
+          !lintOutcome.findings.collected;
         try {
           const written = await (options.report ?? reportCommand)({
             cwd: root,
             format: "both",
             handoff: options.handoff === true,
             handoffOut: options.handoffOut,
-            lint: { collect: () => lintOutcome.findings },
+            lint: reportStartsLinter
+              ? undefined
+              : { collect: () => lintOutcome.findings },
           });
           reportPaths.push(written.markdownPath, written.htmlPath);
           nextSteps.push(`Wrote ${written.markdownPath}`);

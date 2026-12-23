@@ -199,19 +199,52 @@ setTimeout(() => {}, 60_000);`,
     assert.match(String(drift.failureReason), /EACCES/);
   });
 
-  it("names the exit code when the linter prints no JSON result", async () => {
+  it.each<BinKind>(["shim", "js"])(
+    "as %s, repeats what the linter wrote to stderr when it exits 2 without a JSON result",
+    async (kind) => {
+      await installLinter(
+        kind,
+        `console.error("FATAL ERROR: Zero resolvable source files were scanned.\\n  Check tsconfig.base.json.");
+process.exitCode = 2;`,
+      );
+
+      const drift = createSpawnLintCollector(root).collect();
+
+      assert.equal(drift.collected, false);
+      assert.equal(
+        drift.failureReason,
+        "hexagen-lint exited with code 2 and printed no JSON result: FATAL ERROR: Zero resolvable source files were scanned. Check tsconfig.base.json.",
+      );
+    },
+  );
+
+  it("repeats only the end of a long stderr text", async () => {
     await installLinter(
       "js",
-      `console.error("FATAL ERROR: Zero resolvable source files were scanned.");
+      `console.error("e".repeat(100_000) + " FATAL ERROR: the last line");
 process.exitCode = 2;`,
     );
+
+    const reason = String(
+      createSpawnLintCollector(root).collect().failureReason,
+    );
+
+    assert.match(
+      reason,
+      /exited with code 2 .*: …e+ FATAL ERROR: the last line$/,
+    );
+    assert.ok(reason.length < 2200, String(reason.length));
+  });
+
+  it("names the exit code when the linter prints nothing at all", async () => {
+    await installLinter("js", "process.exitCode = 2;");
 
     const drift = createSpawnLintCollector(root).collect();
 
     assert.equal(drift.collected, false);
     assert.match(
       String(drift.failureReason),
-      /exited with code 2 and printed no JSON result/,
+      /exited with code 2 and printed no JSON result; run hexagen-lint/,
     );
   });
 

@@ -11,7 +11,7 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
-**The engagement report has the linter's result on Linux and macOS.** `hexagen report` could not start `hexagen-lint` there, and the report said that live linter output was not collected. The "Drift vs baseline" section now has the counts and the list of fresh violations, also in the handoff zip and in the report `hexagen scan` writes. `hexagen scan` runs the linter once and uses that result for its report. On Windows `hexagen scan` does not start the installed `.cmd` linter, and its report now says so as well; `hexagen report` still runs it there. Exit codes are unchanged. `hexagen report` takes longer by one linter run.
+**The engagement report has the linter's result on Linux and macOS.** `hexagen report` could not start `hexagen-lint` there, and the report said that live linter output was not collected. The "Drift vs baseline" section now has the counts and the list of fresh violations, also in the handoff zip and in the report `hexagen scan` writes. The list has every fresh violation, so a report can be longer than before. `hexagen scan` runs the linter once and uses that result for its report. On Windows `hexagen scan` itself still does not start the installed `.cmd` linter; there the report starts it and keeps its section, as before. Exit codes are unchanged. `hexagen report` takes longer by one linter run.
 
 ## 0.20.0
 

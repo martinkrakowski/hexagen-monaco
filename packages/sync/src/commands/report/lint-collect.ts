@@ -65,16 +65,36 @@ function runLinter(bin: string, root: string, timeoutMs: number): string {
     : execFileSync(bin, rooted, options);
 }
 
+/** Longest part of the linter's own message that a report repeats. */
+const LINT_MESSAGE_MAX_CHARS = 2000;
+
+/**
+ * Why a run printed no JSON result. The linter says so on stderr ("FATAL
+ * ERROR: ..."), so that text is the reason: on one line, because the report
+ * puts it inside a sentence, and only its end when it is long.
+ */
+function noResultReason(status: number, stderr: string): string {
+  const outcome = `hexagen-lint exited with code ${status} and printed no JSON result`;
+  const text = stderr.replace(/\s+/g, " ").trim();
+  if (text === "") {
+    return `${outcome}; run hexagen-lint to see its message`;
+  }
+  return text.length > LINT_MESSAGE_MAX_CHARS
+    ? `${outcome}: …${text.slice(-LINT_MESSAGE_MAX_CHARS)}`
+    : `${outcome}: ${text}`;
+}
+
 /** Parse the linter's stdout; an unreadable result always carries a reason. */
-function readLintOutput(stdout: string, status: number): DriftSummary {
+function readLintOutput(
+  stdout: string,
+  status: number,
+  stderr = "",
+): DriftSummary {
   try {
     const parsed = parseLintJson(stdout);
     return parsed.collected || parsed.failureReason !== undefined
       ? parsed
-      : empty(
-          false,
-          `hexagen-lint exited with code ${status} and printed no JSON result; run hexagen-lint to see its message`,
-        );
+      : empty(false, noResultReason(status, stderr));
   } catch (parseError) {
     return empty(
       false,
@@ -102,6 +122,7 @@ export function createSpawnLintCollector(
       } catch (error) {
         const err = error as {
           stdout?: string;
+          stderr?: string;
           status?: number | null;
           signal?: string | null;
           message?: string;
@@ -120,7 +141,7 @@ export function createSpawnLintCollector(
         }
         // A non-zero exit is how the linter reports violations.
         if (typeof err.status === "number") {
-          return readLintOutput(err.stdout ?? "", err.status);
+          return readLintOutput(err.stdout ?? "", err.status, err.stderr ?? "");
         }
         // Not err.message here: for a process that ran, it repeats all of stderr.
         if (err.signal) {

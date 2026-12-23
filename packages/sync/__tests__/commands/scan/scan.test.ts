@@ -12,6 +12,7 @@ import {
   scanCommander,
 } from "../../../src/commands/scan/index.js";
 import { CURRENT_SCHEMA_VERSION, ScanEnvelope } from "@hexagen/shared";
+import { writeBinStub } from "../../helpers/published-layout.js";
 
 async function makeRepo(): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-scan-"));
@@ -1343,6 +1344,119 @@ process.exitCode = 1;
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  // Windows: the scan does not start the `.cmd` shim, so the one start is the
+  // report's own. Elsewhere the one start is the scan's.
+  it("an installed shim is started once and the report has its finding", async () => {
+    const root = await makeHandoffRepo();
+    const starts = path.join(root, "starts.log");
+    try {
+      const script = path.join(root, "fake-linter.cjs");
+      await fs.writeFile(
+        script,
+        `require("node:fs").appendFileSync(${JSON.stringify(starts)}, "x");
+process.stdout.write(JSON.stringify({
+  fresh: [{ rule: "r", file: "from-shim.ts", specifier: "", message: "m" }],
+  baselined: [], stale: [], expired: [], filesScanned: 1,
+}) + "\\n");
+process.exitCode = 1;
+`,
+        "utf8",
+      );
+      await writeBinStub(
+        path.join(root, "node_modules", ".bin"),
+        "hexagen-lint",
+        {
+          sh: `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
+          cmd: `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+        },
+      );
+
+      const result = await runScan({ root, yes: true });
+
+      assert.equal(
+        result.success,
+        true,
+        result.success ? "" : result.error.message,
+      );
+      if (!result.success) return;
+      const { findings, reportMarkdown } = result.value.envelope;
+      assert.match(String(reportMarkdown), /^- `r` `from-shim\.ts`$/m);
+      assert.equal(await fs.readFile(starts, "utf8"), "x");
+      const windows = process.platform === "win32";
+      assert.equal(findings.collected, !windows);
+      assert.equal(result.value.lintExitCode, windows ? 2 : 1);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // The choice itself, on every host: the platform is stubbed and the report
+  // is a recorder, because Node picks its shell by the same platform value.
+  it.each([
+    { platform: "win32", linter: "fails", reportStarts: true },
+    { platform: "win32", linter: "reports", reportStarts: false },
+    { platform: "win32", linter: "injected", reportStarts: false },
+    { platform: "linux", linter: "fails", reportStarts: false },
+    { platform: "darwin", linter: "fails", reportStarts: false },
+  ])(
+    "on $platform, when the linter $linter, the report starts it itself: $reportStarts",
+    async ({ platform, linter, reportStarts }) => {
+      const root = await makeHandoffRepo();
+      const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+      try {
+        const pkgDir = path.join(
+          root,
+          "node_modules",
+          "@hexagen",
+          "arch-linter",
+        );
+        await fs.mkdir(pkgDir, { recursive: true });
+        await fs.writeFile(
+          path.join(pkgDir, "package.json"),
+          JSON.stringify({ bin: { "hexagen-lint": "cli.cjs" } }),
+          "utf8",
+        );
+        await fs.writeFile(
+          path.join(pkgDir, "cli.cjs"),
+          linter === "reports"
+            ? `console.log(JSON.stringify({ fresh: [], baselined: [], stale: [], expired: [] }));`
+            : "process.exitCode = 2;",
+          "utf8",
+        );
+        const seen: unknown[] = [];
+        Object.defineProperty(process, "platform", {
+          ...original,
+          value: platform,
+        });
+
+        const result = await runScan({
+          root,
+          yes: true,
+          ...(linter === "injected" ? { lint: silentLint } : {}),
+          report: async (options) => {
+            seen.push(options.lint?.collect().collected);
+            return {
+              markdownPath: path.join(root, "r.md"),
+              htmlPath: path.join(root, "r.html"),
+            };
+          },
+        });
+
+        assert.equal(
+          result.success,
+          true,
+          result.success ? "" : result.error.message,
+        );
+        assert.deepEqual(seen, [
+          reportStarts ? undefined : linter === "reports",
+        ]);
+      } finally {
+        Object.defineProperty(process, "platform", original);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("the report repeats the scan's reason when the findings were not read", async () => {
     const root = await makeHandoffRepo();
