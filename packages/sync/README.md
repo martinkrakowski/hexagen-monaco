@@ -1263,4 +1263,8 @@ The source `packages/sync/package.json` is never mutated by this process.
 
 Licensed under the Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2). See [LICENSE](./LICENSE). Versions published before this change keep the licence they were released under.
 
+This package also contains compiled code from these packages of the same repository: `@hexagen/ontology`, `@hexagen/project-configuration`, `@hexagen/shared` and `@hexagen/template-engine`, and the template files of the template engine. In the repository the first of these is in the tier "Command-line toolchain" and the others are in the tier "Platform and generator packs" (see [LICENSING.md](https://github.com/martinkrakowski/hexagen-monaco/blob/main/LICENSING.md#what-the-npm-packages-contain)).
+
+Everything inside a published version of this package, including that compiled code and those template files, is licensed under FSL-1.1-ALv2 in the form in which it is published; the source of those packages in the repository stays in the tier named above. This describes each version as published and does not change any published version's licence.
+
 The Hexagen-Monaco name is a trademark of Krakowski Cloud Solutions, LLC.
