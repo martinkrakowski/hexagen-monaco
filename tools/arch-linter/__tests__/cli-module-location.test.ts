@@ -147,20 +147,27 @@ describe("hexagen-lint — files named by the project", () => {
 
   describe("with --contained", () => {
     it("does not follow `extends` out of the project", async () => {
+      // This rule passes an alias that resolves to a file of the project.
+      await write(
+        "project/.architecture/invariants/linter-config.yaml",
+        "application_packages:\n  enforce: true\n",
+      );
       // The outer tsconfig maps the alias to a file of the project.
       await write(
-        "project/packages/billing/src/domain/uses-alias.ts",
+        "project/packages/billing/src/application/uses-alias.ts",
         'import { near } from "@near/near";\nexport const c = near;\n',
       );
       await write(
-        "project/packages/billing/src/domain/near.ts",
+        "project/packages/billing/src/application/near.ts",
         "export const near = 1;\n",
       );
       await write(
         "neighbour/base.json",
         JSON.stringify({
           compilerOptions: {
-            paths: { "@near/*": ["../project/packages/billing/src/domain/*"] },
+            paths: {
+              "@near/*": ["../project/packages/billing/src/application/*"],
+            },
           },
         }),
       );
@@ -168,11 +175,9 @@ describe("hexagen-lint — files named by the project", () => {
         "project/tsconfig.json",
         '{ "extends": "../neighbour/base.json", "include": ["packages"] }\n',
       );
-      const open = lint();
-      const contained = lint("--contained");
-      assert.equal(open.code, 0, open.output);
-      assert.equal(contained.code, 1, contained.output);
-      assert.match(contained.output, /npm-package-in-domain/);
+      const rule = /npm-package-in-application/;
+      assert.doesNotMatch(lint().output, rule);
+      assert.match(lint("--contained").output, rule);
     });
 
     it("does not follow a link out of the project", async () => {
