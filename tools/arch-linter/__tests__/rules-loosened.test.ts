@@ -374,6 +374,12 @@ describe("classifyRulesLoosened — rules turned off", () => {
     ]);
   });
 
+  it("reports the browser-global rule no longer enforced", () => {
+    loosens(rules(config({ domain_globals: { enforce: true } })), rules(), [
+      "rule-off | dom-global-in-domain | domain_globals.enforce is no longer true",
+    ]);
+  });
+
   it("reports a convention removed, downgraded, or without its marker", () => {
     const server = (extra: Record<string, unknown>) =>
       rules(config({ subpath_conventions: { server: { ...extra } } }));

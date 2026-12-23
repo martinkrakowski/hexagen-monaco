@@ -40,6 +40,13 @@ export interface LinterConfig {
   };
   /** Per-context exceptions to `npm-package-in-application`. */
   application_package_allowlist?: ApplicationPackageAllowlistEntry[];
+  /**
+   * Whether `dom-global-in-domain` runs. **Opt-in; absent means off.** It has no
+   * allow-list; uses that exist when it is turned on go into the baseline.
+   */
+  domain_globals?: {
+    enforce?: boolean;
+  };
   package_rules?: {
     name: string;
     restricted_to?: string[];

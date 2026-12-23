@@ -12,6 +12,7 @@
  * row's finding attributable to the row and not to the setup.
  */
 import type { Manifest } from "@hexagen/sync";
+import { DOM_GLOBALS } from "../../src/dom-global-violation.js";
 
 export interface PlantedViolation {
   /** Rule id, as the linter reports it in `--json` (`fresh[].rule`). */
@@ -120,8 +121,9 @@ function ordersPackageJson(serverTypes: string): string {
  *
  * Some rules are opt-in and a generated project ships with them off:
  * `subpath-convention`, the two server-marker rules,
- * `context-declaration-drift`, `npm-package-in-application`, and the import
- * rules on forms other than import declarations. The setup switches them on and gives the tree a
+ * `context-declaration-drift`, `npm-package-in-application`,
+ * `dom-global-in-domain`, and the import rules on forms other than import
+ * declarations. The setup switches them on and gives the tree a
  * correct server barrel and a correct registry, so they run and find nothing.
  */
 export const PROJECT_FILES: Readonly<Record<string, string>> = {
@@ -151,6 +153,9 @@ import_forms:
   enforce: true
 
 application_packages:
+  enforce: true
+
+domain_globals:
   enforce: true
 `,
   },
@@ -287,6 +292,13 @@ export const PLANTED_VIOLATIONS: readonly PlantedViolation[] = [
     files: { [APPLICATION_FILE]: text },
     file: APPLICATION_FILE,
     specifier: "zod",
+  })),
+  ...DOM_GLOBALS.map((name) => ({
+    rule: "dom-global-in-domain",
+    title: `a domain file uses the browser global ${name}`,
+    files: { [DOMAIN_FILE]: `export const planted = () => ${name};\n` },
+    file: DOMAIN_FILE,
+    specifier: name,
   })),
   {
     rule: "in-port-unknown",
