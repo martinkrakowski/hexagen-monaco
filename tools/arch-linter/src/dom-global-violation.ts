@@ -137,23 +137,39 @@ function namesUsedAt(file: SourceFile, node: ts.Node): string[] {
       ? [key.text]
       : [];
   }
-  // `const { document } = globalThis`
+  return destructuredNames(file, node).filter((name) => NAMES.has(name));
+}
+
+/**
+ * The keys a destructuring takes from `globalThis`: in a variable, a parameter
+ * or a binding default, and in an assignment.
+ */
+function destructuredNames(file: SourceFile, node: ts.Node): string[] {
+  let keys: (ts.Node | undefined)[] = [];
   if (
-    ts.isVariableDeclaration(node) &&
+    (ts.isVariableDeclaration(node) ||
+      ts.isParameter(node) ||
+      ts.isBindingElement(node)) &&
     ts.isObjectBindingPattern(node.name) &&
     node.initializer &&
     isGlobalThis(file, node.initializer)
   ) {
-    return node.name.elements.flatMap((element) => {
-      const key = element.propertyName ?? element.name;
-      return (ts.isIdentifier(key) || ts.isStringLiteral(key)) &&
-        !element.dotDotDotToken &&
-        NAMES.has(key.text)
-        ? [key.text]
-        : [];
-    });
+    keys = node.name.elements
+      .filter((element) => !element.dotDotDotToken)
+      .map((element) => element.propertyName ?? element.name);
   }
-  return [];
+  // `({ document: d } = globalThis)`
+  if (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ts.isObjectLiteralExpression(node.left) &&
+    isGlobalThis(file, node.right)
+  ) {
+    keys = node.left.properties.map((property) => property.name);
+  }
+  return keys.flatMap((key) =>
+    key && (ts.isIdentifier(key) || ts.isStringLiteral(key)) ? [key.text] : [],
+  );
 }
 
 /** One finding per global a file uses, in order of first use. */

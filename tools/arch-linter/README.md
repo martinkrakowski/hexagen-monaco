@@ -353,7 +353,8 @@ domain_globals:
 It reports `window`, `document`, `localStorage`, `sessionStorage`, `navigator`,
 `indexedDB`, `XMLHttpRequest` and `location` used as a value in a `domain/` file,
 once per name and file. `typeof window === "undefined"`, `globalThis.document`,
-`globalThis["document"]` and `const { document } = globalThis` are uses. A name the
+`globalThis["document"]` and destructuring from `globalThis` (`const { document } =
+globalThis`, a parameter default, an assignment) are uses. A name the
 file binds itself (a variable, a parameter, an import), a property called
 `location`, a type, a comment and a string are not; `declare const window` binds
 nothing. The project's `lib` setting makes no difference. `*.test.*` and `*.spec.*`

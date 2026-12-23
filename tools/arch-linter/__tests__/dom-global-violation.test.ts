@@ -57,6 +57,22 @@ const HITS: Record<string, [text: string, names: string[]]> = {
     "export const a = window.location.href;",
     ["window"],
   ],
+  "destructuring globalThis in a parameter default": [
+    "export const f = ({ document: d } = globalThis as any) => d;",
+    ["document"],
+  ],
+  "destructuring globalThis in a binding default": [
+    "export const f = ({ a: { navigator: n } = globalThis }: any) => n;",
+    ["navigator"],
+  ],
+  "destructuring globalThis in an assignment": [
+    "export let d: unknown;\n({ document: d } = globalThis as any);",
+    ["document"],
+  ],
+  "a shorthand destructuring assignment to a local": [
+    "export let location: unknown;\n({ location } = globalThis as any);",
+    ["location"],
+  ],
   "a shorthand property": ["export const a = { location };", ["location"]],
   "a default value": [
     "export const a = (s = sessionStorage) => s;",
@@ -107,6 +123,8 @@ const NON_HITS: Record<string, string> = {
   "a parameter": "export const f = (location: string) => location.length;",
   "a destructured parameter":
     "export const f = ({ window }: { window: number }) => window;",
+  "destructuring a local in a parameter default and an assignment":
+    "const o = { document: 1 };\nexport let d = 0;\n({ document: d } = o);\nexport const f = ({ document: x } = o) => x;",
   "a renamed destructured property":
     "export const f = ({ window: w }: { window: number }) => w;",
   "a catch variable":
