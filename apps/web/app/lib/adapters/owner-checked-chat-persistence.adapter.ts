@@ -11,14 +11,14 @@ import {
   defaultUserIdSource,
   resetCachedUserId,
 } from "./http-owner-document.adapter";
+import {
+  LIFT_STAMP_KEY,
+  WORKSPACE_KEY_PREFIX,
+} from "./idb-editor-workspace.adapter";
 
 const THREAD_OWNER_PREFIX = "hexagen:governance-owner:";
 /** The browser adapter's key prefix for a stored thread. */
 const STORED_THREAD_PREFIX = "hexagen:governance:";
-/** Mirrors the editor workspace adapter's key prefix for a cached workspace. */
-const WORKSPACE_KEY_PREFIX = "hexagen:workspace:";
-/** Mirrors the editor workspace adapter's per-project lift stamp map key. */
-const LIFT_STAMP_KEY = "hexagen:workspace-lift";
 /** Recorded for a thread written with nobody signed in. */
 const NO_OWNER = "";
 
@@ -66,14 +66,15 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
     try {
       const userId = await this.confirmedUser();
       const kept = await this.threadsOfOthers(projectId, userId);
-      const keptWorkspace = await this.workspaceOfOther(projectId, userId);
-      const purged = await this.inner.purgeProjectData(projectId);
+      const keepWorkspace = await this.holdsOthersWorkspace(projectId, userId);
+      // The inner purge leaves the workspace key alone, so it is never
+      // removed and written back, and a write made meanwhile is not lost.
+      const purged = await this.inner.purgeProjectData(projectId, {
+        keepWorkspace,
+      });
       for (const [contextKey, entries] of kept) {
         const back = await this.inner.saveGovernanceThread(contextKey, entries);
         if (!back.success) return back;
-      }
-      if (keptWorkspace !== undefined) {
-        await set(WORKSPACE_KEY_PREFIX + projectId, keptWorkspace.value);
       }
       return purged;
     } catch (cause) {
@@ -209,23 +210,23 @@ export class OwnerCheckedChatPersistence implements ChatPersistencePort {
   }
 
   /**
-   * The project's cached workspace when it was recorded for another sign-in,
-   * held so it can be put back after the purge; undefined when the user may
-   * remove it. The owner rule is the one used for threads.
+   * Whether the project's cached workspace is recorded for another sign-in, so
+   * the purge must leave it. The owner rule is the one used for threads.
    */
-  private async workspaceOfOther(
+  private async holdsOthersWorkspace(
     projectId: string,
     userId: string | null,
-  ): Promise<{ value: unknown } | undefined> {
-    const value = await get<unknown>(WORKSPACE_KEY_PREFIX + projectId);
-    if (value === undefined) return undefined;
+  ): Promise<boolean> {
+    if ((await get<unknown>(WORKSPACE_KEY_PREFIX + projectId)) === undefined) {
+      return false;
+    }
     const stamps =
       await get<Record<string, { ownerId?: string } | undefined>>(
         LIFT_STAMP_KEY,
       );
     const owner =
       stamps?.[projectId]?.ownerId ?? (await this.fallbackOwner()) ?? NO_OWNER;
-    return owner === NO_OWNER || owner === userId ? undefined : { value };
+    return !(owner === NO_OWNER || owner === userId);
   }
 
   private async currentUser(): Promise<string | null> {

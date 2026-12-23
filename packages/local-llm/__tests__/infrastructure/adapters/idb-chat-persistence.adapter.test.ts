@@ -126,6 +126,17 @@ describe("IDBChatPersistenceAdapter.purgeProjectData — one transaction", () =>
     assert.strictEqual(idb.storeCallLog.mode, "readwrite");
   });
 
+  it("leaves the workspace key out of the one transaction when asked", async () => {
+    const adapter = new IDBChatPersistenceAdapter();
+    const purged = await adapter.purgeProjectData(P, { keepWorkspace: true });
+
+    assert.strictEqual(purged.success, true);
+    assert.strictEqual(idb.storeCallLog.count, 1, "exactly one store() call");
+    const exact = idb.deleteCalls.filter((d) => typeof d === "string");
+    assert.deepStrictEqual(exact, [`${WIZARD_DRAFT_PREFIX}${P}`]);
+    assert.strictEqual(idb.deleteCalls.length, 3, "draft + two ranges");
+  });
+
   it("deletes the two exact keys and the two range bounds, each with the - after the id", async () => {
     const adapter = new IDBChatPersistenceAdapter();
     await adapter.purgeProjectData(P);

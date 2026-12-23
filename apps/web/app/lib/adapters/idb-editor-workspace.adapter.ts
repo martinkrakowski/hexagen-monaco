@@ -7,8 +7,8 @@ import type {
   WorkspaceConflictBackup,
 } from "@hexagen/shared";
 
-const WORKSPACE_KEY_PREFIX = "hexagen:workspace:";
-const LIFT_STAMP_KEY = "hexagen:workspace-lift";
+export const WORKSPACE_KEY_PREFIX = "hexagen:workspace:";
+export const LIFT_STAMP_KEY = "hexagen:workspace-lift";
 const CONFLICTS_KEY = "hexagen:workspace-conflicts";
 const CONFLICT_BACKUP_KEY_PREFIX = "hexagen:workspace-conflict-backup:";
 /** Backups kept per project; a fourth drops the oldest. */
