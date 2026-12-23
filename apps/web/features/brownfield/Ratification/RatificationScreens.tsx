@@ -183,6 +183,9 @@ export function RatificationScreens({
       view.state === "layout_ratify" ? null : (view.layoutDraft ?? null),
     );
 
+  // True while S4 shows a context list that replaced earlier answers.
+  const [manifestReset, setManifestReset] = useState(false);
+
   /**
    * Ratifying the layout also DROPS a manifest draft seeded from an older one.
    *
@@ -198,6 +201,7 @@ export function RatificationScreens({
         manifest !== null &&
         manifestMatchesLayout(manifest, confirmedLayout, layoutDraft);
       setConfirmedLayout(layoutDraft);
+      setManifestReset(manifest !== null && !keep);
       dispatch(
         { type: "RATIFY_LAYOUT" },
         {
@@ -306,6 +310,12 @@ export function RatificationScreens({
           </Button>
         }
       >
+        {manifestReset && (
+          <BrownfieldNotice>
+            The layout changed, so this step starts again from the new list of
+            contexts. Your earlier answers here were not kept.
+          </BrownfieldNotice>
+        )}
         <ManifestRatify
           draft={manifestDraft}
           onDraftChange={handleManifestDraftChange}

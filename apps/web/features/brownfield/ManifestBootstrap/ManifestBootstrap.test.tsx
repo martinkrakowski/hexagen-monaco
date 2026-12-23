@@ -282,6 +282,10 @@ describe("ManifestBootstrap", () => {
       expect(screen.getByRole("alert").textContent).toMatch(
         /did not answer in time/,
       );
+      // And anything still sent after it carries the ended signal.
+      const [url, init] = fetchMock.mock.lastCall as [string, RequestInit];
+      expect(url).toBe(BOOTSTRAP_ENDPOINT);
+      expect(init.signal?.aborted).toBe(true);
     } finally {
       vi.useRealTimers();
     }

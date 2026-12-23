@@ -547,6 +547,7 @@ describe("GithubScanPage — from the finished scan into ratification", () => {
     );
     await user.click(continueButton());
     expect(screen.getByDisplayValue("Takes orders")).toBeTruthy();
+    expect(screen.queryByText(/The layout changed/)).toBeNull();
 
     // Back with an edit: the list follows the layout just confirmed.
     await user.click(
@@ -561,6 +562,7 @@ describe("GithubScanPage — from the finished scan into ratification", () => {
       (screen.getByLabelText("Name of context 1") as HTMLInputElement).value,
     ).toBe("purchasing");
     expect(screen.queryByDisplayValue("Takes orders")).toBeNull();
+    expect(screen.getByText(/The layout changed/)).toBeTruthy();
   });
 
   it("keeps a typed reason while another finding is edited", async () => {
