@@ -141,6 +141,7 @@ export interface RunHistoryRepository {
 export function createRunHistoryRepository(
   db: PlatformDb,
   ownerId: string,
+  now: () => number = Date.now,
 ): RunHistoryRepository {
   const insert = `
     INSERT INTO run_events (
@@ -212,7 +213,7 @@ export function createRunHistoryRepository(
 
   return {
     async record(input) {
-      const now = input.now ?? Date.now();
+      const createdAt = input.now ?? Date.now();
       const telemetry = input.telemetry;
       const costCents = computeCostCents(
         telemetry.inputTokensEstimate,
@@ -252,7 +253,7 @@ export function createRunHistoryRepository(
         usedLlm: telemetry.usedLLM,
         summary: telemetry.summary,
         costCents,
-        createdAt: now,
+        createdAt,
       };
       const stored = (await db.get<RunEventRow>(insert, {
         id: record.id,
@@ -284,7 +285,7 @@ export function createRunHistoryRepository(
       return rows.map(rowToRecord);
     },
     async trend(days = 14) {
-      const since = Date.now() - days * 24 * 60 * 60 * 1000;
+      const since = now() - days * 24 * 60 * 60 * 1000;
       const rows = await db.all<{
         day: string;
         runs: number;
