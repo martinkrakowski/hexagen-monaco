@@ -10,7 +10,7 @@ import { emptyFormValues } from "@/project-config-presets";
 import {
   useSavedProjects,
   nextCopyName,
-  sameStoredValue,
+  sameContent,
   type ProjectCopyResult,
   type SavedProject,
   type GeneratedProjectContent,
@@ -409,29 +409,34 @@ export function useProjectLifecycle(
       }
       const isStillOpen = watchOpenProject();
       const values = structuredClone(formRef.current.getValues());
-      const source = openProjectId ? loadSavedProject(openProjectId) : null;
-      // An imported manifest is copied as written, and so is the manifest of
-      // a form with no unsaved change. Otherwise it follows the form, as the
-      // next autosave of the source would.
-      const keepStored =
-        openProjectId !== null &&
-        (isImportedFormState(values) ||
-          isImportedFormState(source?.formState) ||
-          sameStoredValue(values, source?.formState));
+      const loaded = loadedContentRef.current;
+      // The manifest this page loaded or last saved.
+      const held =
+        loaded?.projectId === openProjectId
+          ? loaded?.known.at(-1)?.manifestYaml
+          : undefined;
+      // The copy's manifest has to belong to the form on the page. The stored
+      // one does when the stored form is the same; otherwise an imported
+      // manifest is the one this page holds, and any other follows the form.
+      const manifestFor = (source: SavedProject | null) => {
+        if (source) {
+          const { manifestYaml } = source;
+          const onPage = { formState: values, manifestYaml };
+          if (sameContent(source.id, source, onPage)) return manifestYaml;
+          if (
+            isImportedFormState(values) ||
+            isImportedFormState(source.formState)
+          ) {
+            return held ?? manifestYaml;
+          }
+        }
+        return JSON.stringify(
+          wizardToManifest(values as Parameters<typeof wizardToManifest>[0]),
+        );
+      };
       let result: ProjectCopyResult;
       try {
-        result = await writeCopy(
-          openProjectId,
-          values,
-          keepStored
-            ? null
-            : JSON.stringify(
-                wizardToManifest(
-                  values as Parameters<typeof wizardToManifest>[0],
-                ),
-              ),
-          name,
-        );
+        result = await writeCopy(openProjectId, values, manifestFor, name);
       } catch {
         return COPY_FAILURE_MESSAGES.failed;
       }
@@ -439,7 +444,7 @@ export function useProjectLifecycle(
       if (isStillOpen()) openProject(result.project);
       return null;
     },
-    [openProjectId, loadSavedProject, watchOpenProject, writeCopy, openProject],
+    [openProjectId, watchOpenProject, writeCopy, openProject],
   );
 
   const canCopy = uiState.kind === "edit";

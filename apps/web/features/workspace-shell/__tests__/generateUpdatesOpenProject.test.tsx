@@ -12,7 +12,11 @@ import {
 } from "@testing-library/react";
 import { useFormContext, type UseFormReturn } from "react-hook-form";
 import type { ProjectConfig } from "@hexagen/project-configuration";
-import type { PersistenceError, SavedProject } from "@hexagen/shared";
+import {
+  SAVED_PROJECT_SCHEMA_VERSION,
+  type PersistenceError,
+  type SavedProject,
+} from "@hexagen/shared";
 
 const store = vi.hoisted(() => {
   const state = {
@@ -790,15 +794,88 @@ describe("saving a project as a copy", () => {
   });
 
   it("an imported project copies byte for byte", async () => {
-    await openSource(true);
+    const source = await openSource(true);
     await act(async () =>
       probe.form!.setValue("governance.workspaceName", "unsaved"),
     );
 
     await saveCopy();
 
-    assert.strictEqual(copyOf("a").manifestYaml, IMPORTED_YAML);
+    const copy = copyOf("a");
+    const form = structuredClone(source.formState) as ProjectConfig;
+    form.governance.workspaceName = "unsaved";
+    assert.notStrictEqual(copy.id, source.id);
+    assert.deepStrictEqual(copy, {
+      id: copy.id,
+      name: "name of a (copy)",
+      schemaVersion: SAVED_PROJECT_SCHEMA_VERSION,
+      createdAt: copy.createdAt,
+      updatedAt: copy.createdAt,
+      formState: form,
+      manifestYaml: IMPORTED_YAML,
+      layers: source.layers,
+    });
   });
+
+  it("takes the manifest of the form while its autosave is still being written", async () => {
+    await openSource();
+    const update = store.port.updateProjectRecord;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Writes wait; a read hands the record back unchanged and passes.
+    store.port.updateProjectRecord = async (id, updater) => {
+      const current = store.state.projects.find((p) => p.id === id)!;
+      if (updater(current) !== current) await held;
+      return update(id, updater);
+    };
+
+    try {
+      await act(async () => {
+        probe.form!.setValue("governance.workspaceName", "newer");
+        await probe.lifecycle!.handleNext();
+      });
+      await saveCopy();
+
+      const copy = copyOf("a");
+      assert.strictEqual(workspaceNameOf(copy), "newer");
+      assert.match(copy.manifestYaml, /newer/);
+    } finally {
+      store.port.updateProjectRecord = update;
+      await act(async () => release());
+    }
+  });
+
+  it.each([
+    ["a wizard", false],
+    ["an imported", true],
+  ])(
+    "keeps form and manifest together when %s source was saved elsewhere",
+    async (_kind, imported) => {
+      await openSource(imported);
+      store.state.projects = [
+        {
+          ...record("a", imported),
+          formState: formValues("theirs", imported) as unknown as Record<
+            string,
+            unknown
+          >,
+          manifestYaml: "system: theirs\n",
+        },
+      ];
+
+      await saveCopy();
+
+      const copy = copyOf("a");
+      assert.strictEqual(workspaceNameOf(copy), "a");
+      if (imported) assert.strictEqual(copy.manifestYaml, IMPORTED_YAML);
+      else {
+        assert.doesNotMatch(copy.manifestYaml, /theirs/);
+        assert.match(copy.manifestYaml, /billing/);
+      }
+    },
+  );
 
   it("a failed copy leaves the source open and unchanged", async () => {
     const source = await openSource();
@@ -850,6 +927,28 @@ describe("saving a project as a copy", () => {
     await act(async () => setActiveTenantId("org-1"));
 
     await confirmCopy();
+
+    assert.strictEqual(store.state.creates, 0);
+    assert.match(
+      screen.getByRole("alert").textContent!,
+      /organisation changed/,
+    );
+  });
+
+  it("saves nothing if the organisation changes while the source is read", async () => {
+    await openSource();
+    const update = store.port.updateProjectRecord;
+    store.port.updateProjectRecord = async (id, updater) => {
+      const result = await update(id, updater);
+      setActiveTenantId("org-1");
+      return result;
+    };
+
+    try {
+      await saveCopy();
+    } finally {
+      store.port.updateProjectRecord = update;
+    }
 
     assert.strictEqual(store.state.creates, 0);
     assert.match(

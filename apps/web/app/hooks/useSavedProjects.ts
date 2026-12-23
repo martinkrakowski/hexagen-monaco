@@ -107,7 +107,7 @@ function writeFailure(error: PersistenceError): ProjectWriteFailure {
 }
 
 /** Equality of stored values; a store may hand keys back in another order. */
-export function sameStoredValue(a: unknown, b: unknown): boolean {
+function sameStoredValue(a: unknown, b: unknown): boolean {
   const canonical = (value: unknown) =>
     JSON.stringify(value, (_key, inner: unknown) =>
       inner && typeof inner === "object" && !Array.isArray(inner)
@@ -124,7 +124,7 @@ export function sameStoredValue(a: unknown, b: unknown): boolean {
  * through the load normalization first: a listed record has been through it, a
  * record read for writing may not have been.
  */
-function sameContent(
+export function sameContent(
   id: string,
   a: GeneratedProjectContent,
   b: GeneratedProjectContent,
@@ -847,13 +847,13 @@ export function useSavedProjects() {
 
   // Saves `formState` as a new project, with the layers of `sourceId` as they
   // are stored. Nothing that ties the source to a place outside the record
-  // (GitHub link, publish choice) goes along. A null `manifestYaml` keeps the
-  // source's stored text.
+  // (GitHub link, publish choice) goes along. `manifestFor` picks the manifest
+  // once the source has been read, so it can be matched against what is stored.
   const saveCopy = useCallback(
     async (
       sourceId: string | null,
       formState: ProjectConfig,
-      manifestYaml: string | null,
+      manifestFor: (source: SavedProject | null) => string | undefined,
       name: string,
     ): Promise<ProjectCopyResult> => {
       const tenantId = getActiveTenantId();
@@ -863,7 +863,7 @@ export function useSavedProjects() {
         if (!read.ok) return read;
         source = read.project;
       }
-      const manifest = manifestYaml ?? source?.manifestYaml;
+      const manifest = manifestFor(source);
       if (manifest === undefined) return { ok: false, reason: "not-found" };
       // The stores address the organisation selected at call time.
       if (getActiveTenantId() !== tenantId) {
