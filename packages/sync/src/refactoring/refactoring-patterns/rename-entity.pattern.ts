@@ -4,7 +4,7 @@
 // This pattern renames a domain entity and updates all references.
 // Similar to rename-use-case but focuses on domain layer entities.
 
-import { Project } from "ts-morph";
+import type { Project } from "ts-morph";
 import path from "node:path";
 import fs from "node:fs/promises";
 import yaml from "js-yaml";
@@ -16,7 +16,7 @@ import type {
 import type { ChangeRecorder } from "../change-recorder.js";
 import type { RefactoringPattern, RefactoringResult } from "./base-pattern.js";
 import type { Manifest } from "../../types/manifest.js";
-import { saveProject } from "./refactoring-utils.js";
+import { createProject, saveProject } from "./refactoring-utils.js";
 
 /**
  * Pattern for renaming domain entities
@@ -28,14 +28,7 @@ export class RenameEntityPattern implements RefactoringPattern {
   private project: Project;
 
   constructor(private readonly workspaceRoot: string) {
-    this.project = new Project({
-      skipAddingFilesFromTsConfig: true,
-      compilerOptions: {
-        target: 99,
-        module: 99,
-        moduleResolution: 100,
-      },
-    });
+    this.project = createProject();
   }
 
   validate(
@@ -73,7 +66,6 @@ export class RenameEntityPattern implements RefactoringPattern {
       // Load affected files
       for (const file of impact.filesToModify) {
         if (file.path.endsWith(".ts") || file.path.endsWith(".tsx")) {
-          await recorder.capture(path.join(this.workspaceRoot, file.path));
           try {
             this.project.addSourceFileAtPath(
               path.join(this.workspaceRoot, file.path),
@@ -131,7 +123,7 @@ export class RenameEntityPattern implements RefactoringPattern {
         }
       }
 
-      await saveProject(this.project, recorder);
+      saveProject(this.project, recorder);
 
       return ok({
         success: errors.length === 0,
@@ -222,7 +214,7 @@ export class RenameEntityPattern implements RefactoringPattern {
         }
       }
 
-      await recorder.capture(manifestPath);
+      recorder.capture(manifestPath);
       await fs.writeFile(
         manifestPath,
         yaml.dump(manifest, { indent: 2 }),

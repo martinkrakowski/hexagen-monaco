@@ -37,6 +37,7 @@ const SRC = "packages/demo/src";
 const PORT = `${SRC}/old-thing-port.ts`;
 const USER = `${SRC}/user.ts`;
 const RENAMED = `${SRC}/new-thing-port.ts`;
+const BARREL = `${SRC}/index.ts`;
 
 let root: string;
 
@@ -77,7 +78,9 @@ beforeEach(() => {
   state.valid = true;
   state.duringValidation = undefined;
   state.cliOptions = [];
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "refactor-")));
+  root = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), "refactor-")),
+  );
   git("init", "-q");
   git("config", "user.email", "test@example.com");
   git("config", "user.name", "Test");
@@ -164,6 +167,72 @@ describe("a failed run", () => {
   });
 });
 
+/** `user.ts` reaches the port through a barrel that never names it. */
+function addBarrel() {
+  write(BARREL, 'export * from "./old-thing-port";\n');
+  write(
+    USER,
+    'import type { OldThingPort } from "./index";\nexport const use = (p: OldThingPort) => p.run();\n',
+  );
+  git("add", "-A");
+  git("commit", "-qm", "barrel");
+}
+
+describe("a file the rename reaches only through an import", () => {
+  it("is restored after a failed run", async () => {
+    addBarrel();
+    const barrel = read(BARREL);
+    state.valid = false;
+
+    const message = await failure();
+
+    assert.equal(read(BARREL), barrel);
+    assert.equal(status(), "");
+    assert.match(fs.readFileSync(diffPathIn(message), "utf8"), /index\.ts/);
+  });
+
+  it("is committed and in the diff of a successful run", async () => {
+    addBarrel();
+
+    const result = await run({ autoCommit: true });
+
+    assert.ok(result.success, result.success ? "" : result.error.message);
+    assert.match(read(BARREL), /new-thing-port/);
+    assert.equal(status(), "");
+    assert.match(fs.readFileSync(result.value.diffPath, "utf8"), /index\.ts/);
+  });
+});
+
+describe("restoring", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps the executable bit of a moved file",
+    async () => {
+      fs.chmodSync(at(PORT), 0o755);
+      git("commit", "-qam", "executable");
+      state.valid = false;
+
+      await failure();
+
+      assert.equal(fs.statSync(at(PORT)).mode & 0o777, 0o755);
+      assert.equal(status(), "");
+    },
+  );
+
+  it("names a file edited after the rename and keeps the edit in the diff", async () => {
+    state.valid = false;
+    state.duringValidation = () =>
+      fs.appendFileSync(at(RENAMED), "// added meanwhile\n");
+
+    const message = await failure();
+
+    assert.match(message, /Edited after the rename.*new-thing-port\.ts/);
+    assert.match(
+      fs.readFileSync(diffPathIn(message), "utf8"),
+      /added meanwhile/,
+    );
+  });
+});
+
 describe("a successful run", () => {
   it("leaves the changes uncommitted and saves their diff", async () => {
     state.duringValidation = () => write("stray.txt", "made meanwhile\n");
@@ -174,7 +243,7 @@ describe("a successful run", () => {
     assert.equal(result.value.committed, false);
     assert.equal(commits(), "1");
     const { diffPath } = result.value;
-    assert.ok(diffPath.startsWith(at(".hexagen/refactor/")), diffPath);
+    assert.equal(path.dirname(diffPath), at(".hexagen/refactor"), diffPath);
     const diff = fs.readFileSync(diffPath, "utf8");
     assert.match(diff, /new-thing-port\.ts/);
     assert.match(diff, /user\.ts/);

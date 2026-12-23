@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { ok, err, type Result } from "../domain/result.js";
 import type { ImpactAnalysisRequest } from "./impact-analyzer.js";
@@ -5,7 +6,11 @@ import { ImpactAnalyzer } from "./impact-analyzer.js";
 import { RefactoringEngine } from "./refactoring-engine.js";
 import type { RefactoringResult } from "./refactoring-patterns/base-pattern.js";
 import type { Manifest } from "../types/manifest.js";
-import { ChangeRecorder, type FileChange } from "./change-recorder.js";
+import {
+  ChangeRecorder,
+  readText,
+  type FileChange,
+} from "./change-recorder.js";
 import type { SyncJournal } from "../journal.js";
 import {
   requireCleanTree,
@@ -76,7 +81,7 @@ class SafeRefactoringOrchestrator {
         recorder,
       );
       // Read right after the rename, so later steps add nothing to the set.
-      changes = { ...(await recorder.changes()), diffDir: diffDir.value };
+      changes = { ...recorder.changes(), diffDir: diffDir.value };
 
       if (!refactoringResult.success) {
         return this.fail(refactoringResult.error.message, changes);
@@ -127,6 +132,9 @@ class SafeRefactoringOrchestrator {
 
       return ok({
         ...refactoringResult.value,
+        filesModified: changes.files.map((file) =>
+          path.relative(this.workspaceRoot, file.path),
+        ),
         validation: validationResult,
         diffPath,
         committed: config.autoCommit,
@@ -158,6 +166,19 @@ class SafeRefactoringOrchestrator {
         lines.push(`Could not save the diff: ${(error as Error).message}`);
       }
 
+      const edited = changes.files.filter((file) => {
+        try {
+          return readText(file.path) !== file.after;
+        } catch {
+          return true;
+        }
+      });
+      for (const file of edited) {
+        lines.push(
+          `Edited after the rename, rolled back too (the edit is in the diff): ${path.relative(this.workspaceRoot, file.path)}`,
+        );
+      }
+
       // The journal logs per file; the failures below carry what matters.
       const log = () => {};
       const outcome = await changes.journal.rollback(
@@ -170,6 +191,13 @@ class SafeRefactoringOrchestrator {
         },
         this.workspaceRoot,
       );
+      // A file the rename removed comes back with default permissions.
+      for (const file of changes.files) {
+        if (file.mode === null) continue;
+        await fs.chmod(file.path, file.mode).catch((error: Error) => {
+          lines.push(`Permissions NOT restored: ${error.message}`);
+        });
+      }
       lines.push(
         `Restored ${outcome.restored} of ${outcome.attempted} changed file(s).`,
       );

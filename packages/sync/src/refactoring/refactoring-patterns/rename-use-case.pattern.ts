@@ -10,7 +10,7 @@
 // 6. Updates composition root (wire.server.ts)
 // 7. Updates MCP tool registrations
 
-import { Project } from "ts-morph";
+import type { Project } from "ts-morph";
 import path from "node:path";
 import { ok, err, type Result } from "../../domain/result.js";
 import type {
@@ -26,6 +26,7 @@ import {
   updateManifestEntry,
   moveSourceFile,
   saveProject,
+  createProject,
 } from "./refactoring-utils.js";
 
 /**
@@ -38,14 +39,7 @@ export class RenameUseCasePattern implements RefactoringPattern {
   private project: Project;
 
   constructor(private readonly workspaceRoot: string) {
-    this.project = new Project({
-      skipAddingFilesFromTsConfig: true,
-      compilerOptions: {
-        target: 99, // ESNext
-        module: 99, // ESNext
-        moduleResolution: 100, // Bundler
-      },
-    });
+    this.project = createProject();
   }
 
   /**
@@ -112,7 +106,6 @@ export class RenameUseCasePattern implements RefactoringPattern {
       for (const file of impact.filesToModify) {
         const filePath = path.join(this.workspaceRoot, file.path);
         if (file.path.endsWith(".ts") || file.path.endsWith(".tsx")) {
-          await recorder.capture(path.join(this.workspaceRoot, file.path));
           try {
             this.project.addSourceFileAtPath(filePath);
           } catch {
@@ -223,7 +216,7 @@ export class RenameUseCasePattern implements RefactoringPattern {
       }
 
       // Save all changes
-      await saveProject(this.project, recorder);
+      saveProject(this.project, recorder);
 
       return ok({
         success: errors.length === 0,
