@@ -23,6 +23,9 @@ import type { ScanFinding, ScanFindings } from "./types";
 const OUTSIDE_TEXT =
   "The linter's text for this finding names a place outside the repository, so it is not shown here.";
 
+const OUTSIDE_REASON =
+  "The reason recorded for this finding names a place outside the repository, so it is not shown here.";
+
 /** Completes "The scan reported: …" on the findings and report screens. */
 const NOT_COLLECTED =
   "the architecture check did not finish with a findings list";
@@ -151,17 +154,18 @@ function readFinding(
   if (expires !== undefined && !isWhole(expires)) return UNREADABLE;
   if (isOutside(file)) return OUTSIDE;
 
-  const shownMessage = relativeTo(checkoutDirs, message);
+  const shown = (text: string, replacement: string) => {
+    const relative = relativeTo(checkoutDirs, text);
+    return namesOutside(relative, { file, specifier })
+      ? replacement
+      : clipText(relative);
+  };
   return {
     rule,
     file,
     specifier,
-    message: namesOutside(shownMessage, { file, specifier })
-      ? OUTSIDE_TEXT
-      : clipText(shownMessage),
-    ...(reason === undefined
-      ? {}
-      : { reason: clipText(relativeTo(checkoutDirs, reason)) }),
+    message: shown(message, OUTSIDE_TEXT),
+    ...(reason === undefined ? {} : { reason: shown(reason, OUTSIDE_REASON) }),
     ...(expires === undefined ? {} : { expires }),
   };
 }

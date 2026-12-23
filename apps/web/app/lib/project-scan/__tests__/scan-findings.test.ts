@@ -132,6 +132,22 @@ describe("forwardScanFindings", () => {
     expect(read?.fresh[0].message).toBe(message);
   });
 
+  it("replaces a finding's reason that names a place outside", () => {
+    const reason = "read by /srv/other/a.ts";
+    const [read] = forward(
+      envelope({ baselined: [finding({ reason })] }),
+    )!.baselined;
+    expect(read.reason).toMatch(/reason .* names a place outside/);
+    expect(read.reason).not.toContain("other");
+    expect(read.message).toBe(finding().message);
+  });
+
+  it("keeps a finding's reason that stays inside", () => {
+    const reason = "kept until ./src/a.ts is split";
+    const read = forward(envelope({ baselined: [finding({ reason })] }));
+    expect(read?.baselined[0].reason).toBe(reason);
+  });
+
   it("does not repeat the CLI's reason", () => {
     const read = forward(
       envelope({ collected: false, failureReason: "spawn /opt/lint ENOENT" }),
