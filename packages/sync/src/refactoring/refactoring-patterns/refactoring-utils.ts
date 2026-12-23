@@ -1,9 +1,11 @@
-import type { SourceFile } from "ts-morph";
+import type { Project, SourceFile } from "ts-morph";
 import path from "node:path";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import yaml from "js-yaml";
 import { ok, err, type Result } from "../../domain/result.js";
 import type { Manifest } from "../../types/manifest.js";
+import type { ChangeRecorder } from "../change-recorder.js";
 
 export function toKebabCase(str: string): string {
   return str
@@ -74,9 +76,32 @@ export async function updateBarrelExport(
   return modified;
 }
 
+/** Save every ts-morph change, capturing each file first. */
+export async function saveProject(
+  project: Project,
+  recorder: ChangeRecorder,
+): Promise<void> {
+  for (const sourceFile of project.getSourceFiles()) {
+    await recorder.capture(sourceFile.getFilePath());
+  }
+  await project.save();
+}
+
+/** Move a source file; a file already at the new path fails the rename. */
+export async function moveSourceFile(
+  sourceFile: SourceFile,
+  newFilePath: string,
+): Promise<void> {
+  if (existsSync(newFilePath)) {
+    throw new Error(`Cannot rename onto an existing file: ${newFilePath}`);
+  }
+  await sourceFile.move(newFilePath);
+}
+
 export async function updateManifestEntry(
   workspaceRoot: string,
   updateFn: (manifest: Manifest) => void,
+  recorder: ChangeRecorder,
 ): Promise<Result<void, Error>> {
   try {
     const manifestPath = path.join(
@@ -87,6 +112,7 @@ export async function updateManifestEntry(
     const manifest = yaml.load(content) as Manifest;
 
     updateFn(manifest);
+    await recorder.capture(manifestPath);
 
     const updatedContent = yaml.dump(manifest, { indent: 2 });
     await fs.writeFile(manifestPath, updatedContent, "utf-8");

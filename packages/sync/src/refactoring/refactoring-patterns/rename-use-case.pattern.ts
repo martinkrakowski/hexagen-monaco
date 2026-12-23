@@ -17,12 +17,15 @@ import type {
   ImpactAnalysisRequest,
   ImpactAnalysisResult,
 } from "../impact-analyzer.js";
+import type { ChangeRecorder } from "../change-recorder.js";
 import type { RefactoringPattern, RefactoringResult } from "./base-pattern.js";
 import {
   toKebabCase,
   updateImports as sharedUpdateImports,
   updateBarrelExport as sharedUpdateBarrelExport,
   updateManifestEntry,
+  moveSourceFile,
+  saveProject,
 } from "./refactoring-utils.js";
 
 /**
@@ -98,6 +101,7 @@ export class RenameUseCasePattern implements RefactoringPattern {
   async execute(
     request: ImpactAnalysisRequest,
     impact: ImpactAnalysisResult,
+    recorder: ChangeRecorder,
   ): Promise<Result<RefactoringResult, Error>> {
     const filesModified: string[] = [];
     const errors: Error[] = [];
@@ -108,6 +112,7 @@ export class RenameUseCasePattern implements RefactoringPattern {
       for (const file of impact.filesToModify) {
         const filePath = path.join(this.workspaceRoot, file.path);
         if (file.path.endsWith(".ts") || file.path.endsWith(".tsx")) {
+          await recorder.capture(path.join(this.workspaceRoot, file.path));
           try {
             this.project.addSourceFileAtPath(filePath);
           } catch {
@@ -176,6 +181,7 @@ export class RenameUseCasePattern implements RefactoringPattern {
         const result = await this.updateManifest(
           request.target,
           request.newName!,
+          recorder,
         );
         if (result.success) {
           filesModified.push(".architecture/manifest.yaml");
@@ -217,7 +223,7 @@ export class RenameUseCasePattern implements RefactoringPattern {
       }
 
       // Save all changes
-      await this.project.save();
+      await saveProject(this.project, recorder);
 
       return ok({
         success: errors.length === 0,
@@ -261,7 +267,7 @@ export class RenameUseCasePattern implements RefactoringPattern {
 
       if (oldFileName !== newFileName) {
         const newFilePath = path.join(path.dirname(filePath), newFileName);
-        await sourceFile.move(newFilePath);
+        await moveSourceFile(sourceFile, newFilePath);
         return ok([
           relativePath,
           path.relative(this.workspaceRoot, newFilePath),
@@ -327,19 +333,25 @@ export class RenameUseCasePattern implements RefactoringPattern {
   private async updateManifest(
     oldName: string,
     newName: string,
+    recorder: ChangeRecorder,
   ): Promise<Result<void, Error>> {
-    return updateManifestEntry(this.workspaceRoot, (manifest) => {
-      if (manifest.bounded_contexts) {
-        for (const context of manifest.bounded_contexts) {
-          if (context.layers?.application?.use_cases) {
-            const index = context.layers.application.use_cases.indexOf(oldName);
-            if (index !== -1) {
-              context.layers.application.use_cases[index] = newName;
+    return updateManifestEntry(
+      this.workspaceRoot,
+      (manifest) => {
+        if (manifest.bounded_contexts) {
+          for (const context of manifest.bounded_contexts) {
+            if (context.layers?.application?.use_cases) {
+              const index =
+                context.layers.application.use_cases.indexOf(oldName);
+              if (index !== -1) {
+                context.layers.application.use_cases[index] = newName;
+              }
             }
           }
         }
-      }
-    });
+      },
+      recorder,
+    );
   }
 
   /**
@@ -369,7 +381,7 @@ export class RenameUseCasePattern implements RefactoringPattern {
 
         if (oldFileName !== newFileName) {
           const newFilePath = path.join(path.dirname(filePath), newFileName);
-          await sourceFile.move(newFilePath);
+          await moveSourceFile(sourceFile, newFilePath);
           return ok([
             relativePath,
             path.relative(this.workspaceRoot, newFilePath),

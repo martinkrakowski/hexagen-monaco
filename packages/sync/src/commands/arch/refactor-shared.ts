@@ -2,6 +2,7 @@
 import { ImpactAnalyzer } from "../../refactoring/impact-analyzer.js";
 import { SafeRefactoringOrchestrator } from "../../refactoring/safe-refactoring-orchestrator.js";
 import { loadManifest } from "../../manifest-service.js";
+import { requireCleanTree } from "../../refactoring/git-operations.js";
 import type { ImpactAnalysisResult } from "../../refactoring/impact-analyzer.js";
 import type { Manifest } from "../../types/manifest.js";
 import type { ImpactAnalysisRequest } from "../../refactoring/impact-analyzer.js";
@@ -83,6 +84,12 @@ export async function runRefactoring(
     return;
   }
 
+  const clean = await requireCleanTree(workspaceRoot);
+  if (!clean.success) {
+    console.error(`\n❌ ${clean.error.message}`);
+    process.exit(1);
+  }
+
   const confirmed = await confirmPrompt();
   if (!confirmed) {
     console.log("❌ Refactoring cancelled.");
@@ -105,7 +112,7 @@ async function executeRefactoring(
     ? SafeRefactoringOrchestrator.getFastConfig()
     : SafeRefactoringOrchestrator.getDefaultConfig();
 
-  config.autoCommit = options.autoCommit ?? true;
+  config.autoCommit = options.autoCommit ?? false;
 
   const result = await orchestrator.executeWithValidation(request, config);
 
@@ -126,7 +133,9 @@ async function executeRefactoring(
     );
   }
 
-  if (config.autoCommit) {
+  console.log(`\n📄 Diff of the changes: ${refactoringResult.diffPath}`);
+
+  if (refactoringResult.committed) {
     console.log("\n✅ Changes committed to git.");
   } else {
     console.log("\n⚠️  Changes not committed. Review and commit manually.");

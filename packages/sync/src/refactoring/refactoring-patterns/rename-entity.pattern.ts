@@ -13,8 +13,10 @@ import type {
   ImpactAnalysisRequest,
   ImpactAnalysisResult,
 } from "../impact-analyzer.js";
+import type { ChangeRecorder } from "../change-recorder.js";
 import type { RefactoringPattern, RefactoringResult } from "./base-pattern.js";
 import type { Manifest } from "../../types/manifest.js";
+import { saveProject } from "./refactoring-utils.js";
 
 /**
  * Pattern for renaming domain entities
@@ -62,6 +64,7 @@ export class RenameEntityPattern implements RefactoringPattern {
   async execute(
     request: ImpactAnalysisRequest,
     impact: ImpactAnalysisResult,
+    recorder: ChangeRecorder,
   ): Promise<Result<RefactoringResult, Error>> {
     const filesModified: string[] = [];
     const errors: Error[] = [];
@@ -70,6 +73,7 @@ export class RenameEntityPattern implements RefactoringPattern {
       // Load affected files
       for (const file of impact.filesToModify) {
         if (file.path.endsWith(".ts") || file.path.endsWith(".tsx")) {
+          await recorder.capture(path.join(this.workspaceRoot, file.path));
           try {
             this.project.addSourceFileAtPath(
               path.join(this.workspaceRoot, file.path),
@@ -106,8 +110,10 @@ export class RenameEntityPattern implements RefactoringPattern {
           request.target,
           request.newName!,
         );
-        if (result.success && result.value.length > 0) {
+        if (result.success) {
           filesModified.push(...result.value);
+        } else {
+          errors.push(result.error);
         }
       }
 
@@ -116,6 +122,7 @@ export class RenameEntityPattern implements RefactoringPattern {
         const result = await this.updateManifest(
           request.target,
           request.newName!,
+          recorder,
         );
         if (result.success) {
           filesModified.push(".architecture/manifest.yaml");
@@ -124,7 +131,7 @@ export class RenameEntityPattern implements RefactoringPattern {
         }
       }
 
-      await this.project.save();
+      await saveProject(this.project, recorder);
 
       return ok({
         success: errors.length === 0,
@@ -194,6 +201,7 @@ export class RenameEntityPattern implements RefactoringPattern {
   private async updateManifest(
     oldName: string,
     newName: string,
+    recorder: ChangeRecorder,
   ): Promise<Result<void, Error>> {
     try {
       const manifestPath = path.join(
@@ -214,6 +222,7 @@ export class RenameEntityPattern implements RefactoringPattern {
         }
       }
 
+      await recorder.capture(manifestPath);
       await fs.writeFile(
         manifestPath,
         yaml.dump(manifest, { indent: 2 }),
