@@ -148,12 +148,7 @@ function shouldSkipEntry(name: string): boolean {
   );
 }
 
-/**
- * True when any folder, the root included, is laid out as a bare git
- * repository: a `HEAD` file beside either a `commondir` file or both an
- * `objects` and a `refs` folder. Git would read such a folder's own settings
- * when started there. Names are compared without case, as some file systems do.
- */
+/** True when the archive has a folder layout the scanner does not accept. */
 function hasBareRepositoryLayout(
   entries: ReadonlyArray<{ readonly name: string; readonly dir: boolean }>,
 ): boolean {

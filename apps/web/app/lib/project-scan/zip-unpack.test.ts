@@ -281,7 +281,7 @@ describe("unpackZipToDir folder layout", () => {
   ];
 
   for (const [label, files] of refused) {
-    it(`rejects a bare repository layout ${label}, writing nothing`, async () => {
+    it(`rejects an unsupported folder layout ${label}, writing nothing`, async () => {
       const dir = await mkdtemp(path.join(tmpdir(), "hexagen-scan-layout-"));
       try {
         const buf = await zipBuffer({ "package.json": "{}", ...files });

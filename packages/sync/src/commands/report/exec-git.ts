@@ -1,11 +1,7 @@
 import { execFileSync } from "node:child_process";
 import type { GitReader } from "./types.js";
 
-/**
- * Settings these reads pass themselves, whatever the caller's environment:
- * a bare repository is used only when named explicitly, and log output never
- * includes signature checks.
- */
+/** Fixed settings for the git reads below. */
 const FIXED_CONFIG = [
   "-c",
   "safe.bareRepository=explicit",

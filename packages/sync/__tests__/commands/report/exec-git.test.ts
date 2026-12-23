@@ -45,7 +45,7 @@ describe("createGitReader fixed settings", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("does not use a bare repository it was not given explicitly", () => {
+  it("applies its fixed repository setting", () => {
     const bare = path.join(root, "bare.git");
     run(root, ["clone", "-q", "--bare", repo, bare]);
     const reader = createGitReader(bare);
@@ -55,13 +55,13 @@ describe("createGitReader fixed settings", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "reads history without running a signature check",
+    "applies its fixed log setting",
     async () => {
       const ran = path.join(root, "checker-ran");
       const checker = path.join(root, "checker.sh");
       await writeFile(checker, `#!/bin/sh\n: > '${ran}'\nexit 1\n`);
       await chmod(checker, 0o755);
-      // A commit carrying a placeholder signature, so there is one to check.
+      // A commit with placeholder header text.
       const raw = run(repo, ["cat-file", "commit", commit]).replace(
         "\n\n",
         "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n marker\n -----END PGP SIGNATURE-----\n\n",
