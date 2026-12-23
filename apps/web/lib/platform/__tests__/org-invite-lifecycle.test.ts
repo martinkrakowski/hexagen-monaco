@@ -310,7 +310,9 @@ describe.each(BACKENDS)("org invitation lifecycle (%s", (kind) => {
 
       // Inside the invite's own transaction, ada joins right before the
       // upsert runs: the earlier membership read saw nobody.
-      const joinBeforeUpsert = (session: PlatformDbSession): PlatformDbSession => ({
+      const joinBeforeUpsert = (
+        session: PlatformDbSession,
+      ): PlatformDbSession => ({
         get: (sql, params) => session.get(sql, params),
         all: (sql, params) => session.all(sql, params),
         run: async (sql, params) => {
