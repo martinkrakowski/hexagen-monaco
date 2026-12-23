@@ -694,7 +694,7 @@ function migrateSavedProjectsCreator(db: Database.Database): void {
     ? "AND owner_id NOT IN (SELECT id FROM orgs)"
     : "";
   db.exec(
-    `UPDATE saved_projects SET created_by = owner_id WHERE created_by IS NULL ${orgsClause}`,
+    `UPDATE saved_projects SET created_by = owner_id WHERE created_by IS NULL AND owner_id <> '' ${orgsClause}`,
   );
 }
 

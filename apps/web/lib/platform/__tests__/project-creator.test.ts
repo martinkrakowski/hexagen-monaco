@@ -10,6 +10,8 @@ import { openPlatformDb } from "../platform-db";
 import { PG_MIGRATIONS } from "../pg-migrations/index";
 import { runPgMigrations } from "../pg-migrate";
 import { LastOwnerError } from "../orgs-store";
+import { NotAnOrgMemberError } from "../teams-store";
+import { createOwnerDocumentsStore } from "../owner-documents-store";
 import { BACKENDS, openBackend } from "../../../test-support/platform-backends";
 import { createTestPgDb } from "../../../test-support/pg-test-db";
 
@@ -126,6 +128,58 @@ describe.each(BACKENDS)("project creator and roles (%s)", (kind) => {
     }
   });
 
+  it("an unknown role gives no team membership and no document write", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const orgs = backend.store.orgs;
+      const org = await orgs.createOrg({
+        slug: "acme",
+        name: "Acme",
+        createdBy: "u-owner",
+      });
+      await orgs.addMember(org.id, "u-owner", "owner");
+      const team = await backend.store.teams.createTeam({
+        orgId: org.id,
+        slug: "t",
+        name: "T",
+        createdBy: "u-owner",
+      });
+      for (const user of ["u-odd", "u-admin"]) {
+        await backend.db.run(
+          "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
+          [
+            org.id,
+            user,
+            user === "u-odd" ? "superuser" : "workspace_admin",
+            new Date().toISOString(),
+          ],
+        );
+      }
+      await assert.rejects(
+        backend.store.teams.addMember(team.id, "u-odd", {
+          actorId: "u-owner",
+        }),
+        NotAnOrgMemberError,
+      );
+      await backend.store.teams.addMember(team.id, "u-admin", {
+        actorId: "u-owner",
+      });
+
+      const put = (user: string) =>
+        createOwnerDocumentsStore(backend.db, org.id, user).put({
+          kind: "workspace",
+          id: `doc-${user}`,
+          payload: {},
+        });
+      const odd = await put("u-odd");
+      assert.equal(odd.success, false);
+      if (!odd.success) assert.equal(odd.error.kind, "NotAMember");
+      assert.equal((await put("u-admin")).success, true);
+    } finally {
+      await backend.close();
+    }
+  });
+
   it("the last owner still cannot be removed or changed to workspace admin", async () => {
     const backend = await openBackend(kind);
     try {
@@ -159,6 +213,25 @@ describe.each(BACKENDS)("project creator and roles (%s)", (kind) => {
 });
 
 describe("project creator migration", () => {
+  it("sqlite: a legacy row with an empty owner id gets no creator", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "hx-creator-")), "p.db");
+    const raw = new Database(path);
+    raw.exec(`
+      CREATE TABLE saved_projects (
+        id TEXT NOT NULL, name TEXT NOT NULL, payload TEXT NOT NULL,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        ord INTEGER NOT NULL);
+      INSERT INTO saved_projects VALUES ('a','a','{}',1,1,0);
+    `);
+    raw.close();
+    const db = openPlatformDb(path);
+    const rows = db
+      .prepare("SELECT owner_id, created_by FROM saved_projects")
+      .all();
+    db.close();
+    assert.deepEqual(rows, [{ owner_id: "", created_by: null }]);
+  });
+
   it("sqlite: old personal projects get their owner, old organisation projects stay empty, and a second open changes nothing", () => {
     const path = join(mkdtempSync(join(tmpdir(), "hx-creator-")), "p.db");
     const raw = new Database(path);
