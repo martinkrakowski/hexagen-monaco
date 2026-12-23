@@ -25,10 +25,9 @@ export interface GitHubPublishPrefs {
 
 /**
  * Current `SavedProject.schemaVersion` for newly written records. Single source
- * of truth for the *live* write path (the `useSavedProjects` hook). Migration
- * steps deliberately do NOT import this — each step stamps a frozen historical
- * version (v2, v3, v4 …), so bumping this constant must never retroactively move
- * an old migration's target.
+ * of truth for the *live* write path (the `useSavedProjects` hook). Older
+ * records keep the version they were written with; the load perimeter fills in
+ * the fields they lack.
  */
 export const SAVED_PROJECT_SCHEMA_VERSION = 4;
 

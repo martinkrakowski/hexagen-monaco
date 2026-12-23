@@ -10,6 +10,7 @@ import { readAddOnAnswers } from "@/lib/add-on-answers";
 import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import type { Manifest } from "@hexagen/sync";
 import { guardBrownfieldProject } from "../../../../lib/platform/brownfield-guard";
+import { readGenerationBody } from "@/lib/generation-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,7 +27,9 @@ interface GitHubExportRequest {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as GitHubExportRequest;
+    const read = await readGenerationBody<GitHubExportRequest>(request);
+    if (!read.ok) return read.response;
+    const body = read.body;
 
     // BW-D7: a resolved brownfield workbook never reaches this route. Same
     // policy as /api/push/github: callers already send ids of projects that

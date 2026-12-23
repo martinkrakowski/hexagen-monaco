@@ -10,6 +10,7 @@ import { readAddOnAnswers } from "@/lib/add-on-answers";
 import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import { getToken } from "next-auth/jwt";
 import { guardBrownfieldProject } from "../../../lib/platform/brownfield-guard";
+import { readGenerationBody } from "@/lib/generation-body";
 
 interface GenerateRequestBody {
   /** Optional stored-project id; a brownfield workbook is refused (BW-D7). */
@@ -27,7 +28,9 @@ interface GenerateRequestBody {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as GenerateRequestBody;
+    const read = await readGenerationBody<GenerateRequestBody>(request);
+    if (!read.ok) return read.response;
+    const body = read.body;
     const { wizardData, manifest, outputFormat = "json", githubConfig } = body;
 
     // BW-D7: a stored brownfield workbook never reaches this route. Without a
