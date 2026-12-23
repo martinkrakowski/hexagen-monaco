@@ -169,11 +169,6 @@ bounded_contexts:
     plane: core
     status: active
     file: contexts/core/manifest-generation/context.yaml
-  - name: llm-driver
-    type: driver
-    plane: core
-    status: active
-    file: contexts/core/llm-driver/context.yaml
   - name: template-engine
     type: supporting
     plane: infrastructure
