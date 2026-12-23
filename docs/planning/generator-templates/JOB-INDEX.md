@@ -12,7 +12,8 @@
 > custom-models, photoshop, lightroom, illustrator, indesign, express, creative-production,
 > substance-3d) plus the s3 / gcs / azure storage presigner trio are implemented and merged to
 > `main`, each with an author/agent README and emit-shape test.
-> Planned (design only, no manifest yet): **`mcp-server`** ([`18-mcp-server.md`](./18-mcp-server.md)).
+> The **MCP server** pair ([`18-mcp-server.md`](./18-mcp-server.md)) is implemented: `mcp-server` (#226)
+> and `mcp-server-http` (#227). Corrected 2026-12-23; this line used to say "design only".
 
 ---
 

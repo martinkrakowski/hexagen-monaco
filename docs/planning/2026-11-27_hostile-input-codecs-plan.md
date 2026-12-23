@@ -1,7 +1,7 @@
 # Plan: typed port contracts and generated codecs (hostile input at the boundary, hexagen side)
 
 - **Date:** 2026-11-27
-- **Status:** rev 0 draft
+- **Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #920 (H1), #921 (H2, `packages/sync/src/generators/codecs.ts`), #924 (H3), #923 (H4, the `in-port-unknown` rule) and #925 (H5, release 0.17.0), with follow-ups #926 and #928. The hand-off to the consuming repository is not tracked here. Earlier status: rev 0 draft
 - **Companion:** `fleet-v2/docs/planning/2026-11-27_hostile-input-at-boundary-plan.md` (units HIB1–HIB5 plus backlog)
 - **Owner decisions (2026-11-27):**
   - Accepted the five recommendations D1–D5 reproduced in Section 6.

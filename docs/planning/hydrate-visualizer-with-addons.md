@@ -1,6 +1,6 @@
 # Hydrate the Visualizer with Add-On Selections
 
-**Status:** **Build-ready — Q3 resolved (annotate-only); mapping-data foundation started.** The three open questions are settled (see [Resolution](#resolution--the-three-open-questions-settled)). Remaining build: the mapping data (schema + per-template `provides`/`scope` — _in progress_) → thread `addOnsAnswers` into the canvas → the compass join + rendering.
+**Status:** SHIPPED (checked 2026-12-23 at 0.20.0): #228 and #229 (the mapping data) and #230 and #231 (the canvas overlay, `apps/web/features/hexagon-canvas/addon-overlay.ts`). 43 of the 47 template manifests declare `provides`. Earlier status: **Build-ready — Q3 resolved (annotate-only); mapping-data foundation started.** The three open questions are settled (see [Resolution](#resolution--the-three-open-questions-settled)). Remaining build: the mapping data (schema + per-template `provides`/`scope` — _in progress_) → thread `addOnsAnswers` into the canvas → the compass join + rendering.
 **Sequenced after** the template-content expansion (now complete: `mcp-server` #226 + `mcp-server-http` #227). The two were independent — the materialization path is generic, so template content needed zero visualizer work.
 
 ## Problem
