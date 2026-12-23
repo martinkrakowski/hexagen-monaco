@@ -162,6 +162,49 @@ export type DeleteResult =
       message: string;
     };
 
+export interface DocumentRevision {
+  id: string;
+  rev: number;
+}
+
+export type ListResult =
+  | { ok: true; documents: DocumentRevision[] }
+  | {
+      ok: false;
+      reason: "unauthenticated" | "error";
+      status?: number;
+      message: string;
+    };
+
+/** Room for the fields around a payload in an answer of the server. */
+const ENVELOPE_LENGTH = 1024;
+
+/** Reads a JSON body, giving up once it is longer than any answer can be. */
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) throw new Error("empty answer");
+  // A UTF-16 code unit is at most three UTF-8 bytes.
+  const maxBytes = (MAX_PAYLOAD_LENGTH + ENVELOPE_LENGTH) * 3;
+  const decoder = new TextDecoder();
+  let seen = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    seen += value.byteLength;
+    if (seen > maxBytes) {
+      await reader.cancel();
+      throw new Error("answer too large");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return JSON.parse(text + decoder.decode()) as unknown;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Longest one request to the server may take, from sending it to the end
  * of reading its answer. Shorter than DISCARD_LOAD_WAIT_MS, so that a load
@@ -174,6 +217,7 @@ export class HttpOwnerDocumentAdapter {
     private readonly kind: string,
     private readonly fetchImpl: typeof fetch = fetchWithCsrf,
     private readonly timeoutMs: number = REMOTE_REQUEST_TIMEOUT_MS,
+    private readonly boundedBodies: boolean = false,
   ) {}
 
   private documentUrlFor(ownerId: string, id: string): string {
@@ -250,10 +294,9 @@ export class HttpOwnerDocumentAdapter {
             message: `Request failed (${response.status})`,
           };
         }
-        const body = (await response.json()) as {
-          payload: unknown;
-          updatedAt: number;
-        };
+        const body = (await (this.boundedBodies
+          ? readBoundedJson(response)
+          : response.json())) as { payload: unknown; updatedAt: number };
         const etag = response.headers.get("ETag");
         const rev = revFromEtag(etag);
         if (rev === null) {
@@ -369,6 +412,63 @@ export class HttpOwnerDocumentAdapter {
           };
         }
         return { ok: true, rev: newRev };
+      });
+    } catch (cause) {
+      return {
+        ok: false,
+        reason: "error",
+        status: 0,
+        message: `Request failed: ${String(cause)}`,
+      };
+    }
+  }
+
+  /**
+   * GET the ids and revisions of this kind's documents of one project. An
+   * answer with any row that is not such a document is an error as a whole.
+   */
+  async list(ownerId: string, projectId: string): Promise<ListResult> {
+    const query = new URLSearchParams({ kind: this.kind, projectId });
+    try {
+      return await this.withTimeout(async (signal): Promise<ListResult> => {
+        const response = await this.fetchImpl(
+          `/api/tenants/${encodeURIComponent(ownerId)}/documents?${query.toString()}`,
+          { signal },
+        );
+        if (response.status === 401 || response.status === 403) {
+          return {
+            ok: false,
+            reason: "unauthenticated",
+            message: "Sign in required",
+          };
+        }
+        if (!response.ok) {
+          return {
+            ok: false,
+            reason: "error",
+            status: response.status,
+            message: `Request failed (${response.status})`,
+          };
+        }
+        const body = await readBoundedJson(response);
+        const rows = isRecord(body) ? body.documents : undefined;
+        if (!Array.isArray(rows)) throw new Error("not a document list");
+        const documents = (rows as unknown[]).map((row): DocumentRevision => {
+          if (
+            !isRecord(row) ||
+            row.kind !== this.kind ||
+            row.projectId !== projectId ||
+            typeof row.id !== "string" ||
+            !DOCUMENT_ID_PATTERN.test(row.id) ||
+            typeof row.rev !== "number" ||
+            !Number.isSafeInteger(row.rev) ||
+            row.rev < 0
+          ) {
+            throw new Error("not a document of this project");
+          }
+          return { id: row.id, rev: row.rev };
+        });
+        return { ok: true, documents };
       });
     } catch (cause) {
       return {

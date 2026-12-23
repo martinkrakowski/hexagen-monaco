@@ -23,6 +23,7 @@ import { hasServerLLMAccessKey } from "../../../app/lib/wire";
 import { ModeWrapper } from "./view/ModeWrapper";
 import { GovernanceQaView } from "./view/GovernanceQaView";
 import { StoredHistoryNotice } from "./view/StoredHistoryNotice";
+import { ThreadKeptOnDeviceNotice } from "./view/ThreadKeptOnDeviceNotice";
 import { useStoredChatHistoryOffer } from "@/lib/local-llm/useStoredChatHistoryOffer";
 import { selectLocalLifecycle, lifecycleOwnsThePanel } from "./lifecycle";
 import type {
@@ -78,6 +79,7 @@ export function GovernanceAssistantPanel({
     regeneratingEntryId,
     regenerateAnswer,
     threadLoaded,
+    threadKeptOnDevice,
   } = useGovernanceAssistant(
     wizardData as WizardData,
     currentStepIndex,
@@ -353,6 +355,11 @@ export function GovernanceAssistantPanel({
             onDownload={() => void localLLMOffer.download()}
             onDiscard={() => void localLLMOffer.discard()}
           />
+        </div>
+      )}
+      {threadKeptOnDevice && (
+        <div className="shrink-0 p-3">
+          <ThreadKeptOnDeviceNotice />
         </div>
       )}
       <div className="flex-1 min-h-0">{panelContent}</div>
