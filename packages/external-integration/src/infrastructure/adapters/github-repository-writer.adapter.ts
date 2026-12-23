@@ -65,6 +65,15 @@ export class GitHubRepositoryWriterAdapter implements RepositoryWriterPort {
       const baseTreeSha = headSha
         ? await client.getCommitTreeSha(token, owner, repo, headSha)
         : undefined;
+      if (headSha && !baseTreeSha) {
+        return {
+          success: false,
+          error: {
+            code: "unknown",
+            message: "Could not read the files of the branch",
+          },
+        };
+      }
 
       // 2. Create blobs for provided files (text -> base64)
       const treeEntries = [];

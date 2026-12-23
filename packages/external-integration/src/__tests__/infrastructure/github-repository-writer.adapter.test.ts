@@ -163,6 +163,25 @@ describe("GitHubRepositoryWriterAdapter", () => {
     );
   });
 
+  it("writes nothing when the files of the branch head cannot be read", async () => {
+    const mock = installFetchMock([
+      route("GET", "/git/ref/heads/main", 200, { object: { sha: "head1" } }),
+      route("GET", "/git/commits/head1", 200, {}),
+    ]);
+    restore = mock.restore;
+
+    const result = await new GitHubRepositoryWriterAdapter().commitFiles(
+      link,
+      { "src/index.ts": "export {};" },
+      "test: editor push",
+      "ghp_test",
+    );
+
+    assert.strictEqual(result.success, false);
+    if (!result.success) assert.strictEqual(result.error.code, "unknown");
+    assert.ok(!mock.calls.some((c) => c.method !== "GET"));
+  });
+
   it("returns an unknown error and makes no requests when there are no files", async () => {
     const mock = installFetchMock([]);
     restore = mock.restore;
