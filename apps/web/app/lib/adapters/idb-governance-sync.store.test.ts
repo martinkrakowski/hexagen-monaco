@@ -60,6 +60,8 @@ describe("IDBGovernanceSyncStore", () => {
         ["fraction", { ...stamp, rev: 1.5 }],
         ["no unsent list", { ownerId: "u", rev: 1 }],
         ["ids not text", { ...stamp, unsent: [1] }],
+        // A hole, which structured cloning keeps.
+        ["sparse ids", { ...stamp, unsent: new Array<string>(2) }],
         ["discarded as text", { ...stamp, discarded: "yes" }],
       ]),
     );
@@ -67,4 +69,41 @@ describe("IDBGovernanceSyncStore", () => {
       ["good", stamp],
     ]);
   });
+
+  const long = "x".repeat(4_097);
+  const many = Array.from({ length: 20_001 }, (_, i) => String(i));
+  const oversized: [string, Map<string, GovernanceStamp>][] = [
+    ["too many stamps", new Map(many.map((key) => [key, stamp]))],
+    ["too many ids", new Map([["k", { ...stamp, unsent: many }]])],
+    ["a key too long", new Map([[long, stamp]])],
+    ["an owner too long", new Map([["k", { ...stamp, ownerId: long }]])],
+    ["an id too long", new Map([["k", { ...stamp, unsent: [long] }]])],
+  ];
+
+  it.each(oversized)(
+    "refuses a record with %s as a whole and leaves it stored",
+    async (_name, stored) => {
+      idb.store.set(KEY, stored);
+      const store = new IDBGovernanceSyncStore();
+
+      await expect(store.readAll()).rejects.toThrow("too large");
+      await expect(store.change((s) => s.clear())).rejects.toThrow("too large");
+      expect(idb.store.get(KEY)).toBe(stored);
+    },
+  );
+
+  it.each(oversized)(
+    "does not write a record with %s, and stays readable",
+    async (_name, wanted) => {
+      const store = new IDBGovernanceSyncStore();
+      await store.change((stamps) => stamps.set("good", stamp));
+
+      const grow = store.change((stamps) => {
+        for (const [key, value] of wanted) stamps.set(key, value);
+      });
+
+      await expect(grow).rejects.toThrow("too large");
+      expect([...(await store.readAll())]).toEqual([["good", stamp]]);
+    },
+  );
 });
