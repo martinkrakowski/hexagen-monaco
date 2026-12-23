@@ -236,6 +236,60 @@ export function isProjectScanResponse(
   );
 }
 
+const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** The named fields that are there; any other key is left behind. */
+function pick<T extends object>(source: T, keys: readonly (keyof T)[]): T {
+  return Object.fromEntries(
+    keys.filter((key) => key in source).map((key) => [key, source[key]]),
+  ) as T;
+}
+
+/** A checked `done` payload, rebuilt from its known fields at every level. */
+function knownResponse(response: ProjectScanResponse): ProjectScanResponse {
+  const outcome = pick(response, [
+    "verdict",
+    "exitCode",
+    "projectName",
+    "layoutExcerpt",
+    "layoutTooLarge",
+    "filesScanned",
+    "reportMarkdown",
+    "errorMessage",
+    "findings",
+  ]);
+  const { findings } = outcome;
+  if (!findings) return outcome;
+  const known = pick(findings, [
+    "collected",
+    "failureReason",
+    "failureCode",
+    ...FINDING_BUCKETS,
+  ]);
+  const buckets = FINDING_BUCKETS.filter((bucket) => bucket in known).map(
+    (bucket) => [
+      bucket,
+      // Entries are checked, and shown, only when the list was collected.
+      known.collected
+        ? known[bucket].map((finding) =>
+            pick(finding, [
+              "rule",
+              "file",
+              "specifier",
+              "message",
+              "reason",
+              "expires",
+            ]),
+          )
+        : [],
+    ],
+  );
+  return {
+    ...outcome,
+    findings: { ...known, ...Object.fromEntries(buckets) },
+  };
+}
+
 /**
  * Parse ONE NDJSON line into a frame, or `null` for anything unusable.
  *
@@ -250,11 +304,16 @@ export function parseScanFrame(rawLine: string): ScanFrame | null {
   if (trimmed.length === 0) return null;
 
   let parsed: unknown;
+  let reserved = false;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(trimmed, (key, value: unknown) => {
+      if (RESERVED_KEYS.has(key)) reserved = true;
+      return value;
+    });
   } catch {
     return null;
   }
+  if (reserved) return null;
   if (typeof parsed !== "object" || parsed === null) return null;
   const record = parsed as Record<string, unknown>;
   const runId = optionalString(record.runId);
@@ -309,7 +368,7 @@ export function parseScanFrame(rawLine: string): ScanFrame | null {
           runId,
         };
       }
-      return { kind: "done", outcome: record.result, runId };
+      return { kind: "done", outcome: knownResponse(record.result), runId };
     }
     case "error": {
       const rawCode = optionalString(record.code) ?? "";

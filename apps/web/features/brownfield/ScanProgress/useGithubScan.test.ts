@@ -182,8 +182,18 @@ describe("useGithubScan — streaming", () => {
       return { body, cancel };
     }
 
-    it("is read up to the limit", async () => {
+    it("still gives a result for a reply of exactly the limit", async () => {
       const { body } = replyOf(MAX_SCAN_REPLY_CHARS, DONE);
+      respond(fakeResponse({ body }));
+      const { result } = renderHook(() => useGithubScan());
+      const settled = await act(async () => result.current.start(REQUEST));
+      expect(settled.phase).toBe("complete");
+    });
+
+    it("counts a result that ends inside the limit, in a chunk that runs past it", async () => {
+      const body = streamOf([
+        `${" ".repeat(MAX_SCAN_REPLY_CHARS - DONE.length - 1)}\n${DONE}${" ".repeat(100)}`,
+      ]);
       respond(fakeResponse({ body }));
       const { result } = renderHook(() => useGithubScan());
       const settled = await act(async () => result.current.start(REQUEST));
@@ -202,7 +212,7 @@ describe("useGithubScan — streaming", () => {
       expect(postCalls()).toHaveLength(1);
     });
 
-    it("is not read past its result, whatever follows", async () => {
+    it("still stops at its result, as it did before the limit", async () => {
       // `done` ends the run by protocol, so nothing after it is waited for.
       const cancel = vi.fn();
       const more = encode(" ".repeat(1_000_000));

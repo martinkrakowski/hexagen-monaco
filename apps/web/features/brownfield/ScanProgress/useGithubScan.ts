@@ -262,14 +262,12 @@ export function useGithubScan(): UseGithubScanReturn {
             if (chunk.done) break;
             lastDataAt = Date.now();
             const text = decoder.decode(chunk.value, { stream: true });
+            // Only what lies inside the limit is parsed: a frame that ends
+            // there counts, whatever else came in the same chunk.
+            const room = MAX_SCAN_REPLY_CHARS - received;
             received += text.length;
-            if (received > MAX_SCAN_REPLY_CHARS) {
-              tooLong = true;
-              buffer = "";
-              void reader.cancel().catch(() => undefined);
-              break;
-            }
-            buffer += text;
+            tooLong = text.length > room;
+            buffer += tooLong ? text.slice(0, room) : text;
             const lines = buffer.split("\n");
             buffer = lines.pop() ?? "";
 
@@ -284,6 +282,12 @@ export function useGithubScan(): UseGithubScanReturn {
                 void reader.cancel().catch(() => undefined);
                 break readLoop;
               }
+            }
+            if (tooLong) {
+              // The unfinished rest is not a frame for the flush below.
+              buffer = "";
+              void reader.cancel().catch(() => undefined);
+              break;
             }
           }
         } finally {
