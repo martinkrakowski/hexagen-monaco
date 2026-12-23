@@ -14,6 +14,7 @@ import {
   MAX_SCAN_REPORT_CHARS,
   SCAN_TIMEOUT_MS,
 } from "./limits";
+import { createServerPathHider, type HideServerPaths } from "./server-paths";
 import type { ProjectScanResponse } from "./types";
 import {
   DEFAULT_ZIP_UNPACK_LIMITS,
@@ -101,12 +102,17 @@ function clip(text: string, max: number): string {
 async function readTextClipped(
   filePath: string,
   maxChars: number,
+  hide: HideServerPaths,
 ): Promise<string> {
   const handle = await open(filePath, "r");
   try {
     const buf = Buffer.alloc(maxChars + 1);
     const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    return clip(buf.subarray(0, bytesRead).toString("utf8"), maxChars);
+    const text = buf.subarray(0, bytesRead).toString("utf8");
+    if (bytesRead <= maxChars) return hide(text);
+    // Hiding can shorten the text to below the limit, so the mark that says
+    // "there is more" cannot be left to `clip`.
+    return `${hide(text, true).slice(0, maxChars)}\n…`;
   } finally {
     await handle.close();
   }
@@ -156,6 +162,7 @@ async function collectArtifacts(
   stdout: string,
   stderr: string,
   envelope: ScanEnvelope | null,
+  hide: HideServerPaths,
 ): Promise<{
   layoutExcerpt: string | null;
   filesScanned: number | null;
@@ -169,14 +176,20 @@ async function collectArtifacts(
 
   if (envelope !== null) {
     if (typeof envelope.layout === "string") {
-      layoutExcerpt = clip(envelope.layout, MAX_SCAN_LAYOUT_EXCERPT_CHARS);
+      layoutExcerpt = clip(
+        hide(envelope.layout),
+        MAX_SCAN_LAYOUT_EXCERPT_CHARS,
+      );
     }
     filesScanned = envelope.filesScanned ?? null;
     if (typeof envelope.reportMarkdown === "string") {
-      reportMarkdown = clip(envelope.reportMarkdown, MAX_SCAN_REPORT_CHARS);
+      reportMarkdown = clip(
+        hide(envelope.reportMarkdown),
+        MAX_SCAN_REPORT_CHARS,
+      );
     }
     if (typeof envelope.error === "string") {
-      parsedError = clip(envelope.error, MAX_SCAN_ERROR_CHARS);
+      parsedError = clip(hide(envelope.error), MAX_SCAN_ERROR_CHARS);
     }
   }
 
@@ -185,6 +198,7 @@ async function collectArtifacts(
       layoutExcerpt = await readTextClipped(
         path.join(root, ".architecture", "layout.yaml"),
         MAX_SCAN_LAYOUT_EXCERPT_CHARS,
+        hide,
       );
     } catch {
       // layout.yaml is optional until the CLI writes it.
@@ -197,6 +211,7 @@ async function collectArtifacts(
         reportMarkdown = await readTextClipped(
           path.join(root, rel),
           MAX_SCAN_REPORT_CHARS,
+          hide,
         );
         break;
       } catch {
@@ -245,14 +260,21 @@ export class CliHexagenScanAdapter {
     unpackLimits?: ZipUnpackLimits;
   }): Promise<ScanZipOutcome> {
     let dir: string;
+    const appDirs = [this.workspaceRoot, resolveInstallationRoot()];
+    let hide = await createServerPathHider([], appDirs);
     try {
       // Under the application root, never `os.tmpdir()`. See `workspace-root.ts`.
-      dir = await mkdtemp(path.join(scanWorkspaceBaseDir(), "hexagen-scan-"));
+      const baseDir = scanWorkspaceBaseDir();
+      hide = await createServerPathHider([], [baseDir, ...appDirs]);
+      dir = await mkdtemp(path.join(baseDir, "hexagen-scan-"));
+      hide = await createServerPathHider([dir], [baseDir, ...appDirs]);
     } catch (error) {
       return {
         kind: "scanned",
         result: couldNotRun(input.projectName, null, {
-          errorMessage: `Could not stage the zip for scanning: ${messageOf(error)}`,
+          errorMessage: hide(
+            `Could not stage the zip for scanning: ${messageOf(error)}`,
+          ),
         }),
       };
     }
@@ -302,14 +324,14 @@ export class CliHexagenScanAdapter {
           return {
             kind: "scanned",
             result: couldNotRun(input.projectName, null, {
-              errorMessage: error.message,
+              errorMessage: hide(error.message),
             }),
           };
         }
         return {
           kind: "scanned",
           result: couldNotRun(input.projectName, null, {
-            errorMessage: messageOf(error),
+            errorMessage: hide(messageOf(error)),
           }),
         };
       }
@@ -376,12 +398,13 @@ export class CliHexagenScanAdapter {
         stdout,
         stderr,
         envelope === "unreadable" ? null : envelope,
+        hide,
       );
       const errorMessage =
         verdict === "could-not-run"
           ? artifacts.parsedError ||
-            stderr.trim() ||
-            stdout.trim() ||
+            hide(stderr).trim() ||
+            hide(stdout).trim() ||
             "hexagen scan could not run."
           : artifacts.parsedError;
 

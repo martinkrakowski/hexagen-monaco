@@ -339,6 +339,85 @@ describe("CliHexagenScanAdapter", () => {
     assert.match(message, /…$/);
   });
 
+  describe("names the project folder, not the working folder", () => {
+    const LINT = `${ROOT}/node_modules/.bin/hexagen-lint`;
+
+    async function scan(
+      run: (dir: string) => Promise<{ stdout: string; stderr: string }>,
+    ) {
+      const zip = await zipBuffer({ "package.json": "{}" });
+      let dir = "";
+      const inst = adapter(async (_f, args) => {
+        dir = args[args.indexOf("--root") + 1];
+        return run(dir);
+      });
+      const outcome = await inst.scanZip({ zip, projectName: "Demo" });
+      assert.equal(outcome.kind, "scanned");
+      if (outcome.kind !== "scanned") throw new Error("not scanned");
+      const sent = JSON.stringify(outcome.result);
+      assert.equal(sent.includes(path.basename(dir)), false, sent);
+      assert.equal(sent.includes(scanWorkspaceBaseDir()), false, sent);
+      assert.equal(sent.includes(ROOT), false, sent);
+      return outcome.result;
+    }
+
+    it("in every field of the CLI's envelope", async () => {
+      const result = await scan(async (dir) => ({
+        stdout: JSON.stringify({
+          schemaVersion: "1.0.0",
+          layout: `# ${dir}/package.json\n`,
+          reportMarkdown: `Workspace: ${dir}\nCommand failed: ${LINT} --json`,
+          error: `no layers in ${dir}`,
+        }),
+        stderr: "",
+      }));
+      assert.equal(result.layoutExcerpt, "# ./package.json\n");
+      assert.equal(
+        result.reportMarkdown,
+        "Workspace: .\nCommand failed: ./node_modules/.bin/hexagen-lint --json",
+      );
+      assert.equal(result.errorMessage, "no layers in .");
+    });
+
+    it("in the output of a CLI that failed", async () => {
+      for (const stream of ["stderr", "stdout"]) {
+        const result = await scan(async (dir) => {
+          const text = `cannot read ${dir}/a.ts, started by ${LINT}\n`;
+          throw execFailure(
+            2,
+            stream === "stderr" ? text : "",
+            stream === "stdout" ? text : "",
+          );
+        });
+        assert.equal(
+          result.errorMessage,
+          "cannot read ./a.ts, started by ./node_modules/.bin/hexagen-lint",
+        );
+      }
+    });
+
+    it("where the limit would cut the folder in two", async () => {
+      const before = MAX_SCAN_REPORT_CHARS - 12;
+      const inEnvelope = await scan(async (dir) => ({
+        stdout: JSON.stringify({
+          schemaVersion: "1.0.0",
+          reportMarkdown: "R".repeat(before) + ` ${dir}`,
+        }),
+        stderr: "",
+      }));
+      assert.equal(inEnvelope.reportMarkdown, `${"R".repeat(before)} .`);
+
+      const inFile = await scan(async (dir) => {
+        await writeFile(
+          path.join(dir, "hexagen-report.md"),
+          "R".repeat(before) + ` ${dir}/a.ts`,
+        );
+        return { stdout: RESULT_LINE, stderr: "" };
+      });
+      assert.equal(inFile.reportMarkdown, `${"R".repeat(before)} \n…`);
+    });
+  });
+
   it("rejects an over-limit archive without spawning execFile", async () => {
     let spawned = false;
     const zip = await zipBuffer({ a: "1", b: "2", c: "3" });
