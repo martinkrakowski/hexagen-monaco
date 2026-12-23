@@ -76,7 +76,8 @@ function readFinding(
   const isWhole = (text: unknown): text is string =>
     typeof text === "string" &&
     text.length <= MAX_SCAN_FINDING_KEY_CHARS &&
-    !checkoutDirs.some((dir) => text.includes(dir));
+    !checkoutDirs.some((dir) => text.includes(dir)) &&
+    hide(text) === text;
 
   if (!isWhole(rule) || !isWhole(file) || !isWhole(specifier)) return null;
   if (typeof message !== "string") return null;
