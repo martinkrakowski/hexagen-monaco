@@ -101,6 +101,9 @@ describe("forwardScanFindings", () => {
     "File: packages/../../other/a.ts",
     "read by 'C:\\other\\a.ts'",
     "file:///srv/other/a.ts",
+    "cannot read /other",
+    "cannot read '/other'",
+    "cannot read C:\\other",
     "import '../../../../../other/a' is not allowed",
   ])("replaces a text that names a place outside: %s", (message) => {
     const [read] = forward(envelope({ fresh: [finding({ message })] }))!.fresh;

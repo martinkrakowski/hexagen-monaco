@@ -60,9 +60,8 @@ function relativeTo(checkoutDirs: readonly string[], text: string): string {
   );
 }
 
-/** From two names on: a linter text also says "'/server' subpaths". */
 function isAbsolutePath(text: string): boolean {
-  return /^(?:[A-Za-z]:)?[\\/]+[^\\/]+[\\/]+[^\\/]/.test(text);
+  return /^(?:[A-Za-z]:)?[\\/]+[^\\/]/.test(text);
 }
 
 /** `relative` read from the folder `from`, both inside the repository. */
@@ -92,9 +91,9 @@ function namesOutside(
   { file, specifier }: Pick<ScanFinding, "file" | "specifier">,
 ): boolean {
   const folder = file.split(/[\\/]/).slice(0, -1).join("/");
-  // An address on the web is not a path.
+  // Neither an address on the web nor "'/server' subpaths" is a place on a disk.
   const words = text
-    .replace(/\bhttps?:\/\/\S+/g, "")
+    .replace(/\bhttps?:\/\/\S+|'\/[\w-]+'(?= subpaths\b)/g, "")
     .matchAll(/(['"`]?)([^\s'"`()<>[\]{},;:=]+)/g);
   for (const [, quote, word] of words) {
     if (word === specifier) continue;
