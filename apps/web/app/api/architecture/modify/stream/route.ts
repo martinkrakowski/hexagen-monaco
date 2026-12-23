@@ -9,6 +9,7 @@ import {
 } from "@/lib/wire.server";
 import { createWebLogger } from "@/lib/wire.shared";
 import { guardMutation } from "@/lib/request-guards";
+import { architectureEditGate } from "@/lib/architecture-edit-gate";
 import { validateManifestPath } from "@/lib/manifest-path";
 import {
   createSSEResponse,
@@ -25,6 +26,9 @@ interface StreamRequestBody {
 }
 
 export async function POST(request: NextRequest) {
+  const off = architectureEditGate();
+  if (off) return off;
+
   // Same-origin + rate-limit gate (D1): runs the full modify pipeline (LLM +
   // manifest mutation), so gate before opening the SSE stream. A rejected
   // request gets a plain JSON 403/429 rather than an event stream.

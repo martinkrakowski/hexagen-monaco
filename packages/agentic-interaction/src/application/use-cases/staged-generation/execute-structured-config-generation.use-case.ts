@@ -75,7 +75,10 @@ export type {
   StructuredConfig,
 } from "./structured-config/types";
 export { parseStructuredConfig } from "./structured-config/parse";
-export { StructuredConfigShapeError } from "./structured-config/shape";
+export {
+  StructuredConfigContextLimitError,
+  StructuredConfigShapeError,
+} from "./structured-config/shape";
 export { MAX_STRUCTURED_CONFIG_CHARS } from "./structured-config/limits";
 export { normalizeDialect } from "./structured-config/dialect";
 export { buildNormalizedPromptFromConfig } from "./structured-config/normalized-prompt";

@@ -6,10 +6,14 @@ import {
 } from "@/lib/wire.server";
 import { createWebLogger } from "@/lib/wire.shared";
 import { guardMutation } from "@/lib/request-guards";
+import { architectureEditGate } from "@/lib/architecture-edit-gate";
 import { validateManifestPath } from "@/lib/manifest-path";
 import { RejectTransactionUseCase } from "@hexagen/transaction-system";
 
 export async function POST(request: NextRequest) {
+  const off = architectureEditGate();
+  if (off) return off;
+
   // Same-origin + rate-limit gate (D1): rolls back a speculative transaction
   // and restores the on-disk manifest, so gate it like the sibling routes.
   const gate = guardMutation(request);

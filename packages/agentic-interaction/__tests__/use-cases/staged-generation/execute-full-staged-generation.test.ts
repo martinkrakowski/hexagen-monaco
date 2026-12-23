@@ -536,6 +536,34 @@ describe("ExecuteFullStagedGenerationUseCase", () => {
     assert.equal(calls.length, 0);
   });
 
+  test("more than 64 accepted contexts fails at stage 2 — no per-context calls", async () => {
+    const many = Array.from({ length: 65 }, (_, i) =>
+      JSON.stringify({
+        ...JSON.parse(stage2Response),
+        name: `context-${i}`,
+      }),
+    ).join("\n");
+    const { port, captured } = createScriptedPort(
+      [stage0Response, stage1Response, many],
+      happyPathStreamResponses,
+    );
+    const { manager, calls } = createMockTransactionManager();
+    const errors: Array<[number, string]> = [];
+
+    const result = await new ExecuteFullStagedGenerationUseCase(
+      port,
+      manager,
+    ).execute("Build an invoice management system", undefined, {
+      onError: (stage, error) => errors.push([stage, error]),
+    });
+
+    assert.equal(result.success, false);
+    assert.equal(captured.filter((r) => r.method === "stream").length, 0);
+    assert.equal(calls.length, 0);
+    assert.equal(errors[0]?.[0], 2);
+    assert.match(errors[0]?.[1] ?? "", /Too many bounded contexts: 65/);
+  });
+
   test("zero accepted contexts fails at stage 2 — no LLM burn in stages 3/4/6, no transaction", async () => {
     // Stage 2 SUCCEEDS but rejects its only candidate → accepted is empty.
     // Without the guard, stage 4 would burn a real LLM call on a degenerate

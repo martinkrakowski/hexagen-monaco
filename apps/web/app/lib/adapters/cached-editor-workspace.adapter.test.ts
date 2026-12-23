@@ -3290,9 +3290,9 @@ describe("CachedEditorWorkspaceAdapter Item 4: discard marker", () => {
       "no request with foreign stamp",
     );
     assert.equal(
-      await cache.getLiftStamp(UUID),
-      null,
-      "foreign stamp removed by cache clear",
+      (await cache.getLiftStamp(UUID))?.ownerId,
+      "other-user",
+      "foreign copy and stamp kept",
     );
   });
 
