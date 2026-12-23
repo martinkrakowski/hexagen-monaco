@@ -10,6 +10,11 @@ vi.mock("next-auth/jwt", async (importOriginal) => ({
 import { getToken } from "next-auth/jwt";
 import { DELETE as cancelInvite } from "../[orgId]/invites/[login]/route";
 import { getPlatformStore, closePlatformStore } from "../../../../lib/platform";
+import {
+  BACKENDS,
+  type BackendKind,
+} from "../../../../test-support/platform-backends";
+import { createTestPgDb } from "../../../../test-support/pg-test-db";
 
 const ORG = "org-acme";
 
@@ -39,12 +44,29 @@ async function seed() {
   return store;
 }
 
-describe("DELETE /api/orgs/[orgId]/invites/[login]", () => {
+describe.each(BACKENDS)("DELETE /api/orgs/[orgId]/invites/[login] (%s", (kind: BackendKind) => {
+  let dropPg: (() => Promise<void>) | null = null;
+  const savedUrl = process.env.DATABASE_URL;
+
   beforeEach(async () => {
     await closePlatformStore();
     vi.mocked(getToken).mockReset();
+    // The route reads the process-wide store: DATABASE_URL picks Postgres.
+    if (kind === "postgres") {
+      const pg = await createTestPgDb();
+      dropPg = pg.drop;
+      process.env.DATABASE_URL = pg.url;
+    } else {
+      delete process.env.DATABASE_URL;
+    }
   });
-  afterEach(() => closePlatformStore());
+  afterEach(async () => {
+    await closePlatformStore();
+    if (dropPg) await dropPg();
+    dropPg = null;
+    if (savedUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = savedUrl;
+  });
 
   it("401 without a session", async () => {
     await seed();

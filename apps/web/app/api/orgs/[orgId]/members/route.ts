@@ -158,12 +158,11 @@ export async function POST(
   // the earlier 201/202 split left open). An already-signed-in invitee can
   // force redemption by re-authenticating.
   //
-  // The one exception is a handle that already belongs to a present member:
-  // that is a 409. It does not break the uniform answer above, because only
-  // an org owner reaches this line and the member list (GET above) already
-  // shows every member to every member of the org, so the 409 tells the
-  // caller nothing they cannot read there. A handle outside the org, signed
-  // in here or not, still gets the same 202.
+  // The one exception is a handle that already belongs to a present member
+  // of THIS org: that is a 409. It goes only to an org admin (the owner gate
+  // above) and says only that the login is already a member of the admin's
+  // own org. It says nothing about accounts outside the org: any other handle,
+  // signed in here or not, still gets the same 202.
   let invite;
   try {
     invite = await store.orgs.invite(orgId, githubLogin, role as OrgRole, {

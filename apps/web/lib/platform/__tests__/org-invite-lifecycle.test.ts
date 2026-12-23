@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
-import { AlreadyMemberError } from "../orgs-store";
+import { AlreadyMemberError, createOrgsRepository } from "../orgs-store";
+import type { PlatformDb, PlatformDbSession } from "../db";
 import type { AuditAction } from "../audit-log-store";
 import {
   BACKENDS,
@@ -253,6 +254,8 @@ describe.each(BACKENDS)("org invitation lifecycle (%s", (kind) => {
   });
 
   it("cancel and sign-in at the same time end in one clear state", async () => {
+    // SQLite serialises the two calls, one after the other; Postgres runs them
+    // on separate connections. Either order must end in exactly one state.
     for (let round = 0; round < 5; round += 1) {
       const backend = await openBackend(kind, { pgMax: 4 });
       try {
@@ -269,20 +272,86 @@ describe.each(BACKENDS)("org invitation lifecycle (%s", (kind) => {
         const role = await orgs.memberRole(org.id, ada);
         const cancels = await auditCount(backend, "org.invite.cancel", org.id);
         const accepts = await auditCount(backend, "org.invite.accept", org.id);
+        const row = await backend.db.get<{ accepted_at: string | null }>(
+          "SELECT accepted_at FROM org_invites WHERE org_id = ? AND github_login = ?",
+          [org.id, "ada"],
+        );
+        const pending = await orgs.listPendingInvites(org.id);
         if (role === "member") {
+          // Sign-in won: member, the row stays as accepted history, no pending.
           assert.deepEqual(joined, [org.id]);
+          assert.ok(row?.accepted_at, "the row is stamped accepted");
+          assert.deepEqual(pending, []);
           assert.equal(cancels, 0, "a cancel that lost is not recorded");
           assert.equal(accepts, 1);
         } else {
+          // Cancel won: no membership, no row at all, no pending.
           assert.equal(role, null);
           assert.deepEqual(joined, []);
+          assert.equal(row, undefined, "the invitation row is gone");
+          assert.deepEqual(pending, []);
           assert.equal(cancels, 1);
           assert.equal(accepts, 0);
-          assert.deepEqual(await orgs.listPendingInvites(org.id), []);
         }
       } finally {
         await backend.close();
       }
+    }
+  });
+
+  it("a member who joins between the check and the write is refused and the row is not reset", async () => {
+    const backend = await openBackend(kind);
+    try {
+      const org = await seed(backend);
+      const ada = await userWithLogin(backend, "ada");
+      await backend.store.orgs.invite(org.id, "ada", "member", OWNER);
+      await signIn(backend, ada, "ada");
+      await backend.store.orgs.removeMember(org.id, ada, OWNER);
+
+      // Inside the invite's own transaction, ada joins right before the
+      // upsert runs: the earlier membership read saw nobody.
+      const joinBeforeUpsert = (session: PlatformDbSession): PlatformDbSession => ({
+        get: (sql, params) => session.get(sql, params),
+        all: (sql, params) => session.all(sql, params),
+        run: async (sql, params) => {
+          if (sql.includes("INSERT INTO org_invites")) {
+            await session.run(
+              "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
+              [org.id, ada, "member", new Date().toISOString()],
+            );
+          }
+          return session.run(sql, params);
+        },
+      });
+      const racing: PlatformDb = {
+        ...backend.db,
+        get: backend.db.get,
+        all: backend.db.all,
+        run: backend.db.run,
+        transaction: (fn) =>
+          backend.db.transaction((tx) => fn(joinBeforeUpsert(tx))),
+      };
+      const orgs = createOrgsRepository(racing);
+
+      const invitesBefore = await auditCount(backend, "org.invite", org.id);
+      await assert.rejects(
+        orgs.invite(org.id, "ada", "owner", OWNER),
+        AlreadyMemberError,
+      );
+      // The refusal rolled the transaction back: the join is not kept either,
+      // and the accepted row was not reset.
+      assert.equal(await orgs.memberRole(org.id, ada), null);
+      const row = await backend.db.get<{ accepted_at: string | null }>(
+        "SELECT accepted_at FROM org_invites WHERE org_id = ? AND github_login = ?",
+        [org.id, "ada"],
+      );
+      assert.ok(row?.accepted_at, "the accepted row was not reset");
+      assert.equal(
+        await auditCount(backend, "org.invite", org.id),
+        invitesBefore,
+      );
+    } finally {
+      await backend.close();
     }
   });
 });
