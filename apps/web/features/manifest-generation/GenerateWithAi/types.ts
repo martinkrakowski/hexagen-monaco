@@ -16,7 +16,7 @@ export type { ModelSelectionFlowState };
  * section content.
  */
 export interface GenerateWithAiWorkbenchSlots {
-  /** Right-pane main content: the generate form body, the AiGeneratingStep
+  /** Right-pane main content: the generate form body, the ManifestGeneratingStep
    * telemetry while a run is in flight/parked, or a flow-state view. */
   main: ReactNode;
   /** Bottom-pinned composer (the flow's single submit affordance). Absent

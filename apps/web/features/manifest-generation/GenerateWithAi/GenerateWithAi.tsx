@@ -27,7 +27,7 @@ import { AdvancedOptionsSection } from "./AdvancedOptionsSection";
 import { HeaderSection } from "./HeaderSection";
 import { ModelSetupPrompt } from "./ModelSetupPrompt";
 import { StateView } from "./StateView";
-import { AiGeneratingStep } from "./AiGeneratingStep";
+import { ManifestGeneratingStep } from "../ManifestGeneratingStep";
 import { useGenerateWithAiForm } from "./hooks/useGenerateWithAiForm";
 import type { GenerateWithAiProps } from "./types";
 import { useLLMReadiness } from "../hooks/useLLMReadiness";
@@ -379,12 +379,18 @@ export function GenerateWithAi({
     return renderWorkbench({
       main: (
         <div className="h-full flex flex-col dot-grid bg-ambient p-4">
-          <AiGeneratingStep
+          <ManifestGeneratingStep
             phase={stagedGen.phase}
             stepDetail={stagedGen.stepDetail}
             stageProgress={stagedGen.stageProgress}
             verboseLog={stagedGen.verboseLog}
             validationReport={stagedGen.validationReport}
+            // No banner: this screen only mounts while there is no error (the
+            // form shows it). No success summary: the heading does not change.
+            showSuccessSummary={false}
+            // /stage has no source spec to re-import — the remedy points at
+            // the manifest / prompt instead.
+            intendedItemRemedy="edit the manifest after proceeding, or adjust your prompt and generate again."
           />
         </div>
       ),

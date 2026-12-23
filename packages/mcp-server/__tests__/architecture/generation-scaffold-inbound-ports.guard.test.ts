@@ -35,7 +35,7 @@ import {
  *      `application/ports/in/`, never from a `*.use-case.js` module.
  *
  * `TransactionManagerPort` (scaffold's constructor collaborator) and
- * `ManifestGenerationPort` (the three generate tools) stay outbound: they are
+ * `ManifestGenerationOrchestrationPort` (the three generate tools) stay outbound: they are
  * injected into the use cases and implemented by infrastructure adapters. They
  * are not listed inbound and must not appear as bag field types.
  *
@@ -279,7 +279,9 @@ describe("HEX-019 — generation/scaffold tools bind to inbound ports", () => {
       expect(isInboundSpecifier("../ports/in-memory/logger.js")).toBe(false);
       expect(isInboundSpecifier("../ports/inbound/foo.port.js")).toBe(false);
       expect(
-        isInboundSpecifier("../ports/out/manifest-generation.port.js"),
+        isInboundSpecifier(
+          "../ports/out/manifest-generation-orchestration.port.js",
+        ),
       ).toBe(false);
       expect(
         isInboundSpecifier("../use-cases/scaffold-module-tool.use-case.js"),

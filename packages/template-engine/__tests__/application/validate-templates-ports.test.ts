@@ -53,6 +53,10 @@ function stubRegistry(manifests: TemplateManifest[]): TemplateRegistryPort {
 function stubConfigStore(config: TemplateConfig): TemplateConfigStorePort {
   return {
     load: async () => config,
+    loadState: async () =>
+      Object.keys(config.templates).length === 0
+        ? { state: "empty" }
+        : { state: "populated", config },
     save: async () => {
       throw new Error("validation must not write config");
     },
