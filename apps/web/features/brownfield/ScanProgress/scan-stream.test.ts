@@ -204,6 +204,52 @@ describe("isScanErrorCode / isProjectScanResponse", () => {
     expect(isProjectScanResponse(doneResult({ projectName: 7 }))).toBe(false);
     expect(isProjectScanResponse({ verdict: "pass" })).toBe(false);
   });
+
+  it("checks the findings buckets the later screens iterate", () => {
+    const finding = {
+      rule: "domain-layer-import",
+      file: "packages/orders/src/domain/order.ts",
+      specifier: "node:fs",
+      message: "domain imports node:fs",
+    };
+    const collected = {
+      collected: true,
+      fresh: [finding],
+      baselined: [],
+      stale: [],
+      expired: [
+        { ...finding, message: "", reason: "old", expires: "2026-01-01" },
+      ],
+    };
+    // Absent and null are both "not reported", which the review screen names.
+    expect(isProjectScanResponse(doneResult({ findings: null }))).toBe(true);
+    expect(isProjectScanResponse(doneResult({ findings: collected }))).toBe(
+      true,
+    );
+    expect(
+      isProjectScanResponse(
+        doneResult({
+          findings: {
+            ...collected,
+            collected: false,
+            fresh: [],
+            failureReason: "hexagen-lint was not found",
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    for (const findings of [
+      "none",
+      {},
+      { collected: false },
+      { ...collected, stale: undefined },
+      { ...collected, fresh: [null] },
+      { ...collected, fresh: [{ ...finding, message: { text: "x" } }] },
+    ]) {
+      expect(isProjectScanResponse(doneResult({ findings }))).toBe(false);
+    }
+  });
 });
 
 describe("applyScanFrame", () => {

@@ -156,10 +156,46 @@ const VERDICTS: readonly ScanVerdict[] = [
   "could-not-run",
 ];
 
+const FINDING_BUCKETS = ["fresh", "baselined", "stale", "expired"] as const;
+
+function isFinding(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.rule === "string" &&
+    typeof record.file === "string" &&
+    typeof record.specifier === "string" &&
+    typeof record.message === "string" &&
+    (record.reason === undefined || typeof record.reason === "string") &&
+    (record.expires === undefined || typeof record.expires === "string")
+  );
+}
+
+/**
+ * `findings` is optional: absent and `null` both mean "not reported". When it is
+ * there, the review and report screens iterate its buckets and render each
+ * field, so a wrong shape is refused here rather than thrown during render.
+ */
+function isScanFindingsField(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (record.collected === false) {
+    return typeof record.failureReason === "string";
+  }
+  return (
+    record.collected === true &&
+    FINDING_BUCKETS.every((bucket) => {
+      const entries = record[bucket];
+      return Array.isArray(entries) && entries.every(isFinding);
+    })
+  );
+}
+
 /**
  * Guard for the `done` frame's payload.
  *
- * It checks every field the result panel DEREFERENCES, not merely that the
+ * It checks every field the screens after it DEREFERENCE, not merely that the
  * payload is an object — the same rule `isHandoffResponse` in
  * `BrownfieldImportPage.tsx` was fixed to follow. A 200 with an unexpected
  * shape must become a message, not a TypeError thrown during render.
@@ -178,7 +214,8 @@ export function isProjectScanResponse(
     (record.filesScanned === null || typeof record.filesScanned === "number") &&
     (record.reportMarkdown === null ||
       typeof record.reportMarkdown === "string") &&
-    (record.errorMessage === null || typeof record.errorMessage === "string")
+    (record.errorMessage === null || typeof record.errorMessage === "string") &&
+    isScanFindingsField(record.findings)
   );
 }
 
