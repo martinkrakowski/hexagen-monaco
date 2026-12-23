@@ -1,15 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatPersistencePort, GovernanceEntry } from "@hexagen/local-llm";
+import type { GovernanceEntry } from "@hexagen/local-llm";
 import type { LoggerPort, Result } from "@hexagen/shared";
 import { CachedGovernanceThreadsAdapter } from "./cached-governance-threads.adapter";
 import * as ownerDocuments from "./http-owner-document.adapter";
 import { HttpOwnerDocumentAdapter } from "./http-owner-document.adapter";
 import { FakeOwnerDocumentsServer } from "../../../test-support/fake-owner-documents-server";
+import {
+  FakeGovernanceStamps,
+  FakeThreadCache,
+} from "../../../test-support/fake-governance-storage";
 import { projectIdOfThread } from "./governance-thread-document";
-import type {
-  GovernanceStamp,
-  GovernanceStampStore,
-} from "./idb-governance-sync.store";
 
 const P1 = "11111111-1111-4111-8111-111111111111";
 const P2 = "22222222-2222-4222-8222-222222222222";
@@ -21,60 +21,6 @@ const entry = (id: string, answer = `answer ${id}`): GovernanceEntry => ({
   questionLabel: `question ${id}`,
   answer,
 });
-
-/** The browser copy; survives a "reload" (a new adapter over the same data). */
-class FakeCache implements ChatPersistencePort {
-  threads = new Map<string, unknown>();
-  writes: string[] = [];
-  failSave = false;
-  history: unknown[] = [];
-
-  async loadChatHistory() {
-    this.history.push("load");
-    return { success: true as const, value: [] };
-  }
-  async saveChatHistory(messages: unknown) {
-    this.history.push(messages);
-    return done;
-  }
-  async clearChatHistory() {
-    this.history.push("clear");
-    return done;
-  }
-  async loadGovernanceThread(key: string): Promise<Result<GovernanceEntry[]>> {
-    const value = structuredClone(this.threads.get(key) ?? []);
-    return { success: true, value: value as GovernanceEntry[] };
-  }
-  async saveGovernanceThread(
-    key: string,
-    entries: GovernanceEntry[],
-  ): Promise<Result<void>> {
-    if (this.failSave) return { success: false, error: new Error("quota") };
-    this.writes.push(key);
-    this.threads.set(key, structuredClone(entries));
-    return done;
-  }
-  async clearGovernanceThread(key: string) {
-    this.threads.delete(key);
-    return done;
-  }
-  async purgeProjectData(projectId: string) {
-    for (const key of [...this.threads.keys()]) {
-      if (key.startsWith(`${projectId}-`)) this.threads.delete(key);
-    }
-    return done;
-  }
-}
-
-class FakeStamps implements GovernanceStampStore {
-  stamps = new Map<string, GovernanceStamp>();
-  async readAll() {
-    return structuredClone(this.stamps);
-  }
-  async change(apply: (stamps: Map<string, GovernanceStamp>) => void) {
-    apply(this.stamps);
-  }
-}
 
 class GovernanceServer extends FakeOwnerDocumentsServer {
   override put(user: string, id: string, payload: unknown, projectId = P1) {
@@ -101,8 +47,8 @@ const payloadOf = (key: string, entries: GovernanceEntry[]) => ({
   entries,
 });
 
-let cache: FakeCache;
-let stamps: FakeStamps;
+let cache: FakeThreadCache;
+let stamps: FakeGovernanceStamps;
 let server: GovernanceServer;
 let user: string | null;
 let tenant: string | null;
@@ -150,8 +96,8 @@ const settle = (page: CachedGovernanceThreadsAdapter, projectId = P1) =>
   page.loadGovernanceThread(`${projectId}-settle`);
 
 beforeEach(() => {
-  cache = new FakeCache();
-  stamps = new FakeStamps();
+  cache = new FakeThreadCache();
+  stamps = new FakeGovernanceStamps();
   server = new GovernanceServer("governance");
   user = "alice";
   tenant = null;
@@ -396,7 +342,7 @@ describe("CachedGovernanceThreadsAdapter: browser only", () => {
   it.each([
     ["a load", "GET"],
     ["a save", "PUT"],
-  ])("asks for the session again after a 401 on %s", async (_name, method) => {
+  ])("forgets the cached session after a 401 on %s", async (_name, method) => {
     const page = openPage();
     await settle(page);
     const reset = vi.spyOn(ownerDocuments, "resetCachedUserId");
@@ -551,6 +497,16 @@ describe("CachedGovernanceThreadsAdapter: two devices", () => {
     await settle(next);
     expect(server.count("PUT")).toBe(1);
     expect(stamps.stamps.get(KEY)?.unsent).toEqual([]);
+  });
+
+  it("keeps the answer of a browser-only thread that differs under the same id", async () => {
+    cache.threads.set(KEY, [entry("a", "mine")]);
+    server.put("alice", KEY, payloadOf(KEY, [entry("a", "theirs")]));
+
+    expect(await valueOf(openPage().loadGovernanceThread(KEY))).toEqual([
+      entry("a", "theirs"),
+      { ...entry("a", "mine"), id: "a~2" },
+    ]);
   });
 
   it("merges a browser-only thread into one the server already has", async () => {
@@ -727,6 +683,44 @@ describe("CachedGovernanceThreadsAdapter: discard", () => {
     expect(stamps.stamps.size).toBe(0);
   });
 
+  it("removes one thread that it never loaded, also when its first load is still under way", async () => {
+    server.put("alice", KEY, payloadOf(KEY, [entry("a")]));
+    const page = openPage();
+    const get = holdNext("GET");
+    const loaded = page.loadGovernanceThread(KEY);
+    await get.waiting;
+    const cleared = page.clearGovernanceThread(KEY);
+    get.release();
+
+    expect(await valueOf(loaded)).toEqual([]);
+    expect(await cleared).toEqual(done);
+    expect(server.docs.size).toBe(0);
+  });
+
+  it.each([
+    ["load", "GET"],
+    ["first save", "PUT"],
+  ])("holds against a %s under way in another tab", async (_name, method) => {
+    const tab = openPage();
+    await tab.loadGovernanceThread(KEY);
+    if (method === "GET") {
+      await tab.saveGovernanceThread(KEY, [entry("a")]);
+      await settle(tab);
+    }
+    const request = holdNext(method);
+    if (method === "GET") void tab.loadGovernanceThread(KEY);
+    else await tab.saveGovernanceThread(KEY, [entry("a")]);
+    await request.waiting;
+    expect(await openPage().purgeProjectData(P1)).toEqual(done);
+    request.release();
+    await settle(tab);
+    await settle(tab);
+
+    expect(server.docs.size).toBe(0);
+    expect(cache.threads.size).toBe(0);
+    expect(stamps.stamps.size).toBe(0);
+  });
+
   it("does not bring a removed thread back through a conflict still being settled", async () => {
     server.put("alice", KEY, payloadOf(KEY, [entry("a")]));
     const page = openPage();
@@ -770,8 +764,8 @@ describe("CachedGovernanceThreadsAdapter: document ids", () => {
     const [stored] = [...server.docs.keys()];
     expect(stored).toMatch(new RegExp(`^alice/${P1}-sha256:[0-9a-f]{64}$`));
 
-    cache = new FakeCache();
-    stamps = new FakeStamps();
+    cache = new FakeThreadCache();
+    stamps = new FakeGovernanceStamps();
     expect(await valueOf(openPage().loadGovernanceThread(key))).toEqual([
       entry("a"),
     ]);

@@ -121,6 +121,7 @@ export class CachedGovernanceThreadsAdapter
     try {
       return await this.remote.run(projectId, async () => {
         const address = await this.addressOf(projectId, contextKey);
+        const before = (await this.stamps.readAll()).get(contextKey);
         const server: ServerThread =
           address === null
             ? { state: "unknown" }
@@ -133,6 +134,7 @@ export class CachedGovernanceThreadsAdapter
             contextKey,
             address,
             server,
+            before,
           );
           const entries = thread.success ? readEntries(thread.value) : null;
           if (entries !== null) this.shown.set(contextKey, entries);
@@ -224,14 +226,18 @@ export class CachedGovernanceThreadsAdapter
   async clearGovernanceThread(contextKey: string): Promise<Result<void>> {
     const projectId = projectIdOfThread(contextKey);
     if (projectId === null) return this.cache.clearGovernanceThread(contextKey);
+    let known = false;
     try {
       const cleared = await this.local.run(projectId, async () => {
         this.countDiscard(contextKey);
+        known = (await this.stamps.readAll()).has(contextKey);
         await this.markDiscarded((key) => key === contextKey);
         return this.cache.clearGovernanceThread(contextKey);
       });
       await this.remote.run(projectId, () =>
-        this.deleteDiscarded(projectId, contextKey),
+        known
+          ? this.deleteDiscarded(projectId, contextKey)
+          : this.deleteUnknown(projectId, contextKey),
       );
       return cleared;
     } catch (cause) {
@@ -275,12 +281,13 @@ export class CachedGovernanceThreadsAdapter
    * Brings the browser copy and the server's answer together. Returns the
    * thread to show and whether it holds entries to send. The server copy is the
    * truth for a thread with nothing unsent; unsent entries are merged into it.
-   * Runs in `local`.
+   * `before` is the stamp from before the server was asked. Runs in `local`.
    */
   private async reconcile(
     contextKey: string,
     address: Address | null,
     server: ServerThread,
+    before: GovernanceStamp | undefined,
   ): Promise<{ thread: Result<GovernanceEntry[]>; unsent: boolean }> {
     const show = (value: GovernanceEntry[], unsent = false) => ({
       thread: { success: true as const, value },
@@ -296,7 +303,12 @@ export class CachedGovernanceThreadsAdapter
       // Unsent entries of another user: kept for them, not shown here.
       return show([]);
     }
-    if (server.state === "unknown") return show(mine);
+    const discardedMeanwhile =
+      before !== undefined &&
+      !before.discarded &&
+      (stamp === undefined || stamp.discarded);
+    // Discarded in another tab, whose answer is newer than the server's.
+    if (discardedMeanwhile || server.state === "unknown") return show(mine);
     if (server.state === "unreadable") {
       this.setDeviceOnly(contextKey, true);
       return show(mine);
@@ -321,7 +333,11 @@ export class CachedGovernanceThreadsAdapter
     let next: GovernanceEntry[];
     if (stamp !== undefined && stamp.unsent.length === 0) next = server.entries;
     else if (stamp !== undefined && stamp.rev === server.rev) next = mine;
-    else next = mergeThreads(server.entries, mine, stamp?.unsent ?? []);
+    else {
+      // Without a stamp nothing here is known to be on the server.
+      const unsent = stamp?.unsent ?? mine.map((entry) => entry.id);
+      next = mergeThreads(server.entries, mine, unsent);
+    }
 
     // Entries before the stamp: interrupted here, the next load sees the old
     // revision and merges again, which changes nothing.
@@ -366,7 +382,9 @@ export class CachedGovernanceThreadsAdapter
         address.documentId,
         payload,
         projectId,
-        job.rev === null ? { createOnly: true } : { ifMatch: job.rev },
+        job.stamp.rev === null
+          ? { createOnly: true }
+          : { ifMatch: job.stamp.rev },
       );
       if (written.ok) {
         await this.local.run(projectId, () =>
@@ -378,7 +396,7 @@ export class CachedGovernanceThreadsAdapter
       const deletedElsewhere =
         written.reason === "not_found" &&
         written.status === 404 &&
-        job.rev !== null;
+        job.stamp.rev !== null;
       if (written.reason !== "conflict" && !deletedElsewhere) {
         this.logger.warn(
           `governance thread ${address.documentId} not sent: ${written.message}`,
@@ -388,10 +406,11 @@ export class CachedGovernanceThreadsAdapter
       if (attempt === 2) break;
       const server = await this.readServer(address);
       if (server.state === "unknown") break;
+      const before = job.stamp;
       await this.local.run(projectId, async () => {
         if (this.discardCount(projectId, contextKey) !== discardsAtStart)
           return;
-        await this.reconcile(contextKey, address, server);
+        await this.reconcile(contextKey, address, server, before);
       });
       if (server.state === "unreadable") return;
     }
@@ -404,7 +423,7 @@ export class CachedGovernanceThreadsAdapter
   /** The thread to send, or null when nothing is unsent. Runs in `local`. */
   private async takeUnsent(
     address: Address,
-  ): Promise<{ entries: GovernanceEntry[]; rev: number | null } | null> {
+  ): Promise<{ entries: GovernanceEntry[]; stamp: GovernanceStamp } | null> {
     const { contextKey, userId } = address;
     let stamp = (await this.stamps.readAll()).get(contextKey);
     if (stamp !== undefined) {
@@ -417,7 +436,7 @@ export class CachedGovernanceThreadsAdapter
       stamp = { ownerId: userId, rev: null, unsent: entries.map((e) => e.id) };
       await this.setStamp(contextKey, stamp);
     }
-    return { entries, rev: stamp.rev };
+    return { entries, stamp };
   }
 
   /** Records what a write put on the server. Runs in `local`. */
@@ -439,6 +458,11 @@ export class CachedGovernanceThreadsAdapter
         unsent: current.map((e) => e.id),
         ...(current.length === 0 ? { discarded: true } : {}),
       });
+      if (current.length === 0) {
+        this.laterRemote(address.projectId, () =>
+          this.deleteDiscarded(address.projectId, contextKey),
+        );
+      }
       return;
     }
     // A save during the request has queued a send of its own for these.
@@ -475,6 +499,24 @@ export class CachedGovernanceThreadsAdapter
       return;
     }
     await this.dropMarkers(projectId, (key) => key === contextKey);
+  }
+
+  /** Deletes a thread this browser has no stamp of. Runs in `remote`. */
+  private async deleteUnknown(
+    projectId: string,
+    contextKey: string,
+  ): Promise<void> {
+    const address = await this.addressOf(projectId, contextKey);
+    if (address === null) return;
+    const server = await this.readServer(address);
+    if (server.state !== "found") return;
+    const { userId, documentId } = address;
+    const deleted = await this.documents.delete(userId, documentId, server.rev);
+    if (!deleted.ok) {
+      this.logger.warn(
+        `governance thread ${documentId} not deleted on the server: ${deleted.message}`,
+      );
+    }
   }
 
   /** Deletes the project's threads on the server. Runs in `remote`. */
