@@ -20,6 +20,7 @@ const Switch = z.object({ enforce: z.boolean().optional() }).strict();
 const Names = z.array(z.string().min(1));
 
 const OptInRulesSchema = z.object({
+  domain_globals: Switch.optional(),
   application_packages: Switch.optional(),
   application_package_allowlist: z
     .array(

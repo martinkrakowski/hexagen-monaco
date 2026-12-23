@@ -400,8 +400,8 @@ reported "Architecture is compliant". An empty or comments-only file parses
 cleanly and is treated as a legitimate empty config, not an error.
 
 A `linter-config.yaml` larger than 1 MiB (1,048,576 bytes) is the same fatal error.
-So is a wrong type or an unknown key inside `application_packages` or
-`application_package_allowlist`. A key no rule reads elsewhere in the file is still
+So is a wrong type or an unknown key inside `application_packages`,
+`application_package_allowlist` or `domain_globals`. A key no rule reads elsewhere in the file is still
 only listed under `assumptions.unknownConfigKeys`.
 
 ---

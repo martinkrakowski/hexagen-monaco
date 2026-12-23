@@ -37,7 +37,6 @@ export interface DomGlobalViolation {
 }
 
 const NAMES = new Set(DOM_GLOBALS);
-const MENTIONED = new RegExp(`\\b(?:${DOM_GLOBALS.join("|")})\\b`);
 
 /** Is this identifier the name of something, rather than a use of a variable? */
 function isNameOnly(node: ts.Identifier): boolean {
@@ -110,6 +109,7 @@ function isGlobalThis(file: SourceFile, node: ts.Expression): boolean {
   return (
     ts.isIdentifier(inner) &&
     inner.text === "globalThis" &&
+    !isInTypePosition(inner) &&
     !isBound(file, inner)
   );
 }
@@ -159,7 +159,6 @@ function namesUsedAt(file: SourceFile, node: ts.Node): string[] {
 /** One finding per global a file uses, in order of first use. */
 export function checkDomGlobals(file: SourceFile): DomGlobalViolation[] {
   const source = file.compilerNode;
-  if (!MENTIONED.test(source.text)) return [];
   const lines = new Map<string, Set<number>>();
   const visit = (node: ts.Node): void => {
     for (const name of namesUsedAt(file, node)) {

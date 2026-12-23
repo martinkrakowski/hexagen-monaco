@@ -72,6 +72,10 @@ const HITS: Record<string, [text: string, names: string[]]> = {
     ["location"],
   ],
   "an assignment": [`location.href = "/";\nexport {};`, ["location"]],
+  "a name spelled with an escape": [
+    "export const a = \\u0077indow;",
+    ["window"],
+  ],
   "a default export": ["export default indexedDB;", ["indexedDB"]],
   "a name bound in another scope": [
     "export const f = (window: number) => window;\nexport const g = () => window;",
@@ -124,6 +128,10 @@ const NON_HITS: Record<string, string> = {
   "typeof in a type":
     "export type A = typeof window;\nexport const f = (x: typeof document) => x;",
   "an interface base": "export interface A extends window.B {}",
+  "an interface base on globalThis":
+    "export interface A extends globalThis.document {}",
+  "an implemented type on globalThis":
+    "export class A implements globalThis.document {}",
   "an implemented type": "export class A implements window.B {}",
   "a property of a bound globalThis":
     "export const f = (globalThis: any) => globalThis.document;",
@@ -174,7 +182,7 @@ describe("hexagen-lint — dom-global-in-domain", () => {
   const HIT = `${RULE} ${MODEL} document`;
 
   it("is off by default, and listed as off", async () => {
-    for (const config of ["{}\n", 'domain_globals:\n  enforce: "true"\n']) {
+    for (const config of ["{}\n", "domain_globals:\n  enforce: false\n"]) {
       const root = await lintFixture({ [LINTER_CONFIG]: config, [MODEL]: USE });
       const report = await lintReport(root);
       assert.deepEqual([report.code, report.fresh], [0, []]);

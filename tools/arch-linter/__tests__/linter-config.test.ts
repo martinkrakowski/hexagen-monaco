@@ -17,6 +17,9 @@ import {
 
 /** YAML text → the field the error must name. */
 const REFUSED: Record<string, string> = {
+  "domain_globals: true": "domain_globals",
+  "domain_globals: { enforce: 1 }": "domain_globals.enforce",
+  "domain_globals: { enforce: true, names: [fetch] }": "domain_globals",
   "application_packages: true": "application_packages",
   "application_packages:": "application_packages",
   'application_packages: { enforce: "true" }': "application_packages.enforce",
