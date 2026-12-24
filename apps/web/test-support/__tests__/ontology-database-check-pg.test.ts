@@ -849,3 +849,190 @@ describe("a database that differs", () => {
     ]);
   });
 });
+
+describe("a one-to-one link", () => {
+  const INDEX = "project_tenant_id_customer_id_key";
+  const pair = [entity("Customer"), entity("Project")];
+  const linked = () => document(pair, [["Project", "Customer", "one_to_one"]]);
+  const TENANTS = [
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  ] as const;
+  const [A, B] = TENANTS;
+  const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+  const row = (tenant: string, n: number) =>
+    `'${id(n)}', '${tenant}', 's', 'r', 'l', 'c${n}'`;
+  const COLUMNS =
+    "id, tenant_id, source_system, source_record_id, source_location, code";
+  const customer = (tenant: string, n: number) =>
+    `INSERT INTO customer (${COLUMNS}) VALUES (${row(tenant, n)})`;
+  const project = (tenant: string, n: number, to: number) =>
+    `INSERT INTO project (${COLUMNS}, customer_id) VALUES (${row(tenant, n)}, '${id(to)}')`;
+  const again = { code: "23505", constraint: INDEX };
+  const finding = (problem: string, fix: string) => [
+    `project: unique index ${INDEX} ${problem}; ${fix}`,
+  ];
+  const DIFFERENT = finding(
+    "is different or not in force",
+    "drop it in a migration and add it as the generated schema has it",
+  );
+  const MISSING = finding("is missing", APPLY);
+  const replaced = (index: string) => `DROP INDEX ${INDEX}; ${index}`;
+  const created = (rest: string) =>
+    replaced(`CREATE UNIQUE INDEX ${INDEX} ON project ${rest}`);
+  // A class of your own: uniqueness is what its comparison calls equal.
+  const OWN_CLASS = `CREATE FUNCTION public.never_equal(uuid, uuid) RETURNS integer LANGUAGE sql IMMUTABLE
+      AS $$ SELECT CASE WHEN $1 < $2 THEN -1 ELSE 1 END $$;
+    CREATE OPERATOR CLASS public.loose_uuid FOR TYPE uuid USING btree AS
+      OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >,
+      FUNCTION 1 public.never_equal(uuid, uuid);`;
+  const loose = created("(tenant_id, customer_id public.loose_uuid)");
+  const flag = (column: string) =>
+    `UPDATE pg_catalog.pg_index SET ${column} = false WHERE indexrelid = '${INDEX}'::regclass`;
+
+  let one: Built;
+  beforeAll(async () => {
+    one = await build(linked());
+  });
+  afterAll(async () => {
+    await one?.database.drop();
+  });
+
+  it("passes the check, and takes one row for each target", async () => {
+    expect((await asApplication(one)).found).toEqual([]);
+    const { pool } = one.database;
+    await pool.query(`${customer(A, 1)}; ${project(A, 2, 1)}`);
+    await expect(pool.query(project(A, 3, 1))).rejects.toMatchObject(again);
+    await pool.query(`${customer(B, 4)}; ${project(B, 5, 4)}`);
+    // An id is the primary key, so only its own tenant can link to it.
+    await expect(pool.query(project(B, 6, 1))).rejects.toMatchObject({
+      code: "23503",
+    });
+  });
+
+  it.each([
+    ["gone", `DROP INDEX ${INDEX}`, MISSING],
+    [
+      "under another name",
+      `ALTER INDEX ${INDEX} RENAME TO other_name`,
+      MISSING,
+    ],
+    [
+      "not unique",
+      replaced(`CREATE INDEX ${INDEX} ON project (tenant_id, customer_id)`),
+      DIFFERENT,
+    ],
+    ["without tenant_id", created("(customer_id)"), DIFFERENT],
+    ["with a column more", created("(tenant_id, customer_id, id)"), DIFFERENT],
+    ["in another order", created("(customer_id, tenant_id)"), DIFFERENT],
+    [
+      "with the link column only included",
+      created("(tenant_id) INCLUDE (customer_id)"),
+      DIFFERENT,
+    ],
+    ["with an operator class of your own", `${OWN_CLASS} ${loose}`, DIFFERENT],
+    [
+      "on another table",
+      replaced(`CREATE TABLE other (tenant_id uuid, customer_id uuid);
+        CREATE UNIQUE INDEX ${INDEX} ON other (tenant_id, customer_id)`),
+      MISSING,
+    ],
+    [
+      "with an expression more",
+      created("(tenant_id, customer_id, lower(source_location))"),
+      DIFFERENT,
+    ],
+    [
+      "with an expression in place of the link column",
+      created("(tenant_id, lower(source_location)) INCLUDE (customer_id)"),
+      DIFFERENT,
+    ],
+    [
+      "partial",
+      created("(tenant_id, customer_id) WHERE source_system = 's'"),
+      DIFFERENT,
+    ],
+    [
+      "deferrable",
+      replaced(
+        `ALTER TABLE project ADD CONSTRAINT ${INDEX} UNIQUE (tenant_id, customer_id) DEFERRABLE`,
+      ),
+      DIFFERENT,
+    ],
+    ["invalid", flag("indisvalid"), DIFFERENT],
+    ["not ready", flag("indisready"), DIFFERENT],
+  ])("is refused with its index %s", async (_case, change, expected) => {
+    expect(await after(one, change)).toEqual(expected);
+  });
+
+  it("takes a second row under an operator class of your own", async () => {
+    const client = await one.database.pool.connect();
+    try {
+      await client.query(`BEGIN; ${OWN_CLASS} ${loose}`);
+      await client.query(customer(A, 7));
+      await client.query(project(A, 8, 7));
+      await expect(client.query(project(A, 9, 7))).resolves.toBeDefined();
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
+  it("checks every one-to-one index of a table", async () => {
+    const two = await build(
+      document(
+        [...pair, entity("Site")],
+        [
+          ["Project", "Customer", "one_to_one"],
+          ["Project", "Site", "one_to_one"],
+        ],
+      ),
+    );
+    try {
+      for (const name of [INDEX, "project_tenant_id_site_id_key"]) {
+        expect(await after(two, `DROP INDEX ${name}`)).toEqual([
+          MISSING[0]!.replace(INDEX, name),
+        ]);
+      }
+    } finally {
+      await two.database.drop();
+    }
+  });
+
+  it("gets its index when a migration adds it, and loses it with the link", async () => {
+    const added = await build(document(pair));
+    const migrate = async (
+      from: ReturnType<typeof document>,
+      to: ReturnType<typeof document>,
+    ) => {
+      const plan = diffOntologyMigrations(from, to, {
+        isProxy: types.isProxy,
+        allowDestructive: [{ link: "L0" }],
+      });
+      if (!plan.success) throw new Error("not planned");
+      await added.database.pool.query(plan.value.files[0]!.content);
+    };
+    const { pool } = added.database;
+    const indexes = async () =>
+      (
+        await pool.query(
+          `SELECT 1 FROM pg_indexes WHERE indexname = '${INDEX}'`,
+        )
+      ).rowCount;
+    try {
+      await pool.query(`${customer(A, 1)}`);
+      await pool.query(
+        `INSERT INTO project (${COLUMNS}) VALUES (${row(A, 2)}), (${row(A, 3)})`,
+      );
+      await migrate(document(pair), linked());
+      expect(await indexes()).toBe(1);
+      const fill = `UPDATE project SET customer_id = '${id(1)}'`;
+      await expect(pool.query(fill)).rejects.toMatchObject(again);
+      await pool.query(`${fill} WHERE id = '${id(2)}'`);
+      await migrate(linked(), document(pair));
+      expect(await indexes()).toBe(0);
+    } finally {
+      await added.database.drop();
+    }
+  });
+});

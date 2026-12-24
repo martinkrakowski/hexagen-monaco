@@ -1061,6 +1061,13 @@ function reserveUnchangedLinkNames(
     }
     const placement = foreignKeyPlacement(fromLink, fromTableId, toTableId);
     claimFkColumn(usedColumns, placement.holderTableId, placement.column, path);
+    if (fromLink.cardinality === "one_to_one") {
+      registry.claim(
+        uniqueIndexName(placement.holderTableId, [placement.column]),
+        path,
+        "unique index",
+      );
+    }
   }
   return usedColumns;
 }
@@ -1193,12 +1200,14 @@ function diffLinks(
       );
       const targetEntity =
         placement.targetTableId === fromTableId ? fromEntity : toEntity;
-      // NOTE on one_to_one uniqueness: the initial-schema emitter
-      // (PostgresTargetEmitter#planLinks) renders one_to_one foreign keys
-      // exactly like many_to_one — a plain FK column with NO UNIQUE
-      // constraint — so this migration path matches it and emits no
-      // uniqueness either. Any future UNIQUE here must be mirrored in the
-      // emitter first, or the initial and diff schemas would diverge.
+      // one_to_one adds the unique index that `schema.ts` declares, same name.
+      const indexName =
+        toLink.cardinality === "one_to_one"
+          ? uniqueIndexName(placement.holderTableId, [placement.column])
+          : undefined;
+      if (indexName !== undefined) {
+        registry.claim(indexName, path, "unique index");
+      }
       // A holder table that already exists (and may hold rows) cannot take a
       // NOT NULL column without a default — emit a nullable column instead.
       // A holder table created in THIS migration is still empty and keeps
@@ -1222,6 +1231,11 @@ function diffLinks(
           placement.targetTableId,
         ),
       );
+      if (indexName !== undefined) {
+        addStatements.push(
+          `CREATE UNIQUE INDEX "${indexName}" ON "${placement.holderTableId}" ("tenant_id", "${placement.column}");`,
+        );
+      }
       changes.push({
         kind: "add_link",
         entity: name,
