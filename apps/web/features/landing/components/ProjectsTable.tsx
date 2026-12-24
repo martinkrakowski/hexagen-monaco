@@ -27,6 +27,8 @@ interface ProjectsTableProps {
   onRequestRename: (id: string) => void;
   onRequestDelete: (id: string) => void;
   canDelete?: (id: string) => boolean;
+  canShare?: (id: string) => boolean;
+  onRequestShare?: (id: string) => void;
   relativeTime: (ts: number) => string;
   shortDate: (ts: number) => string;
   renameOverlay: RenameOverlay | null;
@@ -47,6 +49,8 @@ export function ProjectsTable({
   onRequestRename,
   onRequestDelete,
   canDelete,
+  canShare,
+  onRequestShare,
   relativeTime,
   shortDate,
   renameOverlay,
@@ -104,7 +108,7 @@ export function ProjectsTable({
               onToggleSort={onToggleSort}
               className="hidden lg:table-cell"
             />
-            <th className="w-20 px-3 py-2">
+            <th className="w-32 px-3 py-2">
               <span className="sr-only">Actions</span>
             </th>
           </tr>
@@ -120,6 +124,7 @@ export function ProjectsTable({
               onRequestRename={onRequestRename}
               onRequestDelete={onRequestDelete}
               canDelete={canDelete ? canDelete(item.id) : true}
+              onRequestShare={canShare?.(item.id) ? onRequestShare : undefined}
               relativeTime={relativeTime}
               shortDate={shortDate}
               isRenaming={renameOverlay?.id === item.id}

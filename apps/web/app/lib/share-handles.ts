@@ -63,3 +63,27 @@ export async function resolveShareHandle(
   const org = await store.orgs.getOrgBySlug(single[1]);
   return org ? { granteeType: "org", granteeId: org.id } : null;
 }
+
+/**
+ * The handle of a grantee that already holds a share, in the shape
+ * `resolveShareHandle` accepts. Null when it can no longer be named.
+ */
+export async function shareHandleFor(
+  granteeType: GranteeType,
+  granteeId: string,
+): Promise<string | null> {
+  const store = getPlatformStore();
+
+  if (granteeType === "user") {
+    const login = await store.auth.getGithubLogin(granteeId);
+    return login ? `@${login}` : null;
+  }
+  if (granteeType === "org") {
+    const org = await store.orgs.getOrg(granteeId);
+    return org ? `@${org.slug}` : null;
+  }
+  const team = await store.teams.getTeam(granteeId);
+  if (!team) return null;
+  const org = await store.orgs.getOrg(team.orgId);
+  return org ? `@${org.slug}/${team.slug}` : null;
+}
