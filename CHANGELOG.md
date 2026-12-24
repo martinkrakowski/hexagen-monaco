@@ -12,6 +12,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Web app: daily limits now count per account, also for chat, decision extraction and governance suggestions, with a limit for all accounts together. Per account and UTC day: 3 generations, 30 chat messages, 5 scans. Each number is a setting (`QUOTA_USER_*`, `QUOTA_GLOBAL_*`).
+
 Web app: In an organisation, a project can be deleted by its creator, a workspace admin or an organisation admin, and shared by its creator.
 
 Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5,000 files, paths of up to 512 characters, and 20 pushes per minute per user.
@@ -21,6 +23,8 @@ Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5
 **`hexagen sync --check` also covers the generated ontology files.** With the `ontology` key, a missing or changed file exits 1 and is listed, and an ontology that cannot be read or does not validate exits 1 with its reason. The JSON line gains the key `ontology` (`null` without the manifest key); these files are never counted in `pending` or `files`.
 
 Web app: a project can be saved as a copy.
+
+Sync no longer writes a port or adapter stub that exports the same name as a file it writes for a cross-context relation (`rest-controller`, `external-service-client`, `message-publisher`, `event-listener`). Before, the barrel of such a generated project did not compile. The relation's file, with its operations or events, is the one written. In a project generated earlier, sync deletes neither file: it warns and names both, and you remove the older one.
 
 Web app: Generate now updates the open project. Errors are shown, and the view changes only after a successful save.
 

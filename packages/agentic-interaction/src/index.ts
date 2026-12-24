@@ -216,6 +216,10 @@ export type {
 export { ServerLLMAdapter } from "./infrastructure/adapters/server-llm.adapter";
 export { OpenAICompatibleAdapter } from "./infrastructure/adapters/openai-compatible.adapter";
 export {
+  providerStatusMessage,
+  providerThrownError,
+} from "./infrastructure/adapters/provider-error-message";
+export {
   InMemoryNLParserAdapter,
   InMemoryPromptCompilerAdapter,
   InMemoryLLMSenderAdapter,

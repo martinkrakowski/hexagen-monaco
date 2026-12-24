@@ -91,3 +91,47 @@ describe("manifest generation adapter — pipeline governance gate", () => {
     assert.ok(exact);
   });
 });
+
+describe("manifest generation adapter — provider failures", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  async function failureFor(status: number): Promise<string> {
+    globalThis.fetch = (async () =>
+      new Response("upstream-detail-marker", { status })) as typeof fetch;
+    const adapter = new OpenAIManifestGenerationAdapter({ apiKey: "test-key" });
+    try {
+      await adapter.generateManifestPipeline({ description: "an online shop" });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return assert.fail("expected a failure");
+  }
+
+  for (const [status, expected] of [
+    [401, "LLM API error 401: The model provider rejected the API key"],
+    [503, "LLM API error 503: The model provider is unavailable"],
+    [200, "The model provider returned an unreadable response"],
+  ] as const) {
+    it(`status ${status} gives a fixed message`, async () => {
+      assert.strictEqual(await failureFor(status), expected);
+    });
+  }
+});
+
+describe("manifest generation adapter — thrown fetch", () => {
+  it("gives a fixed message without the key", async () => {
+    // Real `fetch`: it quotes a header value with a line break in its message.
+    const adapter = new OpenAIManifestGenerationAdapter({
+      apiKey: "fake-key-marker\nrest",
+      baseUrl: "http://provider.invalid",
+    });
+
+    await assert.rejects(
+      adapter.generateManifestPipeline({ description: "an online shop" }),
+      { message: "The request to the model provider failed" },
+    );
+  });
+});

@@ -52,6 +52,14 @@ export function isGeneratedFile(content: string): boolean {
 }
 
 /**
+ * Whether a write replaces an existing file with this content: without
+ * --force-root only a file carrying the generated marker is rewritten.
+ */
+export function replacesExisting(content: string, config: SyncConfig): boolean {
+  return config.forceRoot || isGeneratedFile(content);
+}
+
+/**
  * Check if a path points to a protected root file.
  */
 export function isProtectedRoot(filePath: string, config: SyncConfig): boolean {
@@ -167,9 +175,8 @@ export async function safeWriteFileAtomic(
 
   if (
     exists &&
-    !forceRoot &&
     !skipGeneratedCheck &&
-    !isGeneratedFile(currentContent)
+    !replacesExisting(currentContent, config)
   ) {
     // Hand-written non-generated file: preserve even with --force.
     // --force was historically permissive here, but that caused silent

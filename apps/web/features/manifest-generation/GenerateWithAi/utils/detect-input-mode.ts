@@ -4,6 +4,10 @@ import yaml from "js-yaml";
 // browser bundle.
 import { sanitizePseudoYaml } from "@hexagen/agentic-interaction/sanitize-pseudo-yaml";
 import { isManifestDialect } from "@hexagen/agentic-interaction/manifest-dialect";
+import {
+  assertConfigWithinLimits,
+  boundedLoadOptions,
+} from "@hexagen/agentic-interaction/structured-config-limits";
 
 export type InputMode = "description" | "structured-config" | "semi-structured";
 
@@ -14,7 +18,7 @@ export function detectInputMode(content: string): InputMode {
     let parsed =
       maybeParseJson(content) ??
       parseLeanYaml(content) ??
-      parseMultiDocYaml(content);
+      mergeYamlDocs(content);
     if (!parsed) {
       // Recovery: "pseudo-YAML" specs (TypeScript method signatures, quoted
       // union types) fail a strict parse. Quote those scalars and retry so a
@@ -22,7 +26,7 @@ export function detectInputMode(content: string): InputMode {
       // path instead of the lossy LLM conversion fallback.
       const sanitized = sanitizePseudoYaml(content);
       if (sanitized !== content) {
-        parsed = parseLeanYaml(sanitized) ?? parseMultiDocYaml(sanitized);
+        parsed = parseLeanYaml(sanitized) ?? mergeYamlDocs(sanitized);
       }
     }
     if (parsed && typeof parsed === "object") {
@@ -37,8 +41,11 @@ export function detectInputMode(content: string): InputMode {
       // that mapping in lockstep, so such files skip the LLM conversion.
       if (hasContexts || isManifestDialect(obj)) return "structured-config";
     }
-  } catch {
-    // Fallthrough
+  } catch (error) {
+    // Over a limit: the review step sends it to the server, which answers with
+    // the reason. It never goes to the model conversion.
+    if (isOverLimit(error)) return "structured-config";
+    // Anything else falls through
   }
 
   const hints = [
@@ -67,31 +74,48 @@ export function detectInputMode(content: string): InputMode {
   return "description";
 }
 
+/**
+ * True for the error `boundedLoadOptions` and `assertConfigWithinLimits` throw.
+ * Told by name: the limits subpath does not export the class.
+ */
+function isOverLimit(error: unknown): boolean {
+  return error instanceof Error && error.name === "StructuredConfigShapeError";
+}
+
 function maybeParseJson(content: string): unknown | null {
   const trimmed = content.trimStart();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+  let parsed: unknown;
   try {
-    return JSON.parse(content);
+    parsed = JSON.parse(content);
   } catch {
     return null;
   }
+  assertConfigWithinLimits(parsed);
+  return parsed;
 }
 
 function parseLeanYaml(content: string): Record<string, unknown> | null {
   try {
-    const parsed = yaml.load(content) as Record<string, unknown> | null;
+    const parsed = yaml.load(content, boundedLoadOptions()) as Record<
+      string,
+      unknown
+    > | null;
+    assertConfigWithinLimits(parsed);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed
       : null;
-  } catch {
+  } catch (error) {
+    if (isOverLimit(error)) throw error;
     return null;
   }
 }
 
 /**
  * Parse multi-document YAML (visual `---` separators) and merge the
- * resulting documents. Returns null if any doc is not an object or if two
- * docs declare the same top-level key with conflicting values.
+ * resulting documents. Returns null if any doc is not an object, if two
+ * docs declare the same top-level key with conflicting values, or if the text
+ * is over a config limit.
  *
  * Exported so the import page parses uploads with the *same* strict semantics
  * used here for input-mode detection — no silent last-wins overwrites that could
@@ -100,10 +124,21 @@ function parseLeanYaml(content: string): Record<string, unknown> | null {
 export function parseMultiDocYaml(
   content: string,
 ): Record<string, unknown> | null {
+  try {
+    return mergeYamlDocs(content);
+  } catch (error) {
+    if (isOverLimit(error)) return null;
+    throw error;
+  }
+}
+
+/** `parseMultiDocYaml`, but text over a limit throws. */
+function mergeYamlDocs(content: string): Record<string, unknown> | null {
   let docs: unknown[];
   try {
-    docs = yaml.loadAll(content);
-  } catch {
+    docs = yaml.loadAll(content, null, boundedLoadOptions());
+  } catch (error) {
+    if (isOverLimit(error)) throw error;
     return null;
   }
   const objectDocs = docs.filter(
@@ -114,9 +149,11 @@ export function parseMultiDocYaml(
 
   const merged: Record<string, unknown> = {};
   for (const doc of objectDocs) {
+    // Before the comparison below writes values out.
+    assertConfigWithinLimits(doc);
     for (const [key, value] of Object.entries(doc)) {
       if (
-        key in merged &&
+        Object.hasOwn(merged, key) &&
         JSON.stringify(merged[key]) !== JSON.stringify(value)
       ) {
         return null;
@@ -124,5 +161,7 @@ export function parseMultiDocYaml(
       merged[key] = value;
     }
   }
+  // Each document can be within the limits while all of them together are not.
+  assertConfigWithinLimits(merged);
   return merged;
 }

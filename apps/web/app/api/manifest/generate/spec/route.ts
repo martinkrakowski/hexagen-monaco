@@ -191,34 +191,35 @@ export async function POST(request: NextRequest) {
   }
   // Extracted so the narrowing survives into the stream closure.
   const config = body.config;
-  // The context limit is checked here so that it costs no quota unit. Every
-  // other parse problem is left for the pipeline to report.
+  // A config the pipeline cannot read stops there, before any model call, and
+  // the pipeline reports why: it costs no quota unit.
+  let readable = true;
   try {
     parseStructuredConfig(config);
   } catch (error) {
     if (error instanceof StructuredConfigContextLimitError) {
       return refuse(400, error.message);
     }
+    readable = false;
   }
 
-  // Free-tier daily quota (per anonymous session) — consumed only after the
-  // request is known valid, so malformed requests neither burn a unit nor mint
-  // an orphan session. Per-IP check above is the burst backstop. Emitted in this
+  // Daily limit (per account, plus the total) — consumed only after the
+  // request is known valid, so a malformed request burns no unit. Per-IP check above is the burst backstop. Emitted in this
   // route's native ndjson error channel.
-  const quota = enforceDailyQuota(request, "generation");
+  const quota = await enforceDailyQuota(request, "generation");
   if (!quota.ok) {
     return new Response(
       JSON.stringify({ type: "error", message: quota.message }) + "\n",
       {
-        status: 429,
+        status: quota.status,
         headers: {
           "Content-Type": "application/x-ndjson",
-          "Retry-After": String(quota.retryAfterSeconds),
           ...quota.headers,
         },
       },
     );
   }
+  if (!readable) quota.refund?.({ includeTotal: true });
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -442,7 +443,6 @@ export async function POST(request: NextRequest) {
       // Rate limit info for clients to understand endpoint constraints
       "X-RateLimit-Limit": process.env.LLM_RATE_LIMIT || "unlimited",
       "X-RateLimit-Window": "60s",
-      ...quota.headers,
     },
   });
 }

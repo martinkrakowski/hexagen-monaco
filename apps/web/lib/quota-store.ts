@@ -5,13 +5,13 @@ import { dirname } from "node:path";
 /**
  * Free-tier daily quota store (PR-6).
  *
- * Backs the per-anonymous-session daily caps with SQLite (better-sqlite3) so
- * counts survive container restarts/redeploys — unlike the in-memory per-IP
+ * Backs the daily limits (per account, and one total for all accounts) with
+ * SQLite (better-sqlite3) so counts survive container restarts/redeploys — unlike the in-memory per-IP
  * limiter (`lib/rate-limiter.ts`), which stays as the burst/abuse backstop.
  *
- * Single web container ⇒ single process: better-sqlite3 is synchronous, so each
- * `consume` runs as an atomic transaction with no races. WAL + a busy timeout
- * keep it safe even if a second process ever opens the same file.
+ * Each `consume` is one immediate transaction over the account's row and the
+ * total's row, so both counts move together or not at all. WAL + a busy timeout
+ * keep that true even if a second process ever opens the same file.
  */
 
 /**
@@ -34,47 +34,69 @@ export type QuotaKind = "generation" | "chat" | "scan";
  *
  * Scan metering goes through `openScanQuota` in
  * app/lib/project-scan/scan-quota.ts, which is the same gate with scan's copy.
- *
- * This is a TYPE narrowing only: every existing call site passes "generation"
- * or "chat", so no metering behaviour changes. That distinction matters --
- * ADR-0063 freezes enforce-quota.ts against METERING edits, and this alters
- * none.
  */
 export type LlmQuotaKind = Exclude<QuotaKind, "scan">;
 
-/**
- * Daily per-session limits — 10 generations, 100 chat messages (PR-6 spec), and
- * 10 scans (BF-5.1 / decision D-U1).
- *
- * The scan cap sits in the generation cost class, not the chat class: a scan
- * unpacks an uploaded archive and, on the Tier-B path, spawns the `hexagen` CLI
- * with a 60s budget. Without it, anonymous scanning is free unbounded compute —
- * the per-IP limiter on those routes only bounds the *rate* (its window resets
- * every 60s), never the daily total.
- */
-export const QUOTA_LIMITS: Record<QuotaKind, number> = {
-  generation: 10,
-  chat: 100,
-  scan: 10,
+/** Limits per account and UTC day (ADR-0063, amendment). */
+export const DEFAULT_USER_LIMITS: Record<QuotaKind, number> = {
+  generation: 3,
+  chat: 30,
+  scan: 5,
 };
 
+/** Limits for all accounts together, per UTC day (ADR-0063, amendment). */
+export const DEFAULT_TOTAL_LIMITS: Record<QuotaKind, number> = {
+  generation: 30,
+  chat: 500,
+  scan: 50,
+};
+
+/** A setting that is missing or not a whole number never means "no limit". */
+function limitSetting(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return fallback;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : fallback;
+}
+
+export function userLimit(kind: QuotaKind): number {
+  return limitSetting(
+    `QUOTA_USER_${kind.toUpperCase()}`,
+    DEFAULT_USER_LIMITS[kind],
+  );
+}
+
+export function totalLimit(kind: QuotaKind): number {
+  return limitSetting(
+    `QUOTA_GLOBAL_${kind.toUpperCase()}`,
+    DEFAULT_TOTAL_LIMITS[kind],
+  );
+}
+
+/** The row that counts all accounts together. */
+export const TOTAL_SUBJECT = "total";
+
+/** The prefix keeps an account id from ever equalling {@link TOTAL_SUBJECT}. */
+export function userSubject(userId: string): string {
+  return `user:${userId}`;
+}
+
 /**
- * Every kind, derived from {@link QUOTA_LIMITS} rather than re-listed.
- *
- * A hand-written `readonly QuotaKind[]` is NOT exhaustiveness-checked — adding a
- * member to `QuotaKind` and forgetting this array compiles cleanly and silently
- * drops the new kind from `snapshot()` / `fullQuotaSnapshot()`. `QUOTA_LIMITS`
- * is a `Record<QuotaKind, number>`, so its keys are exactly the union and the
- * cast (needed only because `Object.keys` is typed `string[]`) is sound.
+ * Every kind, derived from {@link DEFAULT_USER_LIMITS} rather than re-listed, so
+ * a new member of `QuotaKind` cannot be left out of `snapshot()`.
  */
-const KINDS: readonly QuotaKind[] = Object.keys(QUOTA_LIMITS) as QuotaKind[];
+const KINDS: readonly QuotaKind[] = Object.keys(
+  DEFAULT_USER_LIMITS,
+) as QuotaKind[];
 
 export interface QuotaResult {
   /** For `consume`: whether this request was counted (within the cap). For
    * `peek`: whether the *next* request would be allowed. */
   allowed: boolean;
-  /** Requests counted today for this kind (includes the current one when a
-   * `consume` was allowed). */
+  /** Which limit refused; absent when allowed. */
+  limitedBy?: "user" | "total";
+  /** This subject's requests today for this kind (includes the current one when
+   * a `consume` was allowed). */
   used: number;
   /** The daily cap for this kind. */
   limit: number;
@@ -85,14 +107,43 @@ export interface QuotaResult {
 }
 
 export interface QuotaStore {
-  /** Count one request of `kind` for `sessionId`; deny (without counting) once
-   * the daily cap is reached. `now` is injectable for tests. */
-  consume(sessionId: string, kind: QuotaKind, now?: number): QuotaResult;
+  /** Count one request of `kind` for `subject` and for the total; deny (without
+   * counting either) once one of the two limits is reached. `now` is injectable
+   * for tests. */
+  consume(subject: string, kind: QuotaKind, now?: number): QuotaResult;
+  /** Give back one counted request of `subject`, and of the total when no model
+   * call was made for it. `now` names the day it was counted on. */
+  refund(
+    subject: string,
+    kind: QuotaKind,
+    options: { includeTotal: boolean },
+    now?: number,
+  ): void;
   /** Current usage for one kind, without counting. */
-  peek(sessionId: string, kind: QuotaKind, now?: number): QuotaResult;
-  /** Usage across every kind — for the quota-status endpoint. */
-  snapshot(sessionId: string, now?: number): Record<QuotaKind, QuotaResult>;
+  peek(subject: string, kind: QuotaKind, now?: number): QuotaResult;
+  /** The subject's own usage across every kind — for the quota-status
+   * endpoint. The total is not part of it. */
+  snapshot(subject: string, now?: number): Record<QuotaKind, QuotaResult>;
   close(): void;
+}
+
+/** Longest optional text a generation request may carry into a prompt. */
+const OPTION_MAX_CHARS = {
+  additionalContext: 10_000,
+  platform: 200,
+  deployment: 200,
+} as const;
+
+/** The refusal for an over-long option, or null. Check before counting. */
+export function longOptionMessage(body: object): string | null {
+  for (const [field, max] of Object.entries(OPTION_MAX_CHARS)) {
+    const value: unknown = (body as Record<string, unknown>)[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string" || value.length > max) {
+      return `${field} must be text of at most ${max.toLocaleString("en-US")} characters.`;
+    }
+  }
+  return null;
 }
 
 /** `YYYY-MM-DD` in UTC — the daily bucket key. */
@@ -109,12 +160,13 @@ function nextUtcMidnight(now: number): number {
 function toResult(
   kind: QuotaKind,
   used: number,
-  allowed: boolean,
+  limitedBy: QuotaResult["limitedBy"],
   now: number,
 ): QuotaResult {
-  const limit = QUOTA_LIMITS[kind];
+  const limit = userLimit(kind);
   return {
-    allowed,
+    allowed: limitedBy === undefined,
+    ...(limitedBy ? { limitedBy } : {}),
     used,
     limit,
     remaining: Math.max(0, limit - used),
@@ -146,6 +198,10 @@ export function createQuotaStore(dbPath: string): QuotaStore {
     `INSERT INTO quota_usage (session_id, day, kind, count) VALUES (?, ?, ?, 1)
        ON CONFLICT(session_id, day, kind) DO UPDATE SET count = count + 1`,
   );
+  const decrementStmt = db.prepare(
+    `UPDATE quota_usage SET count = count - 1
+       WHERE session_id = ? AND day = ? AND kind = ? AND count > 0`,
+  );
   const pruneStmt = db.prepare("DELETE FROM quota_usage WHERE day < ?");
 
   // Drop stale buckets the first time any read or write sees a new day — bounds
@@ -169,37 +225,61 @@ export function createQuotaStore(dbPath: string): QuotaStore {
     return row?.count ?? 0;
   }
 
+  function refusal(
+    used: number,
+    day: string,
+    kind: QuotaKind,
+  ): QuotaResult["limitedBy"] {
+    if (used >= userLimit(kind)) return "user";
+    if (currentCount(TOTAL_SUBJECT, day, kind) >= totalLimit(kind)) {
+      return "total";
+    }
+    return undefined;
+  }
+
   const consumeTxn = db.transaction(
-    (sessionId: string, day: string, kind: QuotaKind) => {
-      const current = currentCount(sessionId, day, kind);
-      if (current >= QUOTA_LIMITS[kind]) {
-        return { allowed: false, used: current };
-      }
-      incrementStmt.run(sessionId, day, kind);
-      return { allowed: true, used: current + 1 };
+    (subject: string, day: string, kind: QuotaKind) => {
+      const current = currentCount(subject, day, kind);
+      const limitedBy = refusal(current, day, kind);
+      if (limitedBy) return { limitedBy, used: current };
+      incrementStmt.run(subject, day, kind);
+      incrementStmt.run(TOTAL_SUBJECT, day, kind);
+      return { limitedBy, used: current + 1 };
+    },
+  );
+
+  const refundTxn = db.transaction(
+    (subject: string, day: string, kind: QuotaKind, includeTotal: boolean) => {
+      decrementStmt.run(subject, day, kind);
+      if (includeTotal) decrementStmt.run(TOTAL_SUBJECT, day, kind);
     },
   );
 
   return {
-    consume(sessionId, kind, now = Date.now()) {
+    refund(subject, kind, { includeTotal }, now = Date.now()) {
+      refundTxn.immediate(subject, utcDay(now), kind, includeTotal);
+    },
+    consume(subject, kind, now = Date.now()) {
       const day = utcDay(now);
       pruneIfNewDay(day);
-      const { allowed, used } = consumeTxn(sessionId, day, kind);
-      return toResult(kind, used, allowed, now);
+      // Immediate: take the write lock before the counts are read.
+      const { limitedBy, used } = consumeTxn.immediate(subject, day, kind);
+      return toResult(kind, used, limitedBy, now);
     },
-    peek(sessionId, kind, now = Date.now()) {
+    peek(subject, kind, now = Date.now()) {
       const day = utcDay(now);
       pruneIfNewDay(day);
-      const used = currentCount(sessionId, day, kind);
-      return toResult(kind, used, used < QUOTA_LIMITS[kind], now);
+      const used = currentCount(subject, day, kind);
+      return toResult(kind, used, refusal(used, day, kind), now);
     },
-    snapshot(sessionId, now = Date.now()) {
+    snapshot(subject, now = Date.now()) {
       const day = utcDay(now);
       pruneIfNewDay(day);
       const out = {} as Record<QuotaKind, QuotaResult>;
       for (const kind of KINDS) {
-        const used = currentCount(sessionId, day, kind);
-        out[kind] = toResult(kind, used, used < QUOTA_LIMITS[kind], now);
+        const used = currentCount(subject, day, kind);
+        const limitedBy = used >= userLimit(kind) ? "user" : undefined;
+        out[kind] = toResult(kind, used, limitedBy, now);
       }
       return out;
     },
@@ -209,30 +289,21 @@ export function createQuotaStore(dbPath: string): QuotaStore {
   };
 }
 
-/** A "nothing used yet" snapshot for every kind — the fail-open fallback for the
- * status endpoint when the store can't be read. */
-export function fullQuotaSnapshot(
-  now: number = Date.now(),
-): Record<QuotaKind, QuotaResult> {
-  const out = {} as Record<QuotaKind, QuotaResult>;
-  for (const kind of KINDS) {
-    out[kind] = toResult(kind, 0, true, now);
-  }
-  return out;
+/** Where the durable DB lives: `QUOTA_DB_PATH` (the prod volume mount), else
+ * `/data` in prod and in-memory elsewhere so dev/test leave no file behind. An
+ * empty setting counts as unset: SQLite would open a temporary database. */
+export function quotaDbPath(): string {
+  return (
+    process.env.QUOTA_DB_PATH?.trim() ||
+    (process.env.NODE_ENV === "production" ? "/data/quota.db" : ":memory:")
+  );
 }
-
-/** Where the durable DB lives in prod; in-memory elsewhere so dev/test leave no
- * file behind. Overridable via `QUOTA_DB_PATH` (the prod volume mount). */
-const DEFAULT_DB_PATH =
-  process.env.NODE_ENV === "production" ? "/data/quota.db" : ":memory:";
 
 let singleton: QuotaStore | null = null;
 
 /** Process-wide store bound to the configured path. Routes use this; tests call
  * `createQuotaStore(":memory:")` directly for isolation. */
 export function getQuotaStore(): QuotaStore {
-  if (!singleton) {
-    singleton = createQuotaStore(process.env.QUOTA_DB_PATH ?? DEFAULT_DB_PATH);
-  }
+  if (!singleton) singleton = createQuotaStore(quotaDbPath());
   return singleton;
 }

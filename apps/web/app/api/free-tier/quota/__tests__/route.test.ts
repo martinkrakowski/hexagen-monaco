@@ -2,12 +2,20 @@ import { describe, it, vi, beforeEach, afterEach } from "vitest";
 import assert from "node:assert";
 import { NextRequest } from "next/server";
 import { GET } from "../route";
-import { ANON_SESSION_COOKIE } from "../../../../../lib/anon-session";
-import { getQuotaStore, QUOTA_LIMITS } from "../../../../../lib/quota-store";
+import { TEST_SUB_COOKIE } from "../../../../../test-support/signed-in";
+import {
+  DEFAULT_USER_LIMITS,
+  getQuotaStore,
+} from "../../../../../lib/quota-store";
 
-function get(sid?: string): NextRequest {
-  const headers = new Headers();
-  if (sid) headers.set("cookie", `${ANON_SESSION_COOKIE}=${sid}`);
+vi.mock(
+  "next-auth/jwt",
+  async () =>
+    (await import("../../../../../test-support/signed-in")).signedInJwt,
+);
+
+function get(sub: string): NextRequest {
+  const headers = new Headers({ cookie: `${TEST_SUB_COOKIE}=${sub}` });
   return new NextRequest("http://localhost/api/free-tier/quota", { headers });
 }
 
@@ -21,36 +29,43 @@ describe("GET /api/free-tier/quota", () => {
       toFake: ["Date"],
     }),
   );
-  afterEach(() => vi.useRealTimers());
-
-  it("returns a full snapshot and mints a cookie for a fresh visitor", async () => {
-    const res = await GET(get());
-    assert.strictEqual(res.status, 200);
-    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
-    assert.ok(res.headers.get("set-cookie")?.includes(ANON_SESSION_COOKIE));
-    const body = await res.json();
-    assert.strictEqual(body.generation.used, 0);
-    assert.strictEqual(body.generation.limit, QUOTA_LIMITS.generation);
-    assert.strictEqual(body.generation.remaining, QUOTA_LIMITS.generation);
-    assert.strictEqual(body.chat.used, 0);
-    assert.strictEqual(body.chat.limit, QUOTA_LIMITS.chat);
-    assert.strictEqual(body.chat.remaining, QUOTA_LIMITS.chat);
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
-  it("reflects consumed quota for a known session without consuming again", async () => {
-    const sid = "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d";
-    const store = getQuotaStore();
-    store.consume(sid, "generation");
-    store.consume(sid, "generation");
-
-    const res = await GET(get(sid));
-    assert.strictEqual(res.headers.get("set-cookie"), null); // known session
+  it("returns the account's own full snapshot", async () => {
+    getQuotaStore().consume("user:other", "generation");
+    const res = await GET(get("fresh"));
+    assert.strictEqual(res.status, 200);
+    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
     const body = await res.json();
+    assert.strictEqual(body.generation.used, 0);
+    assert.strictEqual(body.generation.limit, DEFAULT_USER_LIMITS.generation);
+    assert.strictEqual(body.chat.remaining, DEFAULT_USER_LIMITS.chat);
+    assert.strictEqual(body.total, undefined);
+  });
+
+  it("reflects consumed quota without consuming again", async () => {
+    getQuotaStore().consume("user:known", "generation");
+    getQuotaStore().consume("user:known", "generation");
+
+    const body = await (await GET(get("known"))).json();
     assert.strictEqual(body.generation.used, 2);
-    assert.strictEqual(body.generation.remaining, QUOTA_LIMITS.generation - 2);
+    assert.strictEqual(
+      body.generation.remaining,
+      DEFAULT_USER_LIMITS.generation - 2,
+    );
 
     // A second read must not have consumed anything.
-    const again = await GET(get(sid));
+    const again = await GET(get("known"));
     assert.strictEqual((await again.json()).generation.used, 2);
+  });
+
+  it("answers 503, not a full allowance, when the counter fails", async () => {
+    vi.spyOn(getQuotaStore(), "snapshot").mockImplementation(() => {
+      throw new Error("db unavailable");
+    });
+    assert.strictEqual((await GET(get("a"))).status, 503);
   });
 });

@@ -194,9 +194,9 @@ export async function POST(request: NextRequest) {
   const gate = guardMutation(request, GITHUB_SCAN_MUTATION_GUARD);
   if (gate) return gate;
 
-  const quota = openScanQuota(request);
+  const quota = await openScanQuota(request);
   const runId = randomUUID();
-  return quota.applyHeaders(await handleGithubScan(request, quota, runId));
+  return handleGithubScan(request, quota, runId);
 }
 
 async function handleGithubScan(
@@ -269,12 +269,12 @@ async function handleGithubScan(
 }
 
 /**
- * Re-shape the quota gate's ready-made 429 into this route's NDJSON channel.
+ * Re-shape the quota gate's ready-made refusal into this route's NDJSON channel.
  *
  * The gate owns the copy (it names the real limit and the reset time), so the
  * message is REUSED rather than rewritten — the route adds the `quota_exhausted`
  * code and the NDJSON framing, and nothing else. Status, `Retry-After` and the
- * anonymous-session `Set-Cookie` are carried across verbatim.
+ * other headers are carried across verbatim.
  */
 async function quotaDenial(
   denial: NextResponse,
@@ -297,7 +297,9 @@ async function quotaDenial(
   headers.set("Content-Type", NDJSON_CONTENT_TYPE);
   const frame: ErrorFrame = {
     type: "error",
-    code: "quota_exhausted",
+    // Only a reached limit is `quota_exhausted`; the gate's other refusals
+    // mean the scan could not run.
+    code: denial.status === 429 ? "quota_exhausted" : "scan_could_not_run",
     message,
     runId,
   };

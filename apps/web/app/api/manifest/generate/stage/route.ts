@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkRateLimit } from "../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../lib/enforce-quota";
+import { longOptionMessage } from "../../../../../lib/quota-store";
 import {
   DESCRIPTION_MAX_LENGTH,
   ExecuteFullStagedGenerationUseCase,
@@ -88,19 +89,25 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Free-tier daily quota (per anonymous session) — consumed only after the
-  // request is known valid, so malformed requests neither burn a unit nor mint
-  // an orphan session. Per-IP check above is the burst backstop. Emitted in this
+  const tooLong = longOptionMessage(body);
+  if (tooLong) {
+    return new Response(JSON.stringify({ type: "error", message: tooLong }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  // Daily limit (per account, plus the total) — consumed only after the
+  // request is known valid, so a malformed request burns no unit. Per-IP check above is the burst backstop. Emitted in this
   // route's native ndjson error channel.
-  const quota = enforceDailyQuota(request, "generation");
+  const quota = await enforceDailyQuota(request, "generation");
   if (!quota.ok) {
     return new Response(
       JSON.stringify({ type: "error", message: quota.message }) + "\n",
       {
-        status: 429,
+        status: quota.status,
         headers: {
           "Content-Type": "application/x-ndjson",
-          "Retry-After": String(quota.retryAfterSeconds),
           ...quota.headers,
         },
       },
@@ -208,7 +215,6 @@ export async function POST(request: NextRequest) {
       "Content-Type": "application/x-ndjson",
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
-      ...quota.headers,
     },
   });
 }

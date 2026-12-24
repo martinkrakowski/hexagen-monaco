@@ -5,6 +5,12 @@ import { NextRequest } from "next/server";
 import { ExecuteLooseSpecConversionUseCase } from "@hexagen/agentic-interaction";
 import { ok } from "@hexagen/shared";
 
+vi.mock(
+  "next-auth/jwt",
+  async () =>
+    (await import("../../../../../../../test-support/signed-in")).signedInJwt,
+);
+
 // node:test's `t.mock` auto-restored at test end; Vitest spies do not, so undo
 // the prototype spy below after each test.
 afterEach(() => {
