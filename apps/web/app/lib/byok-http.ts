@@ -4,7 +4,8 @@
  * exception said.
  */
 import { NextRequest, NextResponse } from "next/server";
-import type { ByokError } from "@hexagen/byok";
+import type { ByokError, ByokProvider } from "@hexagen/byok";
+import { BYOK_CHAT_MODELS } from "./byok-models";
 import { readCappedBody } from "./capped-body";
 import { guardMutation } from "./request-guards";
 
@@ -64,10 +65,31 @@ export function errorName(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
-/** For something thrown while saving, removing or listing keys. */
+/**
+ * What the own-key routes log about a thrown value: its name, a code that is a
+ * plain constant name, and the stack frames. Never the message.
+ */
+function describeThrown(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error;
+  const { code } = error as { code?: unknown };
+  const named =
+    typeof code === "string" && /^[A-Z][A-Z0-9_]{1,40}$/.test(code)
+      ? `${error.name} ${code}`
+      : error.name;
+  // A stack starts with the message, which may itself look like a frame, so
+  // only what follows it is read.
+  const stack = error.stack ?? "";
+  const at = stack.indexOf(error.message);
+  const frames = (at < 0 ? "" : stack.slice(at + error.message.length))
+    .split("\n")
+    .filter((line) => /^\s+at .*:\d+:\d+\)?$/.test(line));
+  return [named, ...frames].join("\n");
+}
+
+/** For something thrown while saving, removing, listing or using keys. */
 export function byokThrown(action: string, error: unknown): NextResponse {
   // eslint-disable-next-line no-console -- the only trace of the failure
-  console.error(`[byok] ${action} failed:`, errorName(error));
+  console.error(`[byok] ${action} failed:`, describeThrown(error));
   return coded("store_unavailable", 503);
 }
 
@@ -93,6 +115,58 @@ export function guardKeyChange(
   }
   gate.headers.set("Cache-Control", "no-store");
   return gate;
+}
+
+const MAX_ANSWER_TOKENS = 8192;
+
+const unsetOrWithin = (
+  value: unknown,
+  min: number,
+  max: number,
+): value is number | undefined =>
+  value === undefined ||
+  (typeof value === "number" && value >= min && value <= max);
+
+/** The model and settings of an own-key chat, or the refusal. */
+export function ownKeyChatOptions(
+  body: { model?: unknown; temperature?: unknown; maxTokens?: unknown },
+  provider: ByokProvider,
+):
+  | { ok: true; model: string; maxTokens?: number }
+  | { ok: false; response: NextResponse } {
+  const refuse = (error: string, message: string, status = 400) => ({
+    ok: false as const,
+    response: byokAnswer({ error, message }, status),
+  });
+
+  const listed = BYOK_CHAT_MODELS[provider];
+  if (!listed) {
+    return refuse(
+      "provider_unavailable",
+      "Chat with your own key is not available for this provider yet.",
+      422,
+    );
+  }
+  const model = body.model === undefined ? listed.defaultModel : body.model;
+  if (typeof model !== "string" || !listed.models.includes(model)) {
+    return refuse("unknown_model", "This model is not available.");
+  }
+  // The temperature is checked and not sent: the listed models reason by
+  // default, and a provider may refuse a temperature while a model reasons.
+  const { temperature, maxTokens } = body;
+  if (!unsetOrWithin(temperature, 0, 2)) {
+    return refuse("invalid_request", "'temperature' must be from 0 to 2.");
+  }
+  if (
+    !unsetOrWithin(maxTokens, 1, MAX_ANSWER_TOKENS) ||
+    (maxTokens !== undefined && !Number.isInteger(maxTokens))
+  ) {
+    return refuse(
+      "invalid_request",
+      `'maxTokens' must be a whole number from 1 to ${MAX_ANSWER_TOKENS}.`,
+    );
+  }
+  return { ok: true, model, maxTokens };
 }
 
 /** A body that is a JSON object of at most `maxBytes`, or the refusal. */

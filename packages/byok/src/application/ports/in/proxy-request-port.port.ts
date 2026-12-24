@@ -5,6 +5,8 @@ export interface ProxyRequestInput {
   readonly provider: ByokProvider;
   readonly payload: Record<string, unknown>;
   readonly userId: string;
+  /** Cancels a streamed call. */
+  readonly signal?: AbortSignal;
 }
 
 export interface ProxyRequestOutput {

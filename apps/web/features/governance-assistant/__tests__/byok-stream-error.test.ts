@@ -33,20 +33,36 @@ async function chatState(body: string): Promise<CloudLLMState> {
 
 afterEach(() => vi.unstubAllGlobals());
 
+const SAID = "The model provider reported an error";
+const CUT = "The answer from the model provider was cut off";
+const ODD = "The model provider returned an unreadable response";
+
 describe("an error frame in a BYOK stream", () => {
   it.each([
-    ["a whole frame", `${ERROR}\n\n`],
-    ["no final newline", ERROR],
-    ["[DONE] after one newline", `${ERROR}\ndata: [DONE]\n\n`],
-    ["a byte order mark", `\uFEFF${ERROR}\n\n`],
-    ["a byte order mark and [DONE]", `\uFEFF${ERROR}\ndata: [DONE]\n\n`],
-    ["a named event", `event: error\ndata: ${MARKER}\ndata: [DONE]\n\n`],
-    ["several data lines", `data: {"error":\ndata: "x"}\ndata: [DONE]\n\n`],
-  ])("shows a fixed error with %s", async (_name, body) => {
+    ["a whole frame", `${ERROR}\n\n`, SAID],
+    ["no final newline", ERROR, CUT],
+    ["[DONE] after one newline", `${ERROR}\ndata: [DONE]\n\n`, SAID],
+    ["a byte order mark", `\uFEFF${ERROR}\n\n`, SAID],
+    ["a byte order mark and [DONE]", `\uFEFF${ERROR}\ndata: [DONE]\n\n`, SAID],
+    ["a named event", `event: error\ndata: ${MARKER}\ndata: [DONE]\n\n`, SAID],
+    [
+      "several data lines",
+      `data: {"error":\ndata: "x"}\ndata: [DONE]\n\n`,
+      ODD,
+    ],
+  ])("shows a fixed error with %s", async (_name, body, message) => {
     const state = await chatState(body);
     expect(state.status).toBe("error");
-    expect(state.errorMessage).toBe("The model provider reported an error");
+    expect(state.errorMessage).toBe(message);
     expect(state.messages).toHaveLength(1);
     expect(JSON.stringify(state)).not.toContain(MARKER);
   });
+});
+
+it("shows the text of a provider answer", async () => {
+  const state = await chatState(
+    'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\ndata: [DONE]\n\n',
+  );
+  expect(state.status).toBe("idle");
+  expect(state.messages[0]!.content).toBe("Hello");
 });

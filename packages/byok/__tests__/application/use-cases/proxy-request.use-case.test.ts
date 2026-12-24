@@ -579,3 +579,30 @@ describe("ProxyRequestUseCase", () => {
     }
   });
 });
+
+describe("ProxyRequestUseCase and a failed call", () => {
+  it.each(["execute", "streamExecute"] as const)(
+    "%s records the status and nothing the provider said",
+    async (method) => {
+      const { useCase, auditLog } = await setupProxyDeps({
+        providerProxy: new StubProviderProxyAdapter({
+          shouldFail: true,
+          failStatusCode: 429,
+        }),
+      });
+
+      await useCase[method]({
+        provider: "openai",
+        payload: {},
+        userId: "user-1",
+      });
+
+      const [event] = auditLog.getEvents();
+      assert.deepStrictEqual(event?.details, {
+        failed: true,
+        ...(method === "streamExecute" && { streaming: true }),
+        status: 429,
+      });
+    },
+  );
+});

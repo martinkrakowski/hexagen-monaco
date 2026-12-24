@@ -3,7 +3,13 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth.js";
 import { HandleServerChatUseCase } from "@hexagen/agentic-interaction";
 import { createLLMProvider, resolveWebLlmApiKey } from "@/lib/wire.shared";
-import { byokFailure, errorName, readJsonObject } from "@/lib/byok-http.js";
+import {
+  byokFailure,
+  byokThrown,
+  errorName,
+  ownKeyChatOptions,
+  readJsonObject,
+} from "@/lib/byok-http.js";
 import { getProxyRequestUseCase } from "@/lib/byok-wire.js";
 import { SSE_HEADERS } from "@/lib/sse-helpers";
 import { enforceDailyQuota } from "../../../../lib/enforce-quota";
@@ -20,9 +26,9 @@ interface ByokChatBody {
   messages: unknown[];
   byokProvider?: string;
   provider?: string;
-  model?: string;
-  temperature?: number;
-  maxTokens?: number;
+  model?: unknown;
+  temperature?: unknown;
+  maxTokens?: unknown;
 }
 
 const VALID_BYOK_PROVIDERS: ReadonlySet<string> = new Set([
@@ -64,7 +70,8 @@ export async function POST(request: NextRequest) {
 
   // Fixed-window limit via the shared limiter, namespaced to "chat" so this
   // budget stays independent of the extract-decisions and mutation limiters
-  // that share the same map. Pass the authenticated principal (`sub`, or
+  // that share the same map. Chats with the operator's key and with a user's own
+  // key share this one on purpose; it is not the daily limit. Pass the authenticated principal (`sub`, or
   // undefined when anonymous) as the identifier — NOT the `userId` above: its
   // `"anon"` terminal would collapse every header-less anonymous caller into ONE
   // shared bucket, letting a single such caller exhaust the window for all of
@@ -104,29 +111,35 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // From here on only the user's stored key is used. Every outcome returns,
+    // so none of them reaches the operator's key or the daily limit.
+    const provider = body.byokProvider as ByokProvider;
+    const options = ownKeyChatOptions(body, provider);
+    if (!options.ok) return options.response;
+
     try {
       const byokPort = getProxyRequestUseCase();
       const result = await byokPort.streamExecute({
-        provider: body.byokProvider! as ByokProvider,
+        provider,
         payload: {
           messages: checked.messages,
-          model: body.model ?? "gpt-4o-mini",
+          model: options.model,
           stream: true,
-          ...(body.temperature !== undefined && {
-            temperature: body.temperature,
+          ...(options.maxTokens !== undefined && {
+            max_completion_tokens: options.maxTokens,
           }),
-          ...(body.maxTokens !== undefined && { max_tokens: body.maxTokens }),
         },
         userId,
+        signal: request.signal,
       });
 
       if (!result.success) return byokFailure(result.error);
 
-      return new Response(result.value.stream, { headers: SSE_HEADERS });
+      return new Response(result.value.stream, {
+        headers: { ...SSE_HEADERS, "Cache-Control": "no-store" },
+      });
     } catch (error) {
-      // eslint-disable-next-line no-console -- intentional: route-level fallback diagnostic before returning 500
-      console.error("[Server Chat] BYOK streaming error:", errorName(error));
-      return NextResponse.json({ error: FAILED }, { status: 500 });
+      return byokThrown("chat", error);
     }
   }
 

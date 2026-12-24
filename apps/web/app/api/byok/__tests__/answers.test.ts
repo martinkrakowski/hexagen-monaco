@@ -31,7 +31,7 @@ import { POST as chat } from "../../llm/chat/route";
 
 // Made-up values. MARKER stands for anything that must not leave the server.
 const MARKER = "MARKER0do0not0show";
-const API_KEY = `sk-ant-${MARKER}-wxyz`;
+const API_KEY = `sk-${MARKER}-wxyz`;
 
 let account = 0;
 let user = "";
@@ -51,15 +51,22 @@ const post = (body: unknown, headers: Record<string, string> = {}) =>
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 
-const save = (body: unknown = { apiKey: API_KEY, provider: "anthropic" }) =>
+const expectNoOperator = () => {
+  expect(operator.provider).not.toHaveBeenCalled();
+  expect(operator.key).not.toHaveBeenCalled();
+  expect(operator.quota).not.toHaveBeenCalled();
+};
+
+const save = (body: unknown = { apiKey: API_KEY, provider: "openai" }) =>
   encrypt(post(body));
-const remove = (body: unknown = { provider: "anthropic" }) =>
-  revoke(post(body));
+const remove = (body: unknown = { provider: "openai" }) => revoke(post(body));
 const messages = [{ role: "user", content: "hi" }];
 const ask = (extra: Record<string, unknown> = {}) =>
-  chat(post({ messages, byokProvider: "anthropic", ...extra }));
+  chat(post({ messages, byokProvider: "openai", ...extra }));
 
 const fetchMock = vi.fn<typeof fetch>();
+const DONE_STREAM =
+  'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n';
 let logs: MockInstance[] = [];
 const logged = () =>
   logs
@@ -83,7 +90,7 @@ async function read(response: Response) {
 
 const failed = (kind: string) => ({
   success: false as const,
-  error: { kind, message: `${MARKER} from the store`, provider: "anthropic" },
+  error: { kind, message: `${MARKER} from the store`, provider: "openai" },
 });
 
 beforeEach(async () => {
@@ -101,7 +108,7 @@ beforeEach(async () => {
     vi.spyOn(console, level).mockImplementation(() => {}),
   );
   fetchMock.mockReset();
-  fetchMock.mockImplementation(async () => new Response("data: [DONE]\n\n"));
+  fetchMock.mockImplementation(async () => new Response(DONE_STREAM));
   operator.provider.mockClear();
   operator.key.mockClear();
   operator.quota.mockClear();
@@ -184,7 +191,7 @@ describe("status", () => {
   it("lists provider, last four and dates, and no stored value", async () => {
     await save();
     const response = await status();
-    const stored = await getKeyStore().findLiveKey(user, "anthropic");
+    const stored = await getKeyStore().findLiveKey(user, "openai");
     const text = await response.clone().text();
     expect(stored.success && stored.value).toBeTruthy();
     if (stored.success && stored.value) {
@@ -195,7 +202,7 @@ describe("status", () => {
       hasKeys: true,
       keys: [
         {
-          provider: "anthropic",
+          provider: "openai",
           lastFour: "wxyz",
           createdAt: expect.any(String),
           lastUsedAt: null,
@@ -308,7 +315,7 @@ describe("a failed chat with the user's own key", () => {
         await getKeyStore().saveKey({
           keyId: `key-${account}`,
           userId: user,
-          provider: "anthropic",
+          provider: "openai",
           ciphertext: MARKER,
           secretVersion: 1,
           lastFour: "wxyz",
@@ -340,8 +347,8 @@ describe("a failed chat with the user's own key", () => {
           new Error(MARKER),
         );
       },
-      500,
-      "The request could not be completed.",
+      503,
+      "store_unavailable",
     ],
   ] as const)(
     "after %s: fixed answer, no operator key, no daily count",
@@ -350,9 +357,7 @@ describe("a failed chat with the user's own key", () => {
       const answer = await read(await ask());
       expect(answer.status).toBe(code);
       expect(answer.body.error).toBe(error);
-      expect(operator.provider).not.toHaveBeenCalled();
-      expect(operator.key).not.toHaveBeenCalled();
-      expect(operator.quota).not.toHaveBeenCalled();
+      expectNoOperator();
     },
   );
 
@@ -365,7 +370,7 @@ describe("a failed chat with the user's own key", () => {
     expect(operator.quota).not.toHaveBeenCalled();
   });
 
-  it("ends a stream that breaks without the runtime's text", async () => {
+  it("ends a stream that breaks with one fixed error event", async () => {
     await save();
     fetchMock.mockResolvedValue(
       new Response(
@@ -377,13 +382,200 @@ describe("a failed chat with the user's own key", () => {
       ),
     );
     const response = await ask();
-    const failure = await response.text().then(
-      () => "",
-      (error: Error) => error.message,
+    expect(await response.text()).toBe(
+      'data: {"type":"error","message":"The answer from the model provider was cut off"}\n\n',
     );
-    expect(failure).not.toContain(MARKER);
     expect(logged()).not.toContain(MARKER);
-    expect(operator.provider).not.toHaveBeenCalled();
-    expect(operator.quota).not.toHaveBeenCalled();
+    expectNoOperator();
+  });
+
+  it("cancels the provider call when the browser leaves", async () => {
+    await save();
+    let cancelled: boolean | undefined;
+    const browser = new AbortController();
+    fetchMock.mockImplementation(async (_url, init) => {
+      browser.abort();
+      cancelled = init!.signal!.aborted;
+      throw init!.signal!.reason;
+    });
+    const response = await chat(
+      new NextRequest("http://localhost/api/llm/chat", {
+        method: "POST",
+        body: JSON.stringify({ messages, byokProvider: "openai" }),
+        signal: browser.signal,
+      }),
+    );
+    expect(cancelled).toBe(true);
+    expect(response.status).toBe(502);
+    expectNoOperator();
+  });
+
+  it.each(["anthropic", "cohere"])(
+    "answers that %s is not available yet, and sends nothing",
+    async (provider) => {
+      const find = vi.spyOn(getKeyStore(), "findLiveKey");
+      const answer = await read(await ask({ byokProvider: provider }));
+      expect(answer).toEqual({
+        status: 422,
+        body: {
+          error: "provider_unavailable",
+          message:
+            "Chat with your own key is not available for this provider yet.",
+        },
+      });
+      expect(find).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expectNoOperator();
+    },
+  );
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ["a model that is not listed", { model: MARKER }, "unknown_model"],
+    ["a model that is not text", { model: 4 }, "unknown_model"],
+    ["a temperature above 2", { temperature: 2.1 }, "invalid_request"],
+    ["a temperature below 0", { temperature: -0.1 }, "invalid_request"],
+    ["a temperature as text", { temperature: "1" }, "invalid_request"],
+    ["a null temperature", { temperature: null }, "invalid_request"],
+    ["no tokens", { maxTokens: 0 }, "invalid_request"],
+    ["too many tokens", { maxTokens: 8193 }, "invalid_request"],
+    ["part of a token", { maxTokens: 1.5 }, "invalid_request"],
+    ["tokens as text", { maxTokens: "9" }, "invalid_request"],
+  ])("refuses %s", async (_name, extra, error) => {
+    await save();
+    const answer = await read(await ask(extra));
+    expect(answer.status).toBe(400);
+    expect(answer.body.error).toBe(error);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expectNoOperator();
+  });
+});
+
+describe("a chat with the user's own key", () => {
+  const sentBody = () => JSON.parse(String(fetchMock.mock.calls[0]![1]!.body));
+
+  it("sends the default model and no sampling setting", async () => {
+    await save();
+    await ask({ temperature: 0.7, maxTokens: 8192 });
+    expect(sentBody()).toEqual({
+      model: "gpt-6-luna",
+      messages,
+      stream: true,
+      max_completion_tokens: 8192,
+    });
+  });
+
+  it("sends a listed model and no limit when none is asked", async () => {
+    await save();
+    await ask({ model: "gpt-6.2-sol", temperature: 0 });
+    expect(sentBody()).toEqual({
+      model: "gpt-6.2-sol",
+      messages,
+      stream: true,
+    });
+  });
+
+  it("answers the chat events only, without provider headers", async () => {
+    await save();
+    fetchMock.mockResolvedValue(
+      new Response(DONE_STREAM, {
+        headers: { "Set-Cookie": `a=${MARKER}`, "x-request-id": MARKER },
+      }),
+    );
+    const response = await ask();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("x-request-id")).toBeNull();
+    expect(await response.text()).toBe(
+      'data: {"type":"chunk","content":"ok"}\n\ndata: {"type":"done"}\n\n',
+    );
+    expect(logged()).not.toContain(MARKER);
+    expectNoOperator();
+  });
+});
+
+describe("answers to a store failure of any kind", () => {
+  const texts = [
+    "no_key",
+    "key_unreadable",
+    "store_unavailable",
+    "rate_limited",
+  ];
+
+  const kinds = [
+    ..."encryption_failed decryption_failed key_revoked key_not_found".split(
+      " ",
+    ),
+    ..."invalid_ciphertext metadata_store_error audit_log_error".split(" "),
+    ..."unauthenticated rate_limit_exceeded".split(" "),
+  ];
+
+  it.each(kinds)("is from the fixed list for %s", async (kind) => {
+    vi.spyOn(getKeyStore(), "findLiveKey").mockResolvedValue(
+      failed(kind) as never,
+    );
+    const answer = await read(await ask());
+    expect(texts).toContain(answer.body.error);
+    expect(answer.body.message).not.toContain("from the store");
+    expectNoOperator();
+  });
+});
+
+describe("a signed-out caller", () => {
+  it.each([
+    ["save", () => save()],
+    ["status", () => status()],
+    ["remove", () => remove()],
+    ["own-key chat", () => ask()],
+  ])("gets 401 from %s", async (_name, call) => {
+    signIn(null);
+    // The operator has a key, so an operator chat would be let in.
+    expect(operator.key()).toBeTruthy();
+    const answer = await read(await call());
+    expect(answer.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("the log line for something thrown", () => {
+  it("names the kind, the code and the frames, never the message", async () => {
+    const error = Object.assign(new Error(`${MARKER}\n    at ${MARKER}:1:1`), {
+      code: "SOME_CODE_1",
+    });
+    vi.spyOn(getKeyStore(), "saveKey").mockRejectedValue(error);
+    await read(await save());
+    expect(logged()).toContain("SOME_CODE_1");
+    expect(logged()).toContain("answers.test.ts");
+  });
+
+  it("leaves out a code that is not a plain name", async () => {
+    vi.spyOn(getKeyStore(), "saveKey").mockRejectedValue(
+      Object.assign(new Error("x"), { code: `SOME ${MARKER}` }),
+    );
+    await read(await save());
+  });
+
+  it.each([
+    ["save", () => save()],
+    ["own-key chat", () => ask()],
+  ])("shows a missing secret from %s", async (_name, call) => {
+    vi.stubEnv("SERVER_ENCRYPTION_SECRET", "");
+    const answer = await read(await call());
+    expect(answer.status).toBe(503);
+    expect(answer.body.error).toBe("store_unavailable");
+    expect(logged()).toContain("BYOK_SECRET_MISSING");
+  });
+});
+
+describe("the window of the limit for save and remove", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("is one minute, and is checked before the body is read", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let i = 0; i < 10; i++) await remove();
+    vi.advanceTimersByTime(59_000);
+    expect((await remove(`"${"x".repeat(9000)}"`)).status).toBe(429);
+    vi.advanceTimersByTime(1_001);
+    expect((await remove()).status).toBe(404);
   });
 });
