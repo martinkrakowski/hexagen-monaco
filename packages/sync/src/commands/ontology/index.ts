@@ -6,6 +6,7 @@ import {
   type OntologyGenerateOptions,
   type OntologyGenerateOutcome,
 } from "./generate.js";
+import { runOntologyPush, type OntologyPushOptions } from "./push.js";
 
 const DONE: Record<OntologyFileAction, string> = {
   create: "created",
@@ -62,6 +63,33 @@ const generateCommander = new Command("generate")
     process.exitCode = outcome.exitCode;
   });
 
+const pushCommander = new Command("push")
+  .description(
+    "Apply the generated schema and policies to a database in one transaction; prints the plan unless --apply (exit 0 done, 1 refused or rolled back, 2 could not start or connect)",
+  )
+  .option(
+    "--url-env <name>",
+    "Variable that holds the database address",
+    "DATABASE_URL",
+  )
+  .option("--apply", "Run the plan; without it nothing changes")
+  .option("--root <dir>", "Where to look for the project (defaults to cwd)")
+  // Commander's own errors repeat the argument, which may be an address.
+  .configureOutput({
+    outputError: (_text, write) =>
+      write(
+        "error: wrong arguments; see --help. The database address is read from the environment, never from an argument.\n",
+      ),
+  })
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
+  .action(async (options: OntologyPushOptions) => {
+    const outcome = await runOntologyPush(options);
+    for (const line of outcome.out) console.log(line);
+    for (const line of outcome.err) console.error(line);
+    process.exitCode = outcome.exitCode;
+  });
+
 export const ontologyCommander = new Command("ontology")
   .description("Compile the domain ontology named by the manifest")
-  .addCommand(generateCommander);
+  .addCommand(generateCommander)
+  .addCommand(pushCommander);

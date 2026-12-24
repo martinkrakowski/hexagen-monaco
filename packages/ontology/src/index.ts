@@ -76,6 +76,9 @@ export {
   DEFAULT_ROLE_CLAIM,
   DEFAULT_TENANT_CLAIM,
   type PostgresRlsPoliciesOptions,
+  planPostgresRlsPolicies,
+  renderPostgresRlsStatements,
+  type PostgresRlsTable,
 } from "./core/PostgresRlsPolicies.js";
 export { buildOntologyPreview } from "./core/OntologyPreview.js";
 export {
