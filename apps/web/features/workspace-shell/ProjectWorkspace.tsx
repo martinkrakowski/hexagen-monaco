@@ -30,6 +30,7 @@ import { PlanPhaseView } from "./plan-phase/PlanPhaseView";
 import { DerivedFromPlanLink } from "./plan-phase/DerivedFromPlanLink";
 import { WorkspaceConflictNotice } from "./WorkspaceConflictNotice";
 import { WorkspaceOwnerNotice } from "./WorkspaceOwnerNotice";
+import { SharedCodeNotice } from "./SharedCodeNotice";
 
 export interface ProjectWorkspaceProps {
   currentStepIndex: number;
@@ -210,6 +211,9 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
         <WorkspaceOwnerNotice
           unconfirmed={editor.unconfirmed}
           notSaving={editor.notSaving}
+        />
+        <SharedCodeNotice
+          projectId={editor.activeWorkspace?.projectId ?? null}
         />
         <main className="flex-1 flex flex-col overflow-hidden">
           {planPhaseActive ? (
