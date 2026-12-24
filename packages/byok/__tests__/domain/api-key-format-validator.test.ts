@@ -90,4 +90,35 @@ describe("validateApiKeyFormat", () => {
     );
     assert.strictEqual(result.success, false);
   });
+
+  it("accepts sk-proj-, sk-svcacct- and sk-ant- keys with underscores", () => {
+    const body = "made_up-".repeat(5);
+    for (const [key, provider] of [
+      [`sk-proj-${body}`, "openai"],
+      [`sk-svcacct-${body}`, "openai"],
+      [`sk-ant-api03-${body}`, "anthropic"],
+    ] as const) {
+      assert.strictEqual(validateApiKeyFormat(key, provider).success, true);
+    }
+  });
+
+  it("refuses an Anthropic key offered as OpenAI", () => {
+    const result = validateApiKeyFormat(
+      `sk-ant-api03-${"x".repeat(40)}`,
+      "openai",
+    );
+    assert.strictEqual(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.message, /looks like an Anthropic key/);
+    }
+  });
+
+  it("accepts 20 to 256 characters and refuses one outside", () => {
+    const ok = (length: number) =>
+      validateApiKeyFormat(`sk-${"x".repeat(length - 3)}`, "openai").success;
+    assert.deepStrictEqual(
+      [ok(19), ok(20), ok(256), ok(257)],
+      [false, true, true, false],
+    );
+  });
 });

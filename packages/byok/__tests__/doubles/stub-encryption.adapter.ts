@@ -10,7 +10,6 @@ import type {
 
 const FIXED_CIPHERTEXT_PREFIX = "v1:";
 const STUB_ENCRYPTED = "STUB_ENCRYPTED";
-const FIXED_KEY_ID = "stub-key-id-00000000-0000-0000-0000-000000000001";
 const DECRYPTED_RAW_KEY = "sk-test-decrypted-key-12345678901234567890";
 
 export class StubEncryptionAdapter implements ServerEncryptionPort {
@@ -44,7 +43,6 @@ export class StubEncryptionAdapter implements ServerEncryptionPort {
       success: true,
       value: {
         ciphertext: `v${input.version}:${STUB_ENCRYPTED}`,
-        keyId: FIXED_KEY_ID,
         version: input.version,
       },
     };

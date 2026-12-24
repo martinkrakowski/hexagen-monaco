@@ -153,7 +153,7 @@ Mutation tools write to the manifest directly, behind deterministic fail-closed 
 
 ## Architecture Topology
 
-Hexagen-Monaco is a modular monolith. Thirty-one bounded contexts live across five planes; the manifest at `.architecture/manifest.yaml` is the single source of truth.
+Hexagen-Monaco is a modular monolith. Twenty-six bounded contexts live across five planes; the manifest at `.architecture/manifest.yaml` is the single source of truth.
 
 | Plane              | Context                | Responsibility                                                                                 |
 | ------------------ | ---------------------- | ---------------------------------------------------------------------------------------------- |
@@ -163,11 +163,9 @@ Hexagen-Monaco is a modular monolith. Thirty-one bounded contexts live across fi
 | **Core**           | governance             | Decisions, invariants, and architectural policy state                                          |
 | **Core**           | ai-pipeline            | Staged generation pipeline orchestration                                                       |
 | **Core**           | transaction-system     | Speculative state machine, backpressure, semantic caching (frozen)                             |
-| **Core**           | layout-engine          | Deterministic layout for visualization projections                                             |
 | **Core**           | ui-projection-compiler | Compiles projection specs into renderable UI trees                                             |
 | **Core**           | prompt-compiler        | Compiles prompts; ACL between domain and LLM ports                                             |
 | **Core**           | manifest-generation    | Manifest synthesis from architectural specs                                                    |
-| **Core**           | llm-driver             | Domain-side driver for LLM-backed use cases                                                    |
 | **Core**           | report-governance      | Governance reporting and remediation audit trail                                               |
 | **Core**           | byok                   | Bring-your-own-key secret handling for cloud LLMs                                              |
 | **Probabilistic**  | agentic-interaction    | Outbound LLM ports, R16-R18 quality controls, retry + escalation                               |
@@ -180,10 +178,8 @@ Hexagen-Monaco is a modular monolith. Thirty-one bounded contexts live across fi
 | **Projection**     | model-settings         | Model configuration and provider selection UI                                                  |
 | **Infrastructure** | sync                   | Manifest-to-workspace synchronization engine                                                   |
 | **Infrastructure** | template-engine        | Add-on template system — manifest-driven scaffolds, dependency resolution, idempotent emission |
-| **Infrastructure** | persistence            | Storage adapters (Drizzle, IndexedDB)                                                          |
 | **Infrastructure** | messaging              | Cross-context event delivery                                                                   |
 | **Infrastructure** | external-integration   | Outbound adapters to external APIs                                                             |
-| **Infrastructure** | deployment             | Build and release artifacts                                                                    |
 | **Shared-Kernel**  | core-domain            | Cross-plane domain primitives                                                                  |
 | **Shared-Kernel**  | shared                 | Type-only utilities permitted in any plane                                                     |
 
@@ -330,7 +326,7 @@ planes:
   probabilistic:
     [agentic-interaction, mcp-server, local-llm, reconciliation-engine]
   projection: [web-driver, ui, visualization, model-settings]
-  infrastructure: [sync, persistence, messaging, deployment, ...]
+  infrastructure: [sync, messaging, ...]
   shared-kernel: [core-domain, shared]
 
 bounded_contexts:
@@ -374,14 +370,11 @@ yarn turbo run test --dry=json | jq -r '.tasks[] | select(.task=="test") | "\(.p
 ```
 
 Workspaces printing `<NONEXISTENT>` have no `test` script and are contributing nothing. As of
-2026-12-23 that is 2 of 36 — `@hexagen/deployment` and
-`@hexagen/persistence`. Closing that gap is remediation item **8.11**.
+2026-12-23 none of the 31 workspaces does.
 
 **There is no coverage tooling wired in this repo**: no provider is installed and no Vitest
 coverage config exists anywhere. That is a recorded, deliberate deferral with a re-open
-trigger, not an oversight — and the no-op workspaces above are precisely why, since a
-coverage percentage would only instrument the files a runner loads and would therefore
-_improve_ as that gap widened. See decision **D4** in
+trigger, not an oversight. See decision **D4** in
 [`docs/planning/2026-08-15-architecture-remediation-execution-runbook.md`](docs/planning/2026-08-15-architecture-remediation-execution-runbook.md).
 
 The [`.github/workflows/sync-integrity.yml`](.github/workflows/sync-integrity.yml) workflow runs on every PR and on pushes to `main` / `develop`:
