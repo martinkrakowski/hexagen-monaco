@@ -335,6 +335,17 @@ export class HttpSavedProjectsAdapter
     return { success: true, value: projects };
   }
 
+  /** One project, as the server holds it now. */
+  async loadProjectRecord(
+    id: string,
+  ): Promise<Result<SavedProject, PersistenceError>> {
+    const result = await this.request(
+      this.projectsUrlFor(this.tenantIdSource(), `/${id}`),
+    );
+    if (!result.success) return result;
+    return { success: true, value: result.value.body as SavedProject };
+  }
+
   async saveProjects(
     projects: SavedProject[],
   ): Promise<Result<void, PersistenceError>> {
@@ -487,6 +498,11 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
    */
   private orgTenantActive(): boolean {
     return this.tenantIdSource() !== null;
+  }
+
+  /** The owner the server last answered for. */
+  currentOwnerId(): string | null {
+    return this.confirmedOwner;
   }
 
   canDeleteProject(id: string): boolean {

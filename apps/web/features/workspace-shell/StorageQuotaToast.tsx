@@ -23,7 +23,7 @@ export function StorageQuotaToast() {
     trimOldSessions,
     lruProjectIds,
   } = useStorageQuota();
-  const { projects, deleteProject } = useSavedProjects();
+  const { projects, deleteProject, sharedAccess } = useSavedProjects();
   const [dismissed, setDismissed] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [trimResult, setTrimResult] = useState<number | null>(null);
@@ -131,7 +131,8 @@ export function StorageQuotaToast() {
                 <ul className="space-y-1 max-h-40 overflow-y-auto">
                   {lruProjectIds.map((id) => {
                     const project = projects.find((p) => p.id === id);
-                    if (!project) return null;
+                    // Deleting frees nothing for a project someone else holds.
+                    if (!project || sharedAccess(id) !== null) return null;
                     return (
                       <li
                         key={id}
