@@ -799,6 +799,22 @@ function createPolicyLine(tableId: string, policy: PostgresRlsPolicy): string {
 }
 
 /**
+ * The statements of `rls.sql` without its transaction, one per entry, for code
+ * that runs them inside its own.
+ */
+export function renderPostgresRlsStatements(
+  tables: readonly PostgresRlsTable[],
+): string[] {
+  return tables.flatMap(({ tableId, policies }) => [
+    ...rowSecurityLines(tableId),
+    ...policies.flatMap((policy) => [
+      `DROP POLICY IF EXISTS "${policy.name}" ON "${tableId}";`,
+      createPolicyLine(tableId, policy),
+    ]),
+  ]);
+}
+
+/**
  * The content of the `rls.sql` file: one transaction that can run any number
  * of times. It replaces the policies it creates and touches no other.
  */
@@ -806,14 +822,8 @@ export function renderPostgresRlsScript(
   tables: readonly PostgresRlsTable[],
 ): string {
   const lines: string[] = [HEADER, "BEGIN;"];
-  for (const { tableId, policies } of tables) {
-    lines.push("", ...rowSecurityLines(tableId));
-    for (const policy of policies) {
-      lines.push(
-        `DROP POLICY IF EXISTS "${policy.name}" ON "${tableId}";`,
-        createPolicyLine(tableId, policy),
-      );
-    }
+  for (const table of tables) {
+    lines.push("", ...renderPostgresRlsStatements([table]));
   }
   lines.push("", "COMMIT;");
   return `${lines.join("\n")}\n`;
