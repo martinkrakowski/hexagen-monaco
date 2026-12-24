@@ -35,6 +35,7 @@ const EXPECTED_TABLES = [
   "repair_attempts",
   "byok_key_metadata",
   "byok_revocations",
+  "byok_keys",
   "decision_calls",
   "decision_answers",
 ];
@@ -55,13 +56,13 @@ describe("pg-migrate", () => {
 
   it("a fresh database gets all migrations and all tables", async () => {
     const { applied } = await runPgMigrations(pool);
-    expect(applied).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(applied).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
     const m = await pool.query<{
       version: number;
       name: string;
     }>("SELECT version, name FROM schema_migrations ORDER BY version");
-    expect(m.rows).toHaveLength(6);
+    expect(m.rows).toHaveLength(7);
     expect(m.rows[0]).toMatchObject({ version: 1, name: "initial" });
     expect(m.rows[1]).toMatchObject({
       version: 2,
@@ -77,6 +78,7 @@ describe("pg-migrate", () => {
       version: 6,
       name: "architecture_changes",
     });
+    expect(m.rows[6]).toMatchObject({ version: 7, name: "byok_keys" });
 
     const tables = await pool.query<{ tablename: string }>(
       "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename != 'schema_migrations'",
@@ -101,7 +103,7 @@ describe("pg-migrate", () => {
     // Running the full list now applies 0002, which creates the counter table
     // and backfills last_rev = MAX(rev) per author.
     const second = await runPgMigrations(pool);
-    expect(second.applied).toEqual([2, 3, 4, 5, 6]);
+    expect(second.applied).toEqual([2, 3, 4, 5, 6, 7]);
 
     const row = await pool.query<{ last_rev: number }>(
       "SELECT last_rev FROM owner_document_revs WHERE owner_id = $1 AND user_id = $2",
@@ -109,6 +111,58 @@ describe("pg-migrate", () => {
     );
     expect(row.rows.length).toBe(1);
     expect(row.rows[0].last_rev).toBe(4);
+  });
+
+  it("a database at 0004 with old BYOK rows upgrades, and a second run changes nothing", async () => {
+    await runPgMigrations(pool, PG_MIGRATIONS.slice(0, 4));
+    await pool.query(
+      "INSERT INTO byok_key_metadata (key_id, user_id, provider, key_version, created_at, write_seq) VALUES ('k', 'u', 'openai', 1, now(), 1)",
+    );
+    await pool.query(
+      "INSERT INTO byok_revocations (user_id, provider, key_id, revoked_at, revoked_by) VALUES ('u', 'openai', 'k', now(), 'u')",
+    );
+
+    expect((await runPgMigrations(pool)).applied).toEqual([5, 6, 7]);
+    expect((await runPgMigrations(pool)).applied).toEqual([]);
+
+    const counts = await pool.query<{ n: number }>(
+      "SELECT COUNT(*)::int AS n FROM byok_key_metadata UNION ALL SELECT COUNT(*)::int FROM byok_revocations UNION ALL SELECT COUNT(*)::int FROM byok_keys",
+    );
+    expect(counts.rows.map((r) => r.n)).toEqual([1, 1, 0]);
+  });
+
+  it("a database at version 5 is upgraded once by two starts at once", async () => {
+    await runPgMigrations(pool, PG_MIGRATIONS.slice(0, 5));
+
+    const results = await Promise.all([
+      runPgMigrations(pool),
+      runPgMigrations(pool),
+    ]);
+
+    expect(results.flatMap((r) => r.applied)).toEqual([6, 7]);
+    expect((await runPgMigrations(pool)).applied).toEqual([]);
+  });
+
+  it("a database at version 6 gets the key table and keeps its architecture changes", async () => {
+    await runPgMigrations(pool, PG_MIGRATIONS.slice(0, 6));
+    await pool.query(
+      "INSERT INTO saved_projects (id, owner_id, name, payload, created_at, updated_at, ord) VALUES ('p', 'o', 'n', '{}', now(), now(), 1)",
+    );
+    await pool.query(
+      "INSERT INTO architecture_changes (id, owner_id, project_id, created_by, base_rev, request, commands, status, created_at, expires_at) VALUES ('c', 'o', 'p', 'o', 1, 'r', '[]', 'proposed', now(), now())",
+    );
+
+    const results = await Promise.all([
+      runPgMigrations(pool),
+      runPgMigrations(pool),
+    ]);
+
+    expect(results.flatMap((r) => r.applied)).toEqual([7]);
+    expect((await runPgMigrations(pool)).applied).toEqual([]);
+    const counts = await pool.query<{ n: number }>(
+      "SELECT COUNT(*)::int AS n FROM architecture_changes UNION ALL SELECT COUNT(*)::int FROM byok_keys",
+    );
+    expect(counts.rows.map((r) => r.n)).toEqual([1, 0]);
   });
 
   it("a second run applies nothing", async () => {

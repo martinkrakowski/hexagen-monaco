@@ -289,11 +289,11 @@ describe("pg-schema", () => {
     expect(doc).toBeUndefined();
   });
 
-  it("0002 to 0006 are applied (schema_migrations has versions 1 to 6)", async () => {
+  it("0002 to 0007 are applied (schema_migrations has versions 1 to 7)", async () => {
     const versions = await db.all<{ version: number }>(
       "SELECT version FROM schema_migrations ORDER BY version",
     );
-    expect(versions.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(versions.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     // And A3-00's Postgres-only objects exist on the migrated test database.
     const cols = await db.all<{ column_name: string }>(
       "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_log' AND column_name = 'detail'",
