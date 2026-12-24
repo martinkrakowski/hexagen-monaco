@@ -158,6 +158,12 @@ Applying the policies:
   as they were.
 - `FORCE ROW LEVEL SECURITY` makes the policies hold for the table's owner too.
   A superuser and a role with `BYPASSRLS` are never held by policies.
+- PostgreSQL keeps at most 63 bytes of a name. A longer name of a foreign key or
+  an enum type is shortened in `schema.ts`. In a database that holds such a name
+  cut by PostgreSQL, rename it once, to the name `schema.ts` declares, before
+  the next push:
+  `ALTER TABLE "<table>" RENAME CONSTRAINT "<stored>" TO "<name>";` or
+  `ALTER TYPE "<stored>" RENAME TO "<name>";`.
 
 Checking the database before the application starts:
 

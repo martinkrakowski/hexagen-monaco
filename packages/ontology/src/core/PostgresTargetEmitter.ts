@@ -27,7 +27,10 @@ import {
 import { uniqueIndexName } from "./UniqueIndexNames.js";
 import {
   TENANT_REF_COLUMN,
+  enumTypeName,
   isReferenceIdType,
+  needsForeignKeyName,
+  plainForeignKeyName,
   referenceColumnName,
   referenceExpression,
   referenceForeignKeyName,
@@ -461,9 +464,10 @@ function buildTablePlan(
   for (const key of propEntries) {
     const prop = entity.properties[key];
     if (prop.type !== "enum") continue;
-    const enumId = `${tableId}_${snakeCase(key)}_enum`;
+    const enumId = enumTypeName(tableId, snakeCase(key));
     registry.claimSql(enumId, `${path}.properties.${key}`, "pgEnum");
-    const tsEnumName = camelCase(enumId);
+    // The variable keeps the whole name.
+    const tsEnumName = camelCase(`${tableId}_${snakeCase(key)}_enum`);
     registry.claimTs(
       tsEnumName,
       `${path}.properties.${key}`,
@@ -724,6 +728,30 @@ function renderSchema(
     const targetName = target?.tableId === tableId ? self : target?.tsName;
     return `  ${foreignKeyName}({ name: "${referenceForeignKeyName(tableId, column)}", columns: [${self}.${referenceColumnName(column)}], foreignColumns: [${targetName}.${TENANT_REF_COLUMN}] }),`;
   };
+  // `.references()` cannot name a key, so one with a name too long to keep is
+  // declared beside the reference keys.
+  const linkColumn = (
+    tableId: string,
+    column: string,
+    type: string,
+    target: TablePlan | undefined,
+  ): { line: string; keys: string[] } => {
+    const to = target?.tableId ?? column.slice(0, -3);
+    const variable = target?.tsName ?? to;
+    const line = `  ${column}: ${type}.notNull()`;
+    if (!needsForeignKeyName(tableId, column, to)) {
+      return { line: `${line}.references(() => ${variable}.id),`, keys: [] };
+    }
+    usedImports.add("foreignKey");
+    const name = plainForeignKeyName(tableId, column, to);
+    const foreign = to === tableId ? self : variable;
+    return {
+      line: `${line},`,
+      keys: [
+        `  ${foreignKeyName}({ name: "${name}", columns: [${self}.${column}], foreignColumns: [${foreign}.id] }),`,
+      ],
+    };
+  };
   const enumBlocks: string[] = [];
   const tableBlocks: string[] = [];
 
@@ -768,15 +796,24 @@ function renderSchema(
       const target = plans.find((p) => p.tableId === fk.targetTableId);
       // Before its link column: a generated drizzle-kit migration drops
       // columns in this order, and a column cannot go before its reference.
+      const column = linkColumn(
+        plan.tableId,
+        fk.columnName,
+        referencedIdColumn(target, fk.columnName, usedImports),
+        target,
+      );
       lines.push(
         referenceColumn(
           referenceColumnName(fk.columnName),
           fk.columnName,
           sqlTag,
         ),
-        `  ${fk.columnName}: ${referencedIdColumn(target, fk.columnName, usedImports)}.notNull().references(() => ${target?.tsName ?? fk.columnName.slice(0, -3)}.id),`,
+        column.line,
       );
-      keyLines.push(referenceKey(plan.tableId, fk.columnName, target));
+      keyLines.push(
+        ...column.keys,
+        referenceKey(plan.tableId, fk.columnName, target),
+      );
     }
     lines.push(
       referenceColumn(
@@ -812,6 +849,17 @@ function renderSchema(
       const fromTarget = plans.find((p) => p.tableId === junction.fromTableId);
       const toTarget = plans.find((p) => p.tableId === junction.toTableId);
       usedImports.add("uniqueIndex");
+      const [from, to] = [
+        { column: junction.fromColumn, target: fromTarget },
+        { column: junction.toColumn, target: toTarget },
+      ].map(({ column, target }) =>
+        linkColumn(
+          junction.junctionId,
+          column,
+          referencedIdColumn(target, column, usedImports),
+          target,
+        ),
+      );
       tableBlocks.push(
         `export const ${junction.tsName} = pgTable("${junction.junctionId}", {\n` +
           `  tenant_id: uuid("tenant_id").notNull(),\n` +
@@ -819,11 +867,12 @@ function renderSchema(
           `  source_record_id: text("source_record_id").notNull(),\n` +
           `  source_location: text("source_location").notNull(),\n` +
           `${referenceColumn(referenceColumnName(junction.fromColumn), junction.fromColumn, sqlTag)}\n` +
-          `  ${junction.fromColumn}: ${referencedIdColumn(fromTarget, junction.fromColumn, usedImports)}.notNull().references(() => ${fromTarget?.tsName}.id),\n` +
+          `${from!.line}\n` +
           `${referenceColumn(referenceColumnName(junction.toColumn), junction.toColumn, sqlTag)}\n` +
-          `  ${junction.toColumn}: ${referencedIdColumn(toTarget, junction.toColumn, usedImports)}.notNull().references(() => ${toTarget?.tsName}.id),\n` +
+          `${to!.line}\n` +
           `}, (${self}) => [\n` +
           `  uniqueIndex("${junction.indexName}").on(${self}.tenant_id, ${self}.${junction.fromColumn}, ${self}.${junction.toColumn}),\n` +
+          [...from!.keys, ...to!.keys].map((key) => `${key}\n`).join("") +
           `${referenceKey(junction.junctionId, junction.fromColumn, fromTarget)}\n` +
           `${referenceKey(junction.junctionId, junction.toColumn, toTarget)}\n` +
           `${policyLines(junction.junctionId).join("\n")}\n` +

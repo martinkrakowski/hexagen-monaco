@@ -44,20 +44,42 @@ export function tenantRefKeyName(tableId: string): string {
   return shortenName(`${tableId}_${TENANT_REF_COLUMN}_key`, "_key");
 }
 
-/** PostgreSQL keeps at most 63 bytes of an identifier. */
-const MAX_NAME_LENGTH = 63;
+/** The name drizzle-kit gives the foreign key on a link column itself. */
+function drizzleForeignKeyName(
+  tableId: string,
+  column: string,
+  targetTableId: string,
+): string {
+  return `${tableId}_${column}_${targetTableId}_id_fk`;
+}
 
 /**
- * The name drizzle-kit gives the foreign key on a link column itself, or
- * undefined when PostgreSQL would cut it: two cut names of one table can meet.
+ * The name of the plain foreign key of a link column: the one drizzle-kit gives
+ * it, shortened when PostgreSQL would cut it. drizzle-kit compares whole names,
+ * so a cut one would be replaced on every push.
  */
 export function plainForeignKeyName(
   tableId: string,
   column: string,
   targetTableId: string,
-): string | undefined {
-  const name = `${tableId}_${column}_${targetTableId}_id_fk`;
-  return name.length <= MAX_NAME_LENGTH ? name : undefined;
+): string {
+  const name = drizzleForeignKeyName(tableId, column, targetTableId);
+  return shortenName(name, "_fk");
+}
+
+/** Whether `schema.ts` has to name the key: drizzle-kit's own name is too long. */
+export function needsForeignKeyName(
+  tableId: string,
+  column: string,
+  targetTableId: string,
+): boolean {
+  const name = drizzleForeignKeyName(tableId, column, targetTableId);
+  return plainForeignKeyName(tableId, column, targetTableId) !== name;
+}
+
+/** The name of the enum type of one property. */
+export function enumTypeName(tableId: string, field: string): string {
+  return shortenName(`${tableId}_${field}_enum`, "_enum");
 }
 
 export function referenceForeignKeyName(
