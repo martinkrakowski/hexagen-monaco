@@ -16,7 +16,7 @@ export class DiffManifestToolUseCase implements DiffManifestToolPort {
     const result =
       input.compare_source === "file" && input.file_path
         ? await this.manifestDiffPort.diffAgainstFile(input.file_path)
-        : await this.manifestDiffPort.diffAgainstGitHead();
+        : await this.manifestDiffPort.diffAgainstGitHead(input.signal);
 
     if (!result.success) {
       return { success: false, error: result.error };

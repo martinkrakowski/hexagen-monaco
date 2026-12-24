@@ -6,7 +6,7 @@ import type { ArchitectureQueryPort } from "../../application/ports/out/sync-eng
 export class LinterAdapter implements LinterPort {
   constructor(private readonly architectureQueryPort: ArchitectureQueryPort) {}
 
-  async auditBoundaries(): Promise<Result<LinterReport>> {
-    return this.architectureQueryPort.getLinterReport();
+  async auditBoundaries(signal?: AbortSignal): Promise<Result<LinterReport>> {
+    return this.architectureQueryPort.getLinterReport(signal);
   }
 }

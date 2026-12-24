@@ -131,8 +131,10 @@ export class SyncEngineAdapter
     }
   }
 
-  async getLinterReport(): Promise<Result<LinterReport>> {
+  async getLinterReport(signal?: AbortSignal): Promise<Result<LinterReport>> {
     try {
+      if (signal?.aborted) throw new Error("Request aborted");
+
       let valid = true;
       let errors: string[] = [];
       let leftOut = false;
@@ -150,9 +152,12 @@ export class SyncEngineAdapter
             timeout: 30_000,
             maxBuffer: MAX_LINT_OUTPUT_BYTES,
             shell,
+            signal,
           },
         );
       } catch (error) {
+        // A cancel is not a finding of the linter.
+        if (signal?.aborted) throw error;
         valid = false;
         const err = error as Error & {
           stderr?: string | Buffer;

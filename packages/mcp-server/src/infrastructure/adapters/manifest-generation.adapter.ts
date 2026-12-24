@@ -70,10 +70,12 @@ async function callLLM(
   const data = (await response.json().catch((error: unknown) => {
     throw providerThrownError(error);
   })) as {
-    choices: Array<{ message: { content: string } }>;
-  };
+    choices?: Array<{ message?: { content?: unknown } }>;
+  } | null;
 
-  return data.choices?.[0]?.message?.content ?? "";
+  // A reply without text is an unusable one, for the caller's retry.
+  const content = data?.choices?.[0]?.message?.content;
+  return typeof content === "string" ? content : "";
 }
 
 /** The type argument of `parseJSON` is a claim, not a check. */
@@ -85,6 +87,25 @@ function isObjectList(value: unknown): boolean {
         typeof item === "object" && item !== null && !Array.isArray(item),
     )
   );
+}
+
+function isText(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+const MAX_ECHOED_VALUES = 10;
+const MAX_ECHOED_CHARACTERS = 100;
+
+/** Model values as they go into an error message and the retry prompt. */
+function echoedValues(values: unknown[]): string {
+  const shown = values.slice(0, MAX_ECHOED_VALUES).map((value) =>
+    // Not converted if not a string: that can throw. Cut by code points.
+    typeof value === "string"
+      ? Array.from(value).slice(0, MAX_ECHOED_CHARACTERS).join("")
+      : "(not text)",
+  );
+  const more = values.length - shown.length;
+  return shown.join(", ") + (more > 0 ? ` and ${more} more` : "");
 }
 
 export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrchestrationPort {
@@ -183,17 +204,27 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
         continue;
       }
 
+      // The manifest lists adapters by `name`, so an item needs one.
+      if (!adapters.every((a) => isText(a.name))) {
+        lastError = "Schema validation: each adapter needs a non-empty name";
+        if (attempt === maxRetries) throw new Error(lastError);
+        continue;
+      }
+
       const invalidImplements = adapters.filter(
         (a) => !request.portNames.includes(a.implements),
       );
       if (invalidImplements.length > 0) {
-        lastError = `Invalid "implements" values: ${invalidImplements.map((a) => a.implements).join(", ")}. Must be one of: ${request.portNames.join(", ")}`;
+        lastError = `Invalid "implements" values: ${echoedValues(invalidImplements.map((a) => a.implements))}. Must be one of: ${request.portNames.join(", ")}`;
         if (attempt === maxRetries) throw new Error(lastError);
         continue;
       }
 
       return {
-        adapters: adapters as unknown as AdapterGenerationResponse["adapters"],
+        // A `type` that is not a string counts as not given.
+        adapters: adapters.map((a) =>
+          typeof a.type === "string" ? a : { ...a, type: "" },
+        ) as unknown as AdapterGenerationResponse["adapters"],
       };
     }
 

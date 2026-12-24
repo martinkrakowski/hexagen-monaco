@@ -12,6 +12,7 @@ import type { Result } from "@hexagen/shared";
 export interface DiffManifestToolInput {
   compare_source?: "git_head" | "file";
   file_path?: string;
+  signal?: AbortSignal;
 }
 
 export interface DiffManifestToolResult {
