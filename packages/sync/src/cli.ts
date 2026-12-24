@@ -28,6 +28,7 @@ import { sliceCommander } from "./commands/slice/index.js";
 import { contractCommander } from "./commands/contract/index.js";
 import { workbookCommander } from "./commands/workbook/index.js";
 import { grantCommander } from "./commands/grant/index.js";
+import { ontologyCommander } from "./commands/ontology/index.js";
 import { runReportCommand } from "./commands/report/index.js";
 import { resolveToolchainVersion } from "./toolchain-version.js";
 import type { SyncRunSummary } from "./results.js";
@@ -228,6 +229,7 @@ function buildProgram(): Command {
   program.addCommand(sliceCommander);
   program.addCommand(contractCommander);
   program.addCommand(workbookCommander);
+  program.addCommand(ontologyCommander);
 
   const templatesCommand = program
     .command("templates")

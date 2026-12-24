@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import {
+  IndexManifestSchema,
   ManifestSchema,
   PLANE_NAMES,
   PlaneTypeSchema,
@@ -123,4 +124,38 @@ describe("PLANE_NAMES / PlaneType (PLANE_NAMES export — structural guard)", ()
       assert.strictEqual(PlaneTypeSchema.safeParse(name).success, true);
     }
   });
+});
+
+describe("the optional ontology key", () => {
+  const ontology = {
+    source: ".architecture/ontology.yaml",
+    out_dir: "packages/db/src/generated",
+  };
+  const forms = [
+    ["flat", ManifestSchema, { bounded_contexts: [] }],
+    ["index", IndexManifestSchema, { description: "x", bounded_contexts: [] }],
+  ] as const;
+
+  for (const [form, schema, base] of forms) {
+    it(`is accepted and kept by the ${form} manifest`, () => {
+      const parsed = schema.safeParse({ ...base, ontology });
+      assert.strictEqual(parsed.success, true);
+      assert.deepStrictEqual(parsed.data?.ontology, ontology);
+    });
+
+    it(`is refused by the ${form} manifest when a path is missing, empty or unknown`, () => {
+      for (const bad of [
+        { source: ontology.source },
+        { ...ontology, out_dir: "" },
+        { ...ontology, outDir: "x" },
+        "ontology.yaml",
+      ]) {
+        assert.strictEqual(
+          schema.safeParse({ ...base, ontology: bad }).success,
+          false,
+          JSON.stringify(bad),
+        );
+      }
+    });
+  }
 });

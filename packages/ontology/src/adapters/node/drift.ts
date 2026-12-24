@@ -32,7 +32,9 @@ import {
   err,
   ok,
   OntologyCodecError,
+  type OntologyDocument,
   type Result,
+  type Validated,
 } from "../../core/OntologyAst.js";
 import {
   decodeOntologySource,
@@ -44,7 +46,11 @@ import {
   type OntologyDriftReport,
   type OntologyFileReader,
 } from "../../core/OntologyDrift.js";
-import type { TargetEmitterPort } from "../../core/TargetEmitterPort.js";
+import { emitOntologyFiles } from "../../core/OntologyEmission.js";
+import type {
+  EmittedFile,
+  TargetEmitterPort,
+} from "../../core/TargetEmitterPort.js";
 import { createPostgresTargetEmitter } from "../../core/PostgresTargetEmitter.js";
 
 /** Chunk size for bounded reads from a pinned descriptor. */
@@ -82,18 +88,22 @@ function hostile(
   return err(new OntologyCodecError("HOSTILE_INPUT", field, message));
 }
 
-/** Options for the Node disk drift-check adapter. */
-export interface OntologyDiskDriftOptions {
+/** Options for reading an ontology source from disk and emitting its files. */
+export interface OntologyDiskEmitOptions {
   /** Path to the ontology source file on disk. */
   readonly ontologyPath: string;
-  /** Directory holding the generated ontology outputs on disk. */
-  readonly outDir: string;
   /** Bounded contexts the codec accepts in the source document. */
   readonly knownBoundedContexts: ReadonlySet<string>;
   /** Injected parser (defaults to `JSON.parse`). */
   readonly parse?: (text: string) => unknown;
   /** Target emitters (defaults to the PostgreSQL emitter). */
   readonly emitters?: readonly TargetEmitterPort[];
+}
+
+/** Options for the Node disk drift-check adapter. */
+export interface OntologyDiskDriftOptions extends OntologyDiskEmitOptions {
+  /** Directory holding the generated ontology outputs on disk. */
+  readonly outDir: string;
 }
 
 /**
@@ -319,6 +329,55 @@ function readTargetFilePinned(
   }
 }
 
+/** Typed refusal for a path option that is not a usable string. */
+function checkPathOption(
+  field: string,
+  value: unknown,
+): OntologyCodecError | null {
+  if (typeof value === "string" && value.length > 0 && !value.includes("\0")) {
+    return null;
+  }
+  return new OntologyCodecError(
+    "MALFORMED_ONTOLOGY",
+    field,
+    `${field} must be a non-empty string without NUL bytes`,
+  );
+}
+
+async function readAndDecode(
+  options: OntologyDiskEmitOptions,
+): Promise<Result<Validated<OntologyDocument>, OntologyCodecError>> {
+  const source = await readOntologySourcePinned(options.ontologyPath);
+  if (!source.success) return source;
+  return decodeOntologySource(source.value, {
+    parse: options.parse ?? JSON.parse,
+    knownBoundedContexts: options.knownBoundedContexts,
+    isProxy: types.isProxy,
+  });
+}
+
+function defaultEmitters(): readonly TargetEmitterPort[] {
+  return [createPostgresTargetEmitter({ isProxy: types.isProxy })];
+}
+
+/**
+ * The files the emitters produce for the ontology source at `ontologyPath`,
+ * with the same bounded read, decoding and default emitter as
+ * `checkOntologyDiskDrift`. Writes nothing and never throws.
+ */
+export async function emitOntologyFromDisk(
+  options: OntologyDiskEmitOptions,
+): Promise<Result<readonly EmittedFile[], OntologyCodecError>> {
+  const refusal = checkPathOption("ontologyPath", options.ontologyPath);
+  if (refusal) return err(refusal);
+  const decoded = await readAndDecode(options);
+  if (!decoded.success) return decoded;
+  return emitOntologyFiles(
+    decoded.value,
+    options.emitters ?? defaultEmitters(),
+  );
+}
+
 /**
  * Check the generated ontology outputs on disk against what the emitters
  * would emit for the ontology source at `ontologyPath`. Never throws and
@@ -330,33 +389,12 @@ export async function checkOntologyDiskDrift(
   options: OntologyDiskDriftOptions,
 ): Promise<Result<OntologyDriftReport, OntologyCodecError>> {
   const { ontologyPath, outDir } = options;
-  for (const [field, value] of [
-    ["ontologyPath", ontologyPath],
-    ["outDir", outDir],
-  ] as const) {
-    if (
-      typeof value !== "string" ||
-      value.length === 0 ||
-      value.includes("\0")
-    ) {
-      return err(
-        new OntologyCodecError(
-          "MALFORMED_ONTOLOGY",
-          field,
-          `${field} must be a non-empty string without NUL bytes`,
-        ),
-      );
-    }
-  }
+  const refusal =
+    checkPathOption("ontologyPath", ontologyPath) ??
+    checkPathOption("outDir", outDir);
+  if (refusal) return err(refusal);
 
-  const source = await readOntologySourcePinned(ontologyPath);
-  if (!source.success) return source;
-
-  const decoded = decodeOntologySource(source.value, {
-    parse: options.parse ?? JSON.parse,
-    knownBoundedContexts: options.knownBoundedContexts,
-    isProxy: types.isProxy,
-  });
+  const decoded = await readAndDecode(options);
   if (!decoded.success) return decoded;
 
   // Pin the output directory itself: open with O_DIRECTORY | O_NOFOLLOW,
@@ -411,9 +449,7 @@ export async function checkOntologyDiskDrift(
     await outDirHandle.close();
   }
 
-  const emitters: readonly TargetEmitterPort[] = options.emitters ?? [
-    createPostgresTargetEmitter({ isProxy: types.isProxy }),
-  ];
+  const emitters = options.emitters ?? defaultEmitters();
 
   const reader: OntologyFileReader = (relativePath) => {
     if (typeof relativePath !== "string" || relativePath.length === 0) {

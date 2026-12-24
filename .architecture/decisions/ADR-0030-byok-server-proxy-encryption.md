@@ -235,3 +235,27 @@ The original text above is unchanged. This amendment records what the code does 
 - `apps/web/lib/byok-store.ts` is a server SQLite store. It holds key metadata and revocations, and no ciphertext. It is a different thing from the browser `ByokStore` port.
 
 **What this amendment does not do.** It does not move ciphertext to the server. The rejection of "Database-Stored Ciphertext" in the Alternatives section stands. This amendment only brings the description of the browser side in line with the code (plan §8, D-2, decided 2026-10-08).
+
+---
+
+## Amendment — 2026-12-23: the encrypted key is held on the server
+
+The text above is unchanged. The repository owner decided on 2026-12-23 to finish the own-key feature and to keep each encrypted key in the platform database (ADR-0071). Where this amendment and the text above disagree, this amendment applies. It replaces the "Ciphertext storage" and "Key rotation" choices and the rejection of "Database-Stored Ciphertext". This amendment records the decision only; the feature stays hidden until it is finished.
+
+**Where the key is kept.**
+
+- The encrypted key is a row in the platform database, with one live row for each user and provider.
+- The browser sends the raw key once, to the encrypt route. It never receives the raw key or the encrypted key back.
+
+**What the server can see.** The server holds the raw key only in memory, while it encrypts it and while it makes a proxied call. The raw key is never written to a log, an audit row or an error.
+
+**Encryption secrets.**
+
+- The server reads its secret from `SERVER_ENCRYPTION_SECRET`. This is the correct name of the variable.
+- Each secret has a version. At most two are active: the current one, which encrypts and decrypts, and the previous one, which only decrypts.
+- When a version is dropped, the keys stored under it can no longer be read, and their users enter them again.
+- A stored key is encrypted again only when its row uses the previous secret. It is no longer rotated on every decrypt: that adds a write to every call and protects nothing when the row is on the server. This replaces INV-5.
+
+**Revocation (INV-4).** Revoking is final for that stored key, not for the provider. The user may store a new key for the same provider.
+
+**Limits.** Calls made with a user's own key are not counted against the operator quota (ADR-0063). They have their own rate limit and size limit.

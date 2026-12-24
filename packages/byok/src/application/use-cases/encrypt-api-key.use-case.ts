@@ -28,13 +28,18 @@ export class EncryptApiKeyUseCase implements EncryptKeyPort {
       return err(formatResult.error);
     }
 
-    const aad = constructAAD(input.userId);
+    // The id is part of the binding, so it exists before encryption.
+    const keyId = globalThis.crypto.randomUUID();
+    const aad = constructAAD({
+      userId: input.userId,
+      provider: input.provider,
+      keyId,
+    });
 
     const encryptResult = await this.encryption.encrypt({
       rawKey: input.apiKey,
       aad,
       version: this.encryption.getActiveKeyVersion(),
-      provider: input.provider,
     });
 
     if (!encryptResult.success) {
@@ -44,7 +49,7 @@ export class EncryptApiKeyUseCase implements EncryptKeyPort {
     const output = encryptResult.value;
 
     const storeResult = await this.metadataStore.store({
-      keyId: output.keyId,
+      keyId,
       userId: input.userId,
       provider: input.provider,
       keyVersion: output.version,
@@ -61,7 +66,7 @@ export class EncryptApiKeyUseCase implements EncryptKeyPort {
       eventType: "byok.key_stored",
       userId: input.userId,
       provider: input.provider,
-      keyId: output.keyId,
+      keyId,
       timestamp: new Date().toISOString(),
       details: { keyVersion: output.version },
     });
@@ -69,7 +74,7 @@ export class EncryptApiKeyUseCase implements EncryptKeyPort {
     return ok({
       ciphertext: output.ciphertext,
       provider: input.provider,
-      keyId: output.keyId,
+      keyId,
       createdAt: new Date().toISOString(),
     } satisfies CiphertextEnvelope) as Result<CiphertextEnvelope, ByokError>;
   }

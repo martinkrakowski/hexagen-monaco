@@ -58,7 +58,7 @@ const CLAIM_RE =
 const MAX_CLAIM_LENGTH = 63;
 /** Fixed upper bound on the own keys of any single node in the hostile walk. */
 const MAX_OWN_KEYS = 256;
-const POLICY_TENANT_SUFFIX = "_tenant_isolation";
+export const POLICY_TENANT_SUFFIX = "_tenant_isolation";
 const POLICY_ROLE_SUFFIX = "_role_read";
 
 // ---------------------------------------------------------------------------

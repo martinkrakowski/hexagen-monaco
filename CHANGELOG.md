@@ -4,7 +4,8 @@ Release notes for the co-published `@hexagen-monaco/sync` and
 `@hexagen-monaco/arch-linter` packages (they share one version, tagged `vX.Y.Z`).
 
 **Release order:** merge the bump PR → tag the squash commit `vX.Y.Z` →
-`publish.yml` runs on the tag → then deploy. `deploy.yml` refuses to ship
+`publish.yml` runs on the tag → approve the publish job (npm publishing now waits
+for approval in the `npm-publish` environment) → then deploy. `deploy.yml` refuses to ship
 `main` while the version in `packages/sync/package.json` is absent from npm
 (F1 preflight, #432): a merged bump blocks deploys until it is published. That
 is the guard working, not a fault to bypass.
@@ -12,6 +13,10 @@ is the guard working, not a fault to bypass.
 ## Unreleased
 
 Web app: daily limits now count per account, also for chat, decision extraction and governance suggestions, with a limit for all accounts together. Per account and UTC day: 3 generations, 30 chat messages, 5 scans. Each number is a setting (`QUOTA_USER_*`, `QUOTA_GLOBAL_*`). A free account generates at most 12 bounded contexts at a time (`QUOTA_USER_CONTEXTS`). After a dropped connection the web app no longer sends a generation again by itself.
+
+**New: `hexagen ontology generate`, with an optional manifest key `ontology: { source, out_dir }`.** The command reads the domain ontology at `source` and writes the generated Drizzle schema, Zod contracts and row-level security policies into `out_dir`. `--dry-run` lists the files and writes nothing. A file in `out_dir` that does not carry the generated comment is never replaced without `--force`, and no file is deleted. `hexagen sync` does not generate these files. Without the key nothing changes. A project that adds the key needs this version or later of both packages: older versions refuse a manifest with a key they do not know.
+
+Web app: a project can be saved as a copy.
 
 Web app: Generate now updates the open project. Errors are shown, and the view changes only after a successful save.
 

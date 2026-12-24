@@ -12,6 +12,12 @@ export interface Manifest {
   workspaceDefaults?: import("./monorepo.js").WorkspaceDefaults;
   bounded_contexts?: import("./bounded-context.js").BoundedContext[];
   apps?: import("./apps.js").App[];
+  /**
+   * The domain ontology and the folder its generated files go to, both relative
+   * to the workspace root. Read by `hexagen ontology generate`; absent = the
+   * project has no ontology.
+   */
+  ontology?: { source: string; out_dir: string };
   [key: string]: unknown;
 }
 

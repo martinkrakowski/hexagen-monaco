@@ -12,7 +12,11 @@ import {
 } from "@testing-library/react";
 import { useFormContext, type UseFormReturn } from "react-hook-form";
 import type { ProjectConfig } from "@hexagen/project-configuration";
-import type { PersistenceError, SavedProject } from "@hexagen/shared";
+import {
+  SAVED_PROJECT_SCHEMA_VERSION,
+  type PersistenceError,
+  type SavedProject,
+} from "@hexagen/shared";
 
 const store = vi.hoisted(() => {
   const state = {
@@ -89,6 +93,21 @@ vi.mock("@/contexts/ProjectExportRecordContext", () => ({
 vi.mock("../../project-wizard/steps/summary-step/AddOnsSummary", () => ({
   AddOnsSummary: () => null,
 }));
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ step: "6" }),
+  usePathname: () => "/wizard/6",
+  useSearchParams: () => new URLSearchParams(window.location.search),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+vi.mock("../ProjectWorkspace", async () => {
+  const { useActiveWorkspace } =
+    await import("@/contexts/ActiveWorkspaceContext");
+  return {
+    ProjectWorkspace: () => (
+      <p>opened: {useActiveWorkspace().activeWorkspace?.name}</p>
+    ),
+  };
+});
 
 import { ActiveWorkspaceProvider } from "../../../app/contexts/ActiveWorkspaceContext";
 import { setActiveTenantId } from "../../../app/lib/active-tenant";
@@ -107,6 +126,7 @@ import { stepIndexById, wizardSteps } from "../../project-wizard/config";
 import type { ViewMode } from "@/types/view-mode";
 import { POST as generateRoute } from "../../../app/api/generate/route";
 import { NextRequest } from "next/server";
+import WizardLayout from "../../../app/wizard/layout";
 
 const MANIFEST = ".architecture/manifest.yaml";
 const LINK = { owner: "octo", repo: "shop" };
@@ -279,32 +299,32 @@ function heldFetch() {
 const settled = () =>
   waitFor(() => assert.strictEqual(probe.lifecycle?.isGenerating, false));
 
-describe("generating from the summary step", () => {
-  beforeEach(() => {
-    // jsdom has no modal dialogs.
-    HTMLDialogElement.prototype.showModal = function () {
-      this.setAttribute("open", "");
-    };
-    HTMLDialogElement.prototype.close = function () {
-      this.removeAttribute("open");
-    };
-    store.state.projects = [];
-    store.state.writes = 0;
-    store.state.creates = 0;
-    store.state.writeError = null;
-    probe.lifecycle = null;
-    probe.form = null;
-    probe.editedFiles = {};
-    onViewModeChange.mockReset();
-    window.localStorage.clear();
-    window.history.replaceState(null, "", "/");
-  });
-  afterEach(() => {
-    cleanup();
-    setActiveTenantId(null);
-    vi.unstubAllGlobals();
-  });
+beforeEach(() => {
+  // jsdom has no modal dialogs.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute("open");
+  };
+  store.state.projects = [];
+  store.state.writes = 0;
+  store.state.creates = 0;
+  store.state.writeError = null;
+  probe.lifecycle = null;
+  probe.form = null;
+  probe.editedFiles = {};
+  onViewModeChange.mockReset();
+  window.localStorage.clear();
+  window.history.replaceState(null, "", "/");
+});
+afterEach(() => {
+  cleanup();
+  setActiveTenantId(null);
+  vi.unstubAllGlobals();
+});
 
+describe("generating from the summary step", () => {
   it("generating an open project keeps its id, link and layers, and the list has the same length", async () => {
     store.state.projects = [record("a"), record("b")];
     const server = heldFetch();
@@ -619,6 +639,330 @@ describe("generating from the summary step", () => {
       screen.getByText(
         "This replaces the generated manifest of name of a. Your other project data stays.",
       ),
+    );
+  });
+});
+
+const openCopyDialog = () =>
+  fireEvent.click(screen.getByRole("button", { name: "Save as copy" }));
+
+const nameField = () =>
+  screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement;
+
+async function confirmCopy() {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save copy" }));
+  });
+}
+
+async function saveCopy() {
+  openCopyDialog();
+  await confirmCopy();
+}
+
+/** The one stored project that is none of the given ids. */
+function copyOf(...known: string[]): SavedProject {
+  const rest = store.state.projects.filter((p) => !known.includes(p.id));
+  assert.strictEqual(rest.length, 1);
+  return rest[0]!;
+}
+
+const addressProject = () =>
+  new URLSearchParams(window.location.search).get("project");
+
+const workspaceNameOf = (project: SavedProject) =>
+  (project.formState as ProjectConfig).governance.workspaceName;
+
+describe("saving a project as a copy", () => {
+  async function openSource(imported = false) {
+    const source = {
+      ...record("a", imported),
+      githubPublishPrefs: { mode: "scaffold" as const, remember: true },
+    };
+    store.state.projects = [source];
+    await mount(formValues("a", imported), "a");
+    return structuredClone(source);
+  }
+
+  it("the copy has no GitHub link and the source keeps its own", async () => {
+    const source = await openSource();
+
+    await saveCopy();
+
+    const copy = copyOf("a");
+    assert.strictEqual(copy.name, "name of a (copy)");
+    assert.strictEqual(copy.githubLink, undefined);
+    assert.strictEqual(copy.githubPublishPrefs, undefined);
+    assert.deepStrictEqual(copy.layers, source.layers);
+    assert.deepStrictEqual(copy.formState, source.formState);
+    assert.strictEqual(copy.manifestYaml, source.manifestYaml);
+    assert.ok(copy.createdAt > source.createdAt);
+    assert.deepStrictEqual(store.state.projects[1], source);
+  });
+
+  it("changing the copy does not change the source", async () => {
+    const source = await openSource();
+    await saveCopy();
+
+    await act(async () => {
+      probe.form!.setValue("governance.workspaceName", "changed");
+      await probe.lifecycle!.handleNext();
+    });
+
+    await waitFor(() =>
+      assert.strictEqual(workspaceNameOf(copyOf("a")), "changed"),
+    );
+    assert.deepStrictEqual(store.state.projects[1], source);
+  });
+
+  it("takes an unsaved change into the copy and leaves the source as last saved", async () => {
+    const source = await openSource();
+    await act(async () =>
+      probe.form!.setValue("governance.workspaceName", "unsaved"),
+    );
+
+    openCopyDialog();
+    assert.ok(
+      screen.getByText(
+        /Unsaved changes on this page go into the copy\. name of a stays as last saved\./,
+      ),
+    );
+    await confirmCopy();
+
+    const copy = copyOf("a");
+    assert.strictEqual(workspaceNameOf(copy), "unsaved");
+    assert.match(copy.manifestYaml, /unsaved/);
+    assert.deepStrictEqual(store.state.projects[1], source);
+  });
+
+  it("the address and the page show the copy after saving", async () => {
+    await openSource();
+
+    await saveCopy();
+
+    const copy = copyOf("a");
+    assert.strictEqual(addressProject(), copy.id);
+    assert.strictEqual(probe.activeId, copy.id);
+    assert.strictEqual(probe.lifecycle?.loadedProject?.id, copy.id);
+    assert.strictEqual(screen.queryByRole("textbox", { name: "Name" }), null);
+  });
+
+  it("a reload opens the copy", async () => {
+    await openSource();
+    await saveCopy();
+    cleanup();
+    window.localStorage.clear();
+
+    render(
+      <ActiveWorkspaceProvider>
+        <WizardLayout>{null}</WizardLayout>
+      </ActiveWorkspaceProvider>,
+    );
+
+    assert.ok(await screen.findByText("opened: name of a (copy)"));
+  });
+
+  it("copying twice gives two different names", async () => {
+    await openSource();
+    await saveCopy();
+    const first = copyOf("a");
+    await act(() => probe.lifecycle!.handleLoadProject("a"));
+
+    await saveCopy();
+
+    assert.strictEqual(copyOf("a", first.id).name, "name of a (copy 2)");
+  });
+
+  it("numbers a copy of a copy from the first name", async () => {
+    await openSource();
+    await saveCopy();
+    const first = copyOf("a");
+
+    await saveCopy();
+
+    assert.strictEqual(copyOf("a", first.id).name, "name of a (copy 2)");
+  });
+
+  it("uses the name the person typed", async () => {
+    await openSource();
+
+    openCopyDialog();
+    fireEvent.change(nameField(), { target: { value: "  Second shop  " } });
+    await confirmCopy();
+
+    assert.strictEqual(copyOf("a").name, "Second shop");
+  });
+
+  it("an imported project copies byte for byte", async () => {
+    const source = await openSource(true);
+    await act(async () =>
+      probe.form!.setValue("governance.workspaceName", "unsaved"),
+    );
+
+    await saveCopy();
+
+    const copy = copyOf("a");
+    const form = structuredClone(source.formState) as ProjectConfig;
+    form.governance.workspaceName = "unsaved";
+    assert.notStrictEqual(copy.id, source.id);
+    assert.deepStrictEqual(copy, {
+      id: copy.id,
+      name: "name of a (copy)",
+      schemaVersion: SAVED_PROJECT_SCHEMA_VERSION,
+      createdAt: copy.createdAt,
+      updatedAt: copy.createdAt,
+      formState: form,
+      manifestYaml: IMPORTED_YAML,
+      layers: source.layers,
+    });
+  });
+
+  it("takes the manifest of the form while its autosave is still being written", async () => {
+    await openSource();
+    const update = store.port.updateProjectRecord;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Writes wait; a read hands the record back unchanged and passes.
+    store.port.updateProjectRecord = async (id, updater) => {
+      const current = store.state.projects.find((p) => p.id === id)!;
+      if (updater(current) !== current) await held;
+      return update(id, updater);
+    };
+
+    try {
+      await act(async () => {
+        probe.form!.setValue("governance.workspaceName", "newer");
+        await probe.lifecycle!.handleNext();
+      });
+      await saveCopy();
+
+      const copy = copyOf("a");
+      assert.strictEqual(workspaceNameOf(copy), "newer");
+      assert.match(copy.manifestYaml, /newer/);
+    } finally {
+      store.port.updateProjectRecord = update;
+      await act(async () => release());
+    }
+  });
+
+  it.each([
+    ["a wizard", false],
+    ["an imported", true],
+  ])(
+    "keeps form and manifest together when %s source was saved elsewhere",
+    async (_kind, imported) => {
+      await openSource(imported);
+      store.state.projects = [
+        {
+          ...record("a", imported),
+          formState: formValues("theirs", imported) as unknown as Record<
+            string,
+            unknown
+          >,
+          manifestYaml: "system: theirs\n",
+        },
+      ];
+
+      await saveCopy();
+
+      const copy = copyOf("a");
+      assert.strictEqual(workspaceNameOf(copy), "a");
+      if (imported) assert.strictEqual(copy.manifestYaml, IMPORTED_YAML);
+      else {
+        assert.doesNotMatch(copy.manifestYaml, /theirs/);
+        assert.match(copy.manifestYaml, /billing/);
+      }
+    },
+  );
+
+  it("a failed copy leaves the source open and unchanged", async () => {
+    const source = await openSource();
+    const create = store.port.createProjectRecord;
+    store.port.createProjectRecord = async () =>
+      ({
+        success: false,
+        error: { kind: "StorageQuotaExceeded", message: "full" },
+      }) as unknown as Awaited<ReturnType<typeof create>>;
+
+    try {
+      await saveCopy();
+    } finally {
+      store.port.createProjectRecord = create;
+    }
+
+    assert.match(screen.getByRole("alert").textContent!, /Storage is full/);
+    assert.deepStrictEqual(store.state.projects, [source]);
+    assert.strictEqual(probe.lifecycle?.projects.length, 1);
+    assert.strictEqual(probe.lifecycle?.loadedProject?.id, "a");
+    assert.strictEqual(probe.activeId, "a");
+    assert.strictEqual(addressProject(), "a");
+  });
+
+  it("names the organisation the copy goes into", async () => {
+    store.state.projects = [record("a")];
+    setActiveTenantId("org-1");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              orgs: [{ id: "org-1", name: "Acme", slug: "acme" }],
+            }),
+          ),
+      ),
+    );
+    await mount(formValues("a"), "a");
+
+    openCopyDialog();
+
+    assert.ok(await screen.findByText(/The copy is saved in Acme\./));
+  });
+
+  it("saves nothing if the organisation changed while the dialog was open", async () => {
+    await openSource();
+    openCopyDialog();
+    await act(async () => setActiveTenantId("org-1"));
+
+    await confirmCopy();
+
+    assert.strictEqual(store.state.creates, 0);
+    assert.match(
+      screen.getByRole("alert").textContent!,
+      /organisation changed/,
+    );
+  });
+
+  it("saves nothing if the organisation changes while the source is read", async () => {
+    await openSource();
+    const update = store.port.updateProjectRecord;
+    store.port.updateProjectRecord = async (id, updater) => {
+      const result = await update(id, updater);
+      setActiveTenantId("org-1");
+      return result;
+    };
+
+    try {
+      await saveCopy();
+    } finally {
+      store.port.updateProjectRecord = update;
+    }
+
+    assert.strictEqual(store.state.creates, 0);
+    assert.match(
+      screen.getByRole("alert").textContent!,
+      /organisation changed/,
+    );
+  });
+
+  it("offers no copy before there is a project on the page", async () => {
+    await mount(formValues("fresh"));
+
+    assert.strictEqual(
+      screen.queryByRole("button", { name: "Save as copy" }),
+      null,
     );
   });
 });
