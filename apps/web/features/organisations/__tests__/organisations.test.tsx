@@ -67,6 +67,8 @@ const confirm = (name: string) =>
   fireEvent.click(
     within(screen.getByRole("dialog")).getByRole("button", { name }),
   );
+const says = (text: RegExp) =>
+  assert.match(screen.getByRole("dialog").textContent ?? "", text);
 const type = (label: RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
@@ -156,7 +158,12 @@ describe("organisation settings", () => {
     await openDetail();
     assert.ok(screen.queryByText("user-ada") === null);
 
+    type(/role of ada/i, "owner");
+    says(/ada will be able to manage members and delete/);
+    assert.equal(orgs[0].members[1].role, "member");
+    confirm("Cancel");
     type(/role of ada/i, "workspace_admin");
+    confirm("Change role");
     await waitFor(() =>
       assert.equal(orgs[0].members[1].role, "workspace_admin"),
     );
@@ -165,8 +172,22 @@ describe("organisation settings", () => {
       assert.equal(button("Remove ada").hasAttribute("disabled"), false),
     );
     click("Remove ada");
+    says(/permanently deletes their editor workspaces and governance threads/);
     confirm("Remove member");
     await waitFor(() => assert.ok(screen.queryByText("ada") === null));
+  });
+
+  it("demoting yourself asks first, then removes the admin actions", async () => {
+    const orgs = serve([acme(fakeMember("ada", "owner"))]);
+    await openDetail();
+
+    type(/role of me/i, "member");
+    says(/You will no longer be able to manage this organisation/);
+    assert.equal(orgs[0].members[0].role, "owner");
+    confirm("Change role");
+
+    await waitFor(() => assert.ok(screen.queryByRole("combobox") === null));
+    assert.equal(orgs[0].members[0].role, "member");
   });
 
   it("delete is off until the name matches, then the personal space is active", async () => {
@@ -211,6 +232,7 @@ describe("organisation settings", () => {
     setActiveTenantId("acme");
     await openDetail();
     click("Leave organisation");
+    says(/permanently deletes your editor workspaces and governance threads/);
     confirm("Leave");
 
     await waitFor(() => assert.equal(getActiveTenantId(), null));

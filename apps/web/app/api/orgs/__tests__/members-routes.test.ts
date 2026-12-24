@@ -571,7 +571,6 @@ describe("P-U0b — GET /api/orgs/[orgId]/members", () => {
     }
     const byId = new Map(body.members.map((m) => [m.userId, m.login]));
     assert.equal(byId.get(ada), "ada");
-    // No user row, so no login to show.
     assert.equal(byId.get("founder"), null);
   });
 

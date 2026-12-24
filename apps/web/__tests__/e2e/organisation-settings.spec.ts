@@ -13,8 +13,7 @@ test.describe("Organisation settings @smoke", () => {
     page,
     context,
   }) => {
-    // The middleware wants a signed session cookie; the secret is the one
-    // playwright.config.ts gives the dev server.
+    // Signed with the secret playwright.config.ts gives the dev server.
     await context.addCookies([
       {
         name: "next-auth.session-token",
@@ -66,12 +65,11 @@ test.describe("Organisation settings @smoke", () => {
     await dialog.getByRole("button", { name: "Cancel invitation" }).click();
     await expect(page.getByText("No pending invitations.")).toBeVisible();
 
-    await page.getByLabel("Role of linus").selectOption("workspace_admin");
-    await expect(page.getByLabel("Role of linus")).toHaveValue(
-      "workspace_admin",
-    );
+    const linus = page.getByLabel("Role of linus", { exact: true });
+    await linus.selectOption("workspace_admin");
+    await dialog.getByRole("button", { name: "Change role" }).click();
+    await expect(linus).toHaveValue("workspace_admin");
 
-    // Leave, with the keyboard
     await page
       .getByRole("button", { name: "Leave organisation" })
       .press("Enter");

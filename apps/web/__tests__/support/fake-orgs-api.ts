@@ -1,25 +1,19 @@
 // Stands in for the organisation routes: same statuses and messages.
+import type { OrgRoster } from "../../app/lib/adapters/http-orgs.adapter";
 import type { OrgRole } from "../../lib/platform";
-
-export interface FakeMember {
-  userId: string;
-  login: string;
-  role: OrgRole;
-  createdAt: string;
-}
 
 export interface FakeOrg {
   id: string;
   slug: string;
   name: string;
   projects: number;
-  members: FakeMember[];
-  invites: { githubLogin: string; role: OrgRole; expiresAt: string }[];
+  members: OrgRoster["members"];
+  invites: OrgRoster["pendingInvites"];
 }
 
 export const ME = { userId: "user-me", login: "me" };
 
-export const fakeMember = (login: string, role: OrgRole): FakeMember => ({
+export const fakeMember = (login: string, role: OrgRole) => ({
   userId: login === ME.login ? ME.userId : `user-${login}`,
   login,
   role,
@@ -29,7 +23,7 @@ export const fakeMember = (login: string, role: OrgRole): FakeMember => ({
 export const fakeOrg = (
   id: string,
   name: string,
-  members: FakeMember[],
+  members: OrgRoster["members"],
   projects = 0,
 ): FakeOrg => ({ id, slug: id, name, projects, members, invites: [] });
 

@@ -6,6 +6,10 @@ import type {
   SharedProjectGrant,
   Team,
 } from "../../../lib/platform";
+import type {
+  OrgInvite,
+  OrgMemberListing,
+} from "../../../lib/platform/orgs-store";
 import { fetchWithCsrf } from "../csrf-fetch";
 
 /**
@@ -59,17 +63,8 @@ export interface OrgInviteReceipt {
 
 /** `GET /api/orgs/[orgId]/members`: present members and live invitations. */
 export interface OrgRoster {
-  members: {
-    userId: string;
-    login: string | null;
-    role: OrgRole;
-    createdAt: string;
-  }[];
-  pendingInvites: {
-    githubLogin: string;
-    role: OrgRole;
-    expiresAt: string;
-  }[];
+  members: OrgMemberListing[];
+  pendingInvites: Pick<OrgInvite, "githubLogin" | "role" | "expiresAt">[];
 }
 
 /**

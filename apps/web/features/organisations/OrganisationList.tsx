@@ -19,7 +19,6 @@ export interface CreateDialogProps {
 export function OrganisationList({
   createDialog: CreateDialog,
 }: {
-  /** Supplied by the route, which may compose across features. */
   readonly createDialog: ComponentType<CreateDialogProps>;
 }) {
   const { selectTenant, refresh } = useTenant();

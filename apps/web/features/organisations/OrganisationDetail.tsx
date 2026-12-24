@@ -40,6 +40,10 @@ type Confirmation = Pick<
   "title" | "description" | "confirmLabel"
 > & { run: () => Promise<unknown> };
 
+/** Leaving and removal also delete what the server holds for that member. */
+const documentsLost = (whose: "your" | "their") =>
+  `This also permanently deletes ${whose} editor workspaces and governance threads saved on the server for this organisation.`;
+
 const formatDate = (iso: string) => new Date(iso).toLocaleDateString();
 
 export function OrganisationDetail({ orgId }: { readonly orgId: string }) {
@@ -214,9 +218,20 @@ export function OrganisationDetail({ orgId }: { readonly orgId: string }) {
                       value={member.role}
                       disabled={busy}
                       onChange={(role) =>
-                        void mutate(() =>
-                          gateway.changeRole(orgId, member.userId, role),
-                        )
+                        setConfirmation({
+                          title: `Change role of ${login}?`,
+                          description:
+                            isMe && role !== "owner"
+                              ? "You will no longer be able to manage this organisation."
+                              : role === "owner"
+                                ? `${login} will be able to manage members and delete this organisation.`
+                                : `${login} becomes ${ORG_ROLE_LABELS[role]}.`,
+                          confirmLabel: "Change role",
+                          run: () =>
+                            mutate(() =>
+                              gateway.changeRole(orgId, member.userId, role),
+                            ),
+                        })
                       }
                     />
                   ) : (
@@ -233,7 +248,7 @@ export function OrganisationDetail({ orgId }: { readonly orgId: string }) {
                       onClick={() =>
                         setConfirmation({
                           title: `Remove ${login}?`,
-                          description: `${login} loses access to this organisation and its projects.`,
+                          description: `${login} loses access to this organisation and its projects. ${documentsLost("their")}`,
                           confirmLabel: "Remove member",
                           run: () =>
                             mutate(() =>
@@ -326,8 +341,7 @@ export function OrganisationDetail({ orgId }: { readonly orgId: string }) {
               onClick={() =>
                 setConfirmation({
                   title: `Leave ${org.name}?`,
-                  description:
-                    "You lose access to this organisation and its projects.",
+                  description: `You lose access to this organisation and its projects. ${documentsLost("your")}`,
                   confirmLabel: "Leave",
                   run: () => leave(myId),
                 })
