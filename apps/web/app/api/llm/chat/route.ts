@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth.js";
 import { HandleServerChatUseCase } from "@hexagen/agentic-interaction";
 import { createLLMProvider, resolveWebLlmApiKey } from "@/lib/wire.shared";
+import { byokFailure, errorName, readJsonObject } from "@/lib/byok-http.js";
 import { getProxyRequestUseCase } from "@/lib/byok-wire.js";
 import { SSE_HEADERS } from "@/lib/sse-helpers";
 import { enforceDailyQuota } from "../../../../lib/enforce-quota";
@@ -30,17 +31,16 @@ const VALID_BYOK_PROVIDERS: ReadonlySet<string> = new Set([
   "cohere",
 ]);
 
+// Above the message limits in chat-request-limits, in any script.
+const MAX_CHAT_BODY_BYTES = 2 * 1024 * 1024;
+
+const FAILED = "The request could not be completed.";
+
 export async function POST(request: NextRequest) {
   // Parse body early so we can distinguish BYOK vs ENV LLM requests before auth decisions.
-  let body: ByokChatBody;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON in request body" },
-      { status: 400 },
-    );
-  }
+  const read = await readJsonObject(request, MAX_CHAT_BODY_BYTES);
+  if (!read.ok) return read.response;
+  const body = read.body as unknown as ByokChatBody;
 
   // The stored key is loaded by the server, so the provider alone selects the
   // own-key path. A `byokCiphertext` still sent by a client is ignored.
@@ -99,7 +99,7 @@ export async function POST(request: NextRequest) {
   if (isByokRequest) {
     if (!VALID_BYOK_PROVIDERS.has(body.byokProvider!)) {
       return NextResponse.json(
-        { error: `Unsupported BYOK provider: ${body.byokProvider}` },
+        { error: "Unsupported BYOK provider" },
         { status: 400 },
       );
     }
@@ -120,25 +120,13 @@ export async function POST(request: NextRequest) {
         userId,
       });
 
-      if (!result.success) {
-        const status =
-          result.error.kind === "key_not_found"
-            ? 404
-            : result.error.kind === "invalid_ciphertext"
-              ? 400
-              : 502;
-        return NextResponse.json({ error: result.error.message }, { status });
-      }
+      if (!result.success) return byokFailure(result.error);
 
       return new Response(result.value.stream, { headers: SSE_HEADERS });
     } catch (error) {
-      const errorMessage =
-        error instanceof Error
-          ? error.message
-          : "An unexpected error occurred.";
       // eslint-disable-next-line no-console -- intentional: route-level fallback diagnostic before returning 500
-      console.error("[Server Chat] BYOK streaming error:", error);
-      return NextResponse.json({ error: errorMessage }, { status: 500 });
+      console.error("[Server Chat] BYOK streaming error:", errorName(error));
+      return NextResponse.json({ error: FAILED }, { status: 500 });
     }
   }
 
@@ -159,10 +147,8 @@ export async function POST(request: NextRequest) {
 
     return new Response(stream, { headers: SSE_HEADERS });
   } catch (error) {
-    const errorMessage =
-      error instanceof Error ? error.message : "An unexpected error occurred.";
     // eslint-disable-next-line no-console -- intentional: route-level fallback diagnostic before returning 500
-    console.error("[Server Chat] Error handling request:", error);
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
+    console.error("[Server Chat] Error handling request:", errorName(error));
+    return NextResponse.json({ error: FAILED }, { status: 500 });
   }
 }

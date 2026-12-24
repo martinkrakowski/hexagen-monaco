@@ -114,3 +114,21 @@ test("metadata-store error messages are not returned to the client", async () =>
   expect(body).not.toContain("SQLITE_ERROR");
   expect(body).not.toContain("/var/db/byok.sqlite");
 });
+
+test("no answer may be stored by a cache", async () => {
+  const { GET } = await import("../route");
+  const answers = [];
+  mocks.getServerSession.mockResolvedValue(null);
+  answers.push(await GET());
+  mocks.getServerSession.mockResolvedValue({ user: { sub: "test-user-1" } });
+  mocks.listLiveKeys.mockResolvedValue({ success: true, value: [] });
+  answers.push(await GET());
+  mocks.listLiveKeys.mockResolvedValue({ success: false, error: new Error() });
+  answers.push(await GET());
+
+  expect(answers.map((res) => res.headers.get("cache-control"))).toEqual([
+    "no-store",
+    "no-store",
+    "no-store",
+  ]);
+});

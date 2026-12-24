@@ -1,6 +1,6 @@
-import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth.js";
+import { byokAnswer, byokFailure, byokThrown } from "@/lib/byok-http.js";
 import { getKeyStore } from "@/lib/byok-wire.js";
 
 // Reaches SQLite (better-sqlite3, via byok-wire) — must run on the Node runtime,
@@ -8,17 +8,27 @@ import { getKeyStore } from "@/lib/byok-wire.js";
 export const runtime = "nodejs";
 
 export async function GET() {
-  const session = await getServerSession(authOptions);
+  try {
+    const session = await getServerSession(authOptions);
+    const userId = session?.user?.sub;
+    if (!userId) {
+      return byokAnswer({ error: "Unauthorized" }, 401);
+    }
 
-  if (!session || !session.user?.sub) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const result = await getKeyStore().listLiveKeys(userId);
+    if (!result.success) return byokFailure(result.error);
+
+    // Field by field: nothing else about a stored key is answered.
+    const keys = result.value.map(
+      ({ provider, lastFour, createdAt, lastUsedAt }) => ({
+        provider,
+        lastFour,
+        createdAt,
+        lastUsedAt,
+      }),
+    );
+    return byokAnswer({ hasKeys: keys.length > 0, keys });
+  } catch (error) {
+    return byokThrown("list", error);
   }
-
-  const result = await getKeyStore().listLiveKeys(session.user.sub);
-
-  if (!result.success) {
-    return NextResponse.json({ error: result.error.message }, { status: 500 });
-  }
-
-  return NextResponse.json({ hasKeys: result.value.length > 0 });
 }
