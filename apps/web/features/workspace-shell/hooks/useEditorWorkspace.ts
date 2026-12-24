@@ -17,6 +17,8 @@ import {
 } from "../../../app/lib/unconfirmed-owner";
 
 const DEBOUNCE_MS = 500;
+// Longest a project switch waits for earlier writes before it loads anyway.
+const FLUSH_WAIT_MS = 10_000;
 
 function validateFileEntry(
   fileId: string,
@@ -87,6 +89,24 @@ function stateFromLoaded(raw: unknown): EditorWorkspaceState {
   };
 }
 
+function buildWorkspace(
+  sessionId: string,
+  nextState: EditorWorkspaceState,
+): PersistedEditorWorkspace {
+  const files: Record<string, PersistedEditorWorkspaceFile> = {};
+  for (const [fileId, file] of nextState.files) {
+    files[fileId] = file;
+  }
+  return {
+    schemaVersion: 1,
+    sessionId,
+    updatedAt: Date.now(),
+    selectedFileId: nextState.selectedFileId,
+    files,
+    unpushed: nextState.unpushed,
+  };
+}
+
 export function useEditorWorkspace() {
   const [state, setState] = useState<EditorWorkspaceState>({
     selectedFileId: null,
@@ -96,6 +116,19 @@ export function useEditorWorkspace() {
   const [isLoaded, setIsLoaded] = useState(false);
   const [reloadEpoch, setReloadEpoch] = useState(0);
   const pendingWriteRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The change the armed timer will write; kept so a project switch can
+  // write it at once instead of dropping it.
+  const pendingSaveRef = useRef<{
+    sessionId: string;
+    state: EditorWorkspaceState;
+  } | null>(null);
+  // Writes started by a switch and not yet finished; a later load waits for
+  // them so it cannot read the copy from before the write.
+  const inflightFlushesRef = useRef(new Set<Promise<unknown>>());
+  const [unsavedSessionId, setUnsavedSessionId] = useState<string | null>(null);
+  // True from a project switch until the incoming project has loaded: the
+  // emptied view must not be written under the incoming id.
+  const switchingRef = useRef(false);
   const sessionIdRef = useRef<string | null>(null);
   const writesSuspendedRef = useRef(false);
   const resumeWritesAtEpochRef = useRef<number | null>(null);
@@ -175,44 +208,83 @@ export function useEditorWorkspace() {
     };
   }, [unconfirmed, loadWorkspace]);
 
-  const flushToStorage = useCallback(
-    async (sessionId: string, nextState: EditorWorkspaceState) => {
-      const files: Record<string, PersistedEditorWorkspaceFile> = {};
-      for (const [fileId, file] of nextState.files) {
-        files[fileId] = file;
-      }
-      const workspace: PersistedEditorWorkspace = {
-        schemaVersion: 1,
-        sessionId,
-        updatedAt: Date.now(),
-        selectedFileId: nextState.selectedFileId,
-        files,
-        unpushed: nextState.unpushed,
-      };
+  // The last write of each project; the next write of that project starts
+  // only when it has settled, so an older copy can never land after a newer one.
+  const writeChainsRef = useRef(new Map<string, Promise<boolean>>());
+
+  const saveNow = useCallback(
+    async (
+      sessionId: string,
+      nextState: EditorWorkspaceState,
+    ): Promise<boolean> => {
+      const workspace = buildWorkspace(sessionId, nextState);
       const persistence = getEditorWorkspacePersistence();
-      const result = await persistence.saveWorkspace(sessionId, workspace);
-      if (sessionIdRef.current === sessionId) setNotSaving(!result.success);
-      if (!result.success) {
+      let ok = false;
+      try {
+        const result = await persistence.saveWorkspace(sessionId, workspace);
+        ok = result.success;
+        if (!result.success) {
+          getLogger().warn(
+            `Failed to persist workspace: ${result.error.message}`,
+          );
+        }
+      } catch (error) {
         getLogger().warn(
-          `Failed to persist workspace: ${result.error.message}`,
+          `Failed to persist workspace: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
         );
       }
+      // A failure is recorded against the project that was being saved.
+      if (!ok) {
+        setUnsavedSessionId(sessionId);
+        setNotSaving(true);
+      } else if (sessionIdRef.current === sessionId) {
+        setNotSaving(false);
+        setUnsavedSessionId((current) =>
+          current === sessionId ? null : current,
+        );
+      }
+      return ok;
     },
     [],
   );
 
+  const flushToStorage = useCallback(
+    (sessionId: string, nextState: EditorWorkspaceState): Promise<boolean> => {
+      const chains = writeChainsRef.current;
+      const previous = chains.get(sessionId);
+      const run = previous
+        ? previous.then(() => saveNow(sessionId, nextState))
+        : saveNow(sessionId, nextState);
+      chains.set(sessionId, run);
+      void run.finally(() => {
+        if (chains.get(sessionId) === run) chains.delete(sessionId);
+      });
+      return run;
+    },
+    [saveNow],
+  );
+
+  const trackFlush = useCallback((write: Promise<unknown>) => {
+    inflightFlushesRef.current.add(write);
+    void write.finally(() => inflightFlushesRef.current.delete(write));
+  }, []);
+
   const scheduleWrite = useCallback(
     (sessionId: string, nextState: EditorWorkspaceState) => {
-      if (writesSuspendedRef.current) return;
+      if (writesSuspendedRef.current || switchingRef.current) return;
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
       }
+      pendingSaveRef.current = { sessionId, state: nextState };
       pendingWriteRef.current = setTimeout(() => {
-        flushToStorage(sessionId, nextState);
         pendingWriteRef.current = null;
+        pendingSaveRef.current = null;
+        trackFlush(flushToStorage(sessionId, nextState));
       }, DEBOUNCE_MS);
     },
-    [flushToStorage],
+    [flushToStorage, trackFlush],
   );
 
   const initializeFromDraft = useCallback(async () => {
@@ -242,13 +314,18 @@ export function useEditorWorkspace() {
 
   const setSessionId = useCallback(
     async (sessionId: string) => {
-      sessionGenerationRef.current += 1;
+      const generation = ++sessionGenerationRef.current;
       resumeWritesAtEpochRef.current = null;
       writesSuspendedRef.current = false;
+      // Take the change still waiting for its timer before the state is
+      // cleared; it is written below, after the screen is already empty.
+      switchingRef.current = true;
+      const pending = pendingSaveRef.current;
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
       }
+      pendingSaveRef.current = null;
       // Another session's files must not stay on screen, or be pushed, while
       // this one loads.
       if (sessionIdRef.current !== sessionId) {
@@ -256,21 +333,53 @@ export function useEditorWorkspace() {
       }
       sessionIdRef.current = sessionId;
       setNotSaving(false);
-      await loadWorkspace(sessionId);
+      setUnsavedSessionId(null);
+      try {
+        // The change just taken for the outgoing project.
+        if (pending !== null) {
+          trackFlush(flushToStorage(pending.sessionId, pending.state));
+        }
+        // Every write in flight, including one started by an earlier switch
+        // or by the debounce timer; but never for longer than the limit.
+        let timedOut = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.all([...inflightFlushesRef.current]),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, FLUSH_WAIT_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+        if (generation === sessionGenerationRef.current) {
+          if (timedOut) setNotSaving(true);
+        }
+        // A later switch or a discard took over during the write.
+        if (generation !== sessionGenerationRef.current) return;
+        await loadWorkspace(sessionId);
+      } finally {
+        if (generation === sessionGenerationRef.current) {
+          switchingRef.current = false;
+        }
+      }
     },
-    [loadWorkspace],
+    [loadWorkspace, flushToStorage, trackFlush],
   );
 
   const clearSession = useCallback(async () => {
     sessionGenerationRef.current += 1;
     resumeWritesAtEpochRef.current = null;
     writesSuspendedRef.current = false;
+    switchingRef.current = false;
     const sessionId = sessionIdRef.current;
     if (!sessionId) return;
 
     if (pendingWriteRef.current) {
       clearTimeout(pendingWriteRef.current);
       pendingWriteRef.current = null;
+      pendingSaveRef.current = null;
     }
     // Item 1: null the session id before the async clear so an edit that lands
     // during the discard cannot arm the hook's own debounce (which would
@@ -293,6 +402,7 @@ export function useEditorWorkspace() {
     if (pendingWriteRef.current) {
       clearTimeout(pendingWriteRef.current);
       pendingWriteRef.current = null;
+      pendingSaveRef.current = null;
     }
     setState({ selectedFileId: null, files: new Map(), unpushed: false });
     setIsLoaded(true);
@@ -376,6 +486,7 @@ export function useEditorWorkspace() {
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
+        pendingSaveRef.current = null;
       }
       writesSuspendedRef.current = true;
       let result: Awaited<
@@ -408,6 +519,7 @@ export function useEditorWorkspace() {
       if (pendingWriteRef.current) {
         clearTimeout(pendingWriteRef.current);
         pendingWriteRef.current = null;
+        pendingSaveRef.current = null;
       }
       setState(stateFromLoaded(result.value));
       setIsLoaded(true);
@@ -426,6 +538,7 @@ export function useEditorWorkspace() {
     isLoaded,
     unconfirmed,
     notSaving,
+    unsavedSessionId,
     setSessionId,
     clearSession,
     reloadAfterConflict,

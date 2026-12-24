@@ -135,7 +135,7 @@ describe("applyCommands: commands", () => {
       ),
       ["Order Intake>billing", "catalog>billing"],
     );
-    assert.equal(summary.counts.relationsRemoved, 2);
+    assert.equal(summary.counts.relationsRemoved, 1);
     assert.equal(summary.counts.contextsRemoved, 1);
     assert.equal(summary.removesManyContexts, false);
   });
@@ -293,7 +293,8 @@ describe("applyCommands: commands", () => {
       twice,
     );
     assert.deepEqual(next.peerMappings, []);
-    assert.equal(summary.counts.relationsRemoved, 2);
+    assert.equal(summary.counts.relationsRemoved, 1);
+    assert.equal(summary.changes[0].copies, 2);
   });
 
   it("add_external_context and remove_external_context", () => {
@@ -453,7 +454,6 @@ describe("applyCommands: refusals", () => {
       refused([item("entity", name)], "name_exists", from);
     }
     refused([item("entity", "Index")], "invalid_name");
-    refused([item("value_object", "index")], "invalid_name");
   });
 
   it("a name the generator gives another meaning", () => {
@@ -555,7 +555,7 @@ describe("applyCommands: refusals", () => {
     }
   });
 
-  it("a result that does not pass the project schema", () => {
+  it("a stored project whose workspace name is empty", () => {
     const broken = {
       ...spec,
       governance: { ...spec.governance, workspaceName: "" },

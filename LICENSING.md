@@ -24,13 +24,14 @@ Each package published to npm also contains compiled code from other packages
 of this repository. The `license` column is the field of that name in the other
 package's `package.json`; the tier is the one the table above gives it.
 
-| npm package                   | Also contains compiled code from | `license`    | Tier in this repository      |
-| ----------------------------- | -------------------------------- | ------------ | ---------------------------- |
-| `@hexagen-monaco/sync`        | `@hexagen/project-configuration` | `UNLICENSED` | Platform and generator packs |
-| `@hexagen-monaco/sync`        | `@hexagen/shared`                | `UNLICENSED` | Platform and generator packs |
-| `@hexagen-monaco/sync`        | `@hexagen/template-engine`       | `UNLICENSED` | Platform and generator packs |
-| `@hexagen-monaco/arch-linter` | `@hexagen/project-configuration` | `UNLICENSED` | Platform and generator packs |
-| `@hexagen-monaco/arch-linter` | `@hexagen/shared`                | `UNLICENSED` | Platform and generator packs |
+| npm package                   | Also contains compiled code from | `license`      | Tier in this repository      |
+| ----------------------------- | -------------------------------- | -------------- | ---------------------------- |
+| `@hexagen-monaco/sync`        | `@hexagen/ontology`              | `FSL-1.1-ALv2` | Command-line toolchain       |
+| `@hexagen-monaco/sync`        | `@hexagen/project-configuration` | `UNLICENSED`   | Platform and generator packs |
+| `@hexagen-monaco/sync`        | `@hexagen/shared`                | `UNLICENSED`   | Platform and generator packs |
+| `@hexagen-monaco/sync`        | `@hexagen/template-engine`       | `UNLICENSED`   | Platform and generator packs |
+| `@hexagen-monaco/arch-linter` | `@hexagen/project-configuration` | `UNLICENSED`   | Platform and generator packs |
+| `@hexagen-monaco/arch-linter` | `@hexagen/shared`                | `UNLICENSED`   | Platform and generator packs |
 
 `@hexagen-monaco/sync` also contains the template files in
 `packages/template-engine/templates`.
@@ -38,7 +39,7 @@ package's `package.json`; the tier is the one the table above gives it.
 Everything inside a published npm package, including the compiled code and
 template files listed above, is licensed under that package's licence
 (FSL-1.1-ALv2) in the form in which it is published. The source of those
-packages in this repository stays in the proprietary tier. This describes each
+packages in this repository stays in the tier listed above. This describes each
 version as published and does not change any published version's licence.
 
 ## Licence texts
