@@ -925,9 +925,8 @@ function referenceForeignKeySql(
 }
 
 /**
- * The plain foreign key of a link column, under the name drizzle-kit gives the
- * one `schema.ts` declares, so that a later push keeps it. A name PostgreSQL
- * would cut is left to PostgreSQL, which picks a free one.
+ * The plain foreign key of a link column, under the name `schema.ts` gives it,
+ * so that a later push keeps it.
  */
 function plainReferenceSql(
   tableId: string,
@@ -935,8 +934,7 @@ function plainReferenceSql(
   targetTableId: string,
 ): string {
   const name = plainForeignKeyName(tableId, column, targetTableId);
-  const references = `REFERENCES "${targetTableId}"("id")`;
-  return name === undefined ? references : `CONSTRAINT "${name}" ${references}`;
+  return `CONSTRAINT "${name}" REFERENCES "${targetTableId}"("id")`;
 }
 
 // ---------------------------------------------------------------------------

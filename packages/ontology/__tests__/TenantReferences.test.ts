@@ -248,13 +248,14 @@ describe("tenant reference columns", () => {
       file(document, "schema.ts"),
       /foreignKey\(\{ name: "([^"]+)"/g,
     );
-    expect(keys.map((name) => name.length)).toEqual([63, 63]);
-    expect(new Set(keys).size).toBe(2);
+    // The reference key and the plain key of each link.
+    expect(keys.map((name) => name.length)).toEqual([63, 63, 63, 63]);
+    expect(new Set(keys).size).toBe(4);
     for (const name of keys) expect(name).toMatch(/_[0-9a-f]{16}_fk$/);
     expect(
       names(
         migration(doc([]), document),
-        /ADD CONSTRAINT "([^"]+)" FOREIGN KEY/g,
+        /CONSTRAINT "([^"]+)" (?:FOREIGN KEY|REFERENCES)/g,
       ),
     ).toEqual(keys);
   });
@@ -330,41 +331,6 @@ describe("tenant reference columns", () => {
     },
   );
 
-  it("names a plain foreign key only when PostgreSQL keeps the whole name", () => {
-    // Holder of 40 characters: both names would be cut to the same 63 bytes.
-    const holder = `Holder${"x".repeat(34)}`;
-    const targets = [
-      "CustomerAddressRecordBilling",
-      "CustomerAddressRecordShipping",
-    ];
-    const document = doc(
-      [holder, ...targets].map((name) => entity(name)),
-      targets.map((target, i) => link(`L${i}`, holder, target)),
-    );
-    const sql = migration(doc([]), document);
-    const added = sql
-      .split("\n")
-      .filter((line) => line.includes('REFERENCES "customer'));
-    const plain = added.filter((line) => line.includes("ADD COLUMN"));
-    expect(plain).toHaveLength(2);
-    for (const line of plain) {
-      expect(line).not.toContain("CONSTRAINT");
-      expect(line).toMatch(
-        / REFERENCES "customer_address_record_\w+"\("id"\);$/,
-      );
-    }
-    // A name of exactly 63 bytes is written.
-    const at = (length: number) => {
-      const name = `H${"x".repeat(length - 1)}`;
-      return migration(
-        doc([]),
-        doc([entity(name), entity("Beta")], [link("A", name, "Beta")]),
-      );
-    };
-    expect(at(44)).toContain('_beta_id_beta_id_fk"');
-    expect(at(45)).not.toContain('_beta_id_beta_id_fk"');
-  });
-
   // A table with the name of another table's tenant key.
   const TAKEN = [entity("Alpha"), entity("AlphaTenantRefKey")];
 
@@ -403,5 +369,111 @@ describe("tenant reference columns", () => {
     expect(sql.indexOf('DROP COLUMN "alpha_id";')).toBeLessThan(
       sql.indexOf('DROP TABLE "alpha";'),
     );
+  });
+});
+
+describe("generated names at the 63-byte limit", () => {
+  // Identifiers are ASCII, so a length in characters is one in bytes.
+  const PLAIN = /foreignKey\(\{ name: "([^"]+)", columns: \[\w+\.(\w+_id)\]/g;
+  const link = (length: number) => {
+    const holder = `H${"x".repeat(length - 1)}`;
+    const document = doc(
+      [entity(holder), entity("Beta")],
+      [{ ...LINKS[0]!, from: holder, to: "Beta" }],
+    );
+    const name = `${holder.toLowerCase()}_beta_id_beta_id_fk`;
+    return {
+      name,
+      schema: file(document, "schema.ts"),
+      sql: migration(doc([]), document),
+    };
+  };
+
+  it.each([43, 44])("leaves a name that fits to drizzle-kit (%i)", (length) => {
+    const { name, schema, sql } = link(length);
+    expect(name).toHaveLength(length + 19);
+    expect(schema).toContain(
+      'beta_id: uuid("beta_id").notNull().references(() => beta.id),',
+    );
+    expect([...schema.matchAll(PLAIN)]).toEqual([]);
+    expect(sql).toContain(`CONSTRAINT "${name}" REFERENCES "beta"("id")`);
+  });
+
+  it.each([45, 46])("names a longer one in both outputs (%i)", (length) => {
+    const { name, schema, sql } = link(length);
+    expect(name.length).toBeGreaterThan(63);
+    const found = [...schema.matchAll(PLAIN)];
+    expect(found).toHaveLength(1);
+    const [, short, column] = found[0]!;
+    expect(column).toBe("beta_id");
+    expect(short).toHaveLength(63);
+    expect(short).toMatch(/^hx+_[0-9a-f]{16}_fk$/);
+    expect(schema).toContain('beta_id: uuid("beta_id").notNull(),');
+    expect(schema).toContain("foreignColumns: [beta.id] }),");
+    expect(sql).toContain(`CONSTRAINT "${short}" REFERENCES "beta"("id")`);
+  });
+
+  it("keeps two names with the same first 63 bytes apart", () => {
+    const holder = `Holder${"x".repeat(34)}`;
+    const targets = [
+      "CustomerAddressRecordBilling",
+      "CustomerAddressRecordShipping",
+    ];
+    const document = doc(
+      [holder, ...targets].map((name) => entity(name)),
+      targets.map((to, i) => ({
+        ...LINKS[0]!,
+        name: `L${i}`,
+        from: holder,
+        to,
+      })),
+    );
+    const found = [...file(document, "schema.ts").matchAll(PLAIN)];
+    const short = found.map((match) => match[1]!);
+    expect(new Set(short).size).toBe(2);
+    expect(new Set(short.map((name) => name.slice(0, 40))).size).toBe(1);
+    const sql = migration(doc([]), document);
+    for (const name of short) expect(sql).toContain(`CONSTRAINT "${name}"`);
+  });
+
+  it("names the long keys of link tables and of a link to the same table", () => {
+    const from = `A${"a".repeat(19)}`;
+    const to = `B${"b".repeat(17)}`;
+    const document = doc(
+      [entity(from), entity(to)],
+      [
+        { ...LINKS[3]!, from, to },
+        { ...LINKS[4]!, from: to, to },
+        { ...LINKS[5]!, from: to, to },
+      ],
+    );
+    const schema = file(document, "schema.ts");
+    const short = [...schema.matchAll(PLAIN)].map((match) => match[1]!);
+    expect(short).toHaveLength(5);
+    for (const name of short) expect(name).toHaveLength(63);
+    expect(schema).not.toMatch(/\.references\(/);
+    expect(schema).toContain("foreignColumns: [table.id]");
+  });
+
+  const enumName = (key: string) => {
+    const document = doc([
+      entity("Holder", { [key]: { type: "enum", enum_values: ["a"] } }),
+    ]);
+    return /pgEnum\("([^"]+)"/.exec(file(document, "schema.ts"))![1]!;
+  };
+
+  it.each([50, 51])("keeps an enum type name that fits (%i)", (length) => {
+    const key = "k".repeat(length);
+    expect(enumName(key)).toBe(`holder_${key}_enum`);
+  });
+
+  it("shortens a longer enum type name, each to its own", () => {
+    const names = ["k".repeat(52), `${"k".repeat(62)}a`, `${"k".repeat(62)}b`];
+    const short = names.map(enumName);
+    for (const name of short) {
+      expect(name).toHaveLength(63);
+      expect(name).toMatch(/^holder_k+_[0-9a-f]{16}_enum$/);
+    }
+    expect(new Set(short).size).toBe(3);
   });
 });
