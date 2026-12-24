@@ -76,6 +76,17 @@ async function callLLM(
   return data.choices?.[0]?.message?.content ?? "";
 }
 
+/** The type argument of `parseJSON` is a claim, not a check. */
+function isObjectList(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        typeof item === "object" && item !== null && !Array.isArray(item),
+    )
+  );
+}
+
 export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrchestrationPort {
   constructor(
     private readonly config: LLMApiConfig,
@@ -166,6 +177,12 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
       }
 
       const adapters = parsed.data;
+      if (!isObjectList(adapters)) {
+        lastError = "Schema validation: expected a list of adapter objects";
+        if (attempt === maxRetries) throw new Error(lastError);
+        continue;
+      }
+
       const invalidImplements = adapters.filter(
         (a) => !request.portNames.includes(a.implements),
       );

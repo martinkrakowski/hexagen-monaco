@@ -135,3 +135,71 @@ describe("manifest generation adapter — thrown fetch", () => {
     );
   });
 });
+
+describe("manifest generation adapter — reply of the wrong shape", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  /** Answers each call with the next reply, and the last one from then on. */
+  function stubReplies(...replies: string[]) {
+    const prompts: string[] = [];
+    globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+      prompts.push(JSON.parse(init.body).messages[1].content);
+      const content = replies[Math.min(prompts.length, replies.length) - 1];
+      return Response.json({ choices: [{ message: { content } }] });
+    }) as unknown as typeof fetch;
+    return prompts;
+  }
+
+  const adapter = new OpenAIManifestGenerationAdapter({ apiKey: "test-key" });
+  const request = { contextName: "billing", portNames: ["ChargePort"] };
+  const refusal = "Schema validation: expected a list of adapter objects";
+
+  for (const reply of [
+    "{}",
+    '{"adapters":[]}',
+    "null",
+    "5",
+    '"text"',
+    "[null]",
+    "[1]",
+    '["text"]',
+    "[[]]",
+    '[{"implements":"ChargePort"},null]',
+  ]) {
+    it(`retries the adapters call after ${reply}`, async () => {
+      const prompts = stubReplies(reply);
+
+      await assert.rejects(adapter.generateAdapters(request), {
+        name: "Error",
+        message: refusal,
+      });
+      assert.strictEqual(prompts.length, 3);
+      assert.ok(prompts[1]!.includes(refusal));
+    });
+  }
+
+  it("takes a list that follows an unusable reply", async () => {
+    const list = [{ name: "A", type: "http", implements: "ChargePort" }];
+    const prompts = stubReplies("{}", JSON.stringify(list));
+
+    const result = await adapter.generateAdapters(request);
+
+    assert.deepStrictEqual(result.adapters, list);
+    assert.strictEqual(prompts.length, 2);
+  });
+
+  for (const reply of ["{}", "null", "5", '"text"', "[null]"]) {
+    it(`retries the topology call after ${reply}`, async () => {
+      const prompts = stubReplies(reply);
+
+      await assert.rejects(
+        adapter.generateTopology({ description: "an online shop" }),
+        { name: "Error", message: /^Schema validation: / },
+      );
+      assert.strictEqual(prompts.length, 3);
+    });
+  }
+});
