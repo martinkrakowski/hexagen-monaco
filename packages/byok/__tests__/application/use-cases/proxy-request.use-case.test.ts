@@ -6,6 +6,7 @@ import { StubProviderProxyAdapter } from "../../doubles/stub-provider-proxy.adap
 import { StubAuditLogAdapter } from "../../doubles/stub-audit-log.adapter.js";
 import {
   StubKeyStoreAdapter,
+  storeFailure,
   storedKey,
 } from "../../doubles/stub-key-store.adapter.js";
 import { EncryptApiKeyUseCase } from "../../../src/application/use-cases/encrypt-api-key.use-case.js";
@@ -537,5 +538,21 @@ describe("ProxyRequestUseCase", () => {
       JSON.stringify(events),
       /sk-|STUB_ENCRYPTED|some-ciphertext/,
     );
+  });
+
+  it("goes on when the use of the key cannot be noted", async () => {
+    const keyStore = new StubKeyStoreAdapter();
+    await keyStore.saveKey(storedKey());
+    keyStore.markUsed = storeFailure;
+    const { useCase } = await setupProxyDeps({ keyStore });
+
+    for (const method of ["execute", "streamExecute"] as const) {
+      const result = await useCase[method]({
+        provider: "openai",
+        payload: {},
+        userId: "user-1",
+      });
+      assert.strictEqual(result.success, true);
+    }
   });
 });

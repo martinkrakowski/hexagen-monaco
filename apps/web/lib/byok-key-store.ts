@@ -9,6 +9,7 @@ import type {
   LiveKey,
 } from "@hexagen/byok";
 import type { PlatformDb } from "./platform/db";
+import { logger } from "./structured-logger";
 
 interface KeyRow {
   key_id: string;
@@ -39,6 +40,7 @@ function toSummary(row: KeyRow): KeySummary {
 /**
  * Runs a store call. A failure is answered with a fixed message: a driver
  * error may quote the statement or its values.
+ * Only the message and the error code are logged.
  */
 async function attempt<T>(
   message: string,
@@ -46,7 +48,9 @@ async function attempt<T>(
 ): Promise<Result<T, ByokError>> {
   try {
     return ok(await work()) as Result<T, ByokError>;
-  } catch {
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    logger.error(`[byok] ${message}`, { code });
     return err({
       kind: "metadata_store_error",
       message,
@@ -111,7 +115,7 @@ export function createKeyStoreOn(db: PlatformDb): KeyStorePort {
     },
 
     listLiveKeys(userId) {
-      return attempt("Failed to list the keys", async () => {
+      return attempt("Failed to list the live keys", async () => {
         const rows = await db.all<KeyRow>(
           `SELECT ${SUMMARY_COLUMNS} FROM byok_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at, key_id`,
           [userId],

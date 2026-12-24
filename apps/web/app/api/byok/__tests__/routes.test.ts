@@ -124,6 +124,22 @@ describe("own-key routes", () => {
     expect((await callProxy()).status).toBe(200);
   });
 
+  it("answers 400 to a chat when the stored key cannot be decrypted", async () => {
+    signIn("user-garbled");
+    await getKeyStore().saveKey({
+      keyId: "key-garbled",
+      userId: "user-garbled",
+      provider: "anthropic",
+      ciphertext: "made-up-unreadable-value",
+      secretVersion: 1,
+      lastFour: "wxyz",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    expect((await callChat()).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("ignores a user id sent in the body", async () => {
     signIn("user-victim");
     await save();

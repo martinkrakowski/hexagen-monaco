@@ -108,22 +108,29 @@ describe("EncryptApiKeyUseCase", () => {
     }
   });
 
-  it("records an audit event on successful encryption", async () => {
+  it("records each stored key, and that the one it replaced was revoked", async () => {
     const encryption = new StubEncryptionAdapter();
     const keyStore = new StubKeyStoreAdapter();
     const auditLog = new StubAuditLogAdapter();
     const useCase = new EncryptApiKeyUseCase(encryption, keyStore, auditLog);
 
-    await useCase.execute({
+    const input = {
       apiKey: "sk-abcdefghijklmnopqrstuvwxyz123456",
-      provider: "openai",
+      provider: "openai" as const,
       userId: "user-1",
-    });
+    };
+    await useCase.execute(input);
+    await useCase.execute(input);
 
-    const events = auditLog.getEvents();
-    assert.strictEqual(events.length, 1);
-    assert.strictEqual(events[0].eventType, "byok.key_stored");
-    assert.strictEqual(events[0].userId, "user-1");
+    const [first, second] = keyStore.rows.map((row) => row.keyId);
+    assert.deepStrictEqual(
+      auditLog.getEvents().map((e) => [e.eventType, e.keyId]),
+      [
+        ["byok.key_stored", first],
+        ["byok.key_revoked", first],
+        ["byok.key_stored", second],
+      ],
+    );
   });
 
   it("uses the active key version from encryption adapter", async () => {

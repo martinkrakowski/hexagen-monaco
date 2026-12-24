@@ -7,6 +7,7 @@ vi.mock("next-auth/jwt", () => ({ getToken: vi.fn() }));
 
 import { getToken } from "next-auth/jwt";
 import { GET } from "../route";
+import { closeByokStore, getByokStore } from "../../../../../lib/byok-store";
 import {
   closePlatformStore,
   DOCUMENT_KINDS,
@@ -91,6 +92,7 @@ async function seed(): Promise<{ mine: number; theirs: number }> {
 describe("GET /api/account/export", () => {
   beforeEach(async () => {
     await closePlatformStore();
+    await closeByokStore();
     vi.mocked(getToken).mockResolvedValue({ sub: OWNER } as never);
   });
   afterEach(() => closePlatformStore());
@@ -150,25 +152,104 @@ describe("GET /api/account/export", () => {
     assert.doesNotMatch(serialised, /run-theirs/);
   });
 
-  it("carries no BYOK key material", async () => {
+  it("lists the caller's keys without the encrypted value", async () => {
     await seed();
-    const serialised = JSON.stringify(await (await GET(req())).json());
-    // byok-store.ts is a SEPARATE database this route never opens, and its
-    // schema has no ciphertext column at all (ADR-0030). This asserts the
-    // observable consequence.
+    const keys = getByokStore().keys;
+    const key = (userId: string, keyId: string, lastFour: string) => ({
+      keyId,
+      userId,
+      provider: "openai" as const,
+      ciphertext: `made-up-encrypted-${keyId}`,
+      secretVersion: 1,
+      lastFour,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    await keys.saveKey(key(OWNER, "key-old", "old1"));
+    await keys.saveKey(key(OWNER, "key-live", "new2"));
+    await keys.saveKey(key(OTHER, "key-theirs", "oth3"));
+
+    const body = await (await GET(req())).json();
+    const serialised = JSON.stringify(body);
+
+    const listed = (lastFour: string, revokedAt: unknown) => ({
+      provider: "openai",
+      lastFour,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      lastUsedAt: null,
+      revokedAt,
+    });
+    const revokedAt = body.byokKeys[1]?.revokedAt;
+    assert.equal(typeof revokedAt, "string");
+    assert.deepEqual(body.byokKeys, [
+      listed("new2", null),
+      listed("old1", revokedAt),
+    ]);
     for (const forbidden of [
       "ciphertext",
-      "byok",
+      "made-up-encrypted",
+      "secretVersion",
       "key_material",
       "apiKey",
-      "encrypted",
+      "key-live",
+      "oth3",
     ]) {
       assert.doesNotMatch(
         serialised,
         new RegExp(forbidden, "i"),
-        `bundle must not mention ${forbidden}`,
+        `bundle must not contain ${forbidden}`,
       );
     }
+  });
+
+  it("carries the architecture changes and the keys in one bundle", async () => {
+    vi.stubEnv("ARCHITECTURE_CHANGES", "on");
+    vi.spyOn(
+      getPlatformStore().architectureChanges,
+      "listForUser",
+    ).mockResolvedValue([{ id: "change-1" }]);
+    await getByokStore().keys.saveKey({
+      keyId: "key-both",
+      userId: OWNER,
+      provider: "openai",
+      ciphertext: "made-up-encrypted-value",
+      secretVersion: 1,
+      lastFour: "both",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const body = await (await GET(req())).json();
+
+    assert.deepEqual(body.architectureChanges, [{ id: "change-1" }]);
+    assert.equal(body.byokKeys[0].lastFour, "both");
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("answers a fixed error when the keys cannot be read", async () => {
+    vi.spyOn(getByokStore().keys, "listKeys").mockResolvedValue({
+      success: false,
+      error: { kind: "metadata_store_error", message: "Failed to list" },
+    } as never);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await GET(req());
+
+    assert.equal(res.status, 500);
+    assert.equal((await res.json()).message, "Unable to load keys for export");
+    vi.restoreAllMocks();
+  });
+
+  it("answers a fixed error when the key store cannot be opened", async () => {
+    // A path below a file that is not a directory.
+    vi.stubEnv("BYOK_DB_PATH", "/dev/null/byok.db");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await GET(req());
+
+    assert.equal(res.status, 500);
+    assert.equal((await res.json()).message, "Unable to load keys for export");
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   it("is served as a download and never cached", async () => {
