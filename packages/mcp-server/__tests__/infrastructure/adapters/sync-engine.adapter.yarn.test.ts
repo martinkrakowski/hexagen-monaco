@@ -74,7 +74,8 @@ describe.skipIf(process.platform === "win32")(
     it("runs the lint:arch script with an argument list", async () => {
       assert.deepEqual(await report(), { isCompliant: true, messages: [] });
       const limits = { maxBuffer: 16 * 1024 * 1024, shell: false };
-      const options = { cwd: root, timeout: 30_000, ...limits };
+      const call = { cwd: root, timeout: 30_000, signal: undefined };
+      const options = { ...call, ...limits };
       assert.deepEqual(calls, [["execFile", "yarn", ["lint:arch"], options]]);
       assert.equal(fs.readFileSync(log, "utf8"), `<lint:arch><${root}>\n`);
     });

@@ -1,4 +1,5 @@
 import type { ToolDefinition } from "./tool-definition.js";
+import { maxRetriesProperty, refuseMaxRetries } from "./max-retries.js";
 
 export const generateManifestPipelineTool: ToolDefinition = {
   name: "hexagen_generate_manifest_pipeline",
@@ -11,10 +12,7 @@ export const generateManifestPipelineTool: ToolDefinition = {
         type: "string",
         description: "Natural language project description",
       },
-      max_retries: {
-        type: "number",
-        description: "Maximum retry attempts per phase (default: 2)",
-      },
+      max_retries: maxRetriesProperty(" per phase"),
       dry_run: {
         type: "boolean",
         description:
@@ -26,6 +24,8 @@ export const generateManifestPipelineTool: ToolDefinition = {
   handler: async (args, deps, signal) => {
     try {
       const a = args as Record<string, unknown>;
+      const refusal = refuseMaxRetries(a.max_retries);
+      if (refusal) return refusal;
       const result = await deps.generateManifestPipelineToolUseCase.execute({
         description: a.description as string,
         maxRetries: a.max_retries as number | undefined,

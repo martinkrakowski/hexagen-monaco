@@ -3,6 +3,7 @@ import type { LinterPort } from "../ports/out/linter.port.js";
 
 export interface AuditBoundariesInput {
   dry_run?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface AuditBoundariesOutput {
@@ -16,7 +17,7 @@ export class AuditBoundariesToolUseCase {
   async execute(
     input: AuditBoundariesInput = {},
   ): Promise<AuditBoundariesOutput> {
-    const result = await this.linterPort.auditBoundaries();
+    const result = await this.linterPort.auditBoundaries(input.signal);
     if (!result.success) {
       throw result.error;
     }

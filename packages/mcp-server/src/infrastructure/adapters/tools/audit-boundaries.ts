@@ -9,11 +9,12 @@ export const auditBoundariesTool: ToolDefinition = {
       dry_run: { type: "boolean" },
     },
   },
-  handler: async (args, deps) => {
+  handler: async (args, deps, signal) => {
     try {
       const a = args as Record<string, unknown>;
       const result = await deps.auditBoundariesToolUseCase.execute({
         dry_run: (a.dry_run as boolean | undefined) ?? true,
+        signal,
       });
       return {
         content: [

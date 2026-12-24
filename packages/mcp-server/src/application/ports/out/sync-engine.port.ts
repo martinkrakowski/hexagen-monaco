@@ -4,5 +4,5 @@ import type { Result } from "@hexagen/shared";
 
 export interface ArchitectureQueryPort {
   getArchitectureGraph(): Promise<Result<ArchitectureGraph>>;
-  getLinterReport(): Promise<Result<LinterReport>>;
+  getLinterReport(signal?: AbortSignal): Promise<Result<LinterReport>>;
 }
