@@ -54,6 +54,7 @@ export {
   type OntologyDiskEmitOptions,
 } from "./drift.js";
 export {
+  readSqlDdlFromNode,
   readSqlDdlSnapshotFromNode,
   type ReadSqlDdlSnapshotOptions,
 } from "./sqlDdl.js";
