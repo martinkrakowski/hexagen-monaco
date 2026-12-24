@@ -16,13 +16,14 @@ function refuse(status: number, error: string) {
 }
 
 /**
- * Read the JSON object a generation or export route was sent, within
- * {@link MAX_GENERATION_REQUEST_BYTES}. The fields stay untrusted.
+ * Read the JSON object a route was sent, within `maxBytes` (by default the
+ * limit of the generation and export routes). The fields stay untrusted.
  */
 export async function readGenerationBody<T extends object>(
   request: Request,
+  maxBytes = MAX_GENERATION_REQUEST_BYTES,
 ): Promise<GenerationBody<T>> {
-  const capped = await readCappedBody(request, MAX_GENERATION_REQUEST_BYTES);
+  const capped = await readCappedBody(request, maxBytes);
   if (capped.kind === "too-large") {
     return refuse(413, "Request body is too large");
   }

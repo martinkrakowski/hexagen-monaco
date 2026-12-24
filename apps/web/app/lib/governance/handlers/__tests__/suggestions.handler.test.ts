@@ -20,6 +20,12 @@ import {
   MAX_OPEN_FILE_CONTENT_CHARS,
 } from "../../../request-guards";
 
+vi.mock(
+  "next-auth/jwt",
+  async () =>
+    (await import("../../../../../test-support/signed-in")).signedInJwt,
+);
+
 function deps(
   outcome: SuggestionOutcome = { kind: "suggestions", suggestions: [] },
 ) {

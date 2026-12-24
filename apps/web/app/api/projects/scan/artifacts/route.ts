@@ -77,12 +77,9 @@ export async function POST(request: NextRequest) {
   if (gate) return gate;
 
   // Quota is the second, separate gate: `guardMutation` bounds how fast this IP
-  // may post handoffs, `openScanQuota` bounds how much this session may scan
-  // today. Wrapping the handler means EVERY response below carries the gate's
-  // headers, so a first-time visitor actually receives the `hxg_sid` cookie the
-  // daily cap is keyed on — miss one path and that quota never accumulates.
-  const quota = openScanQuota(request);
-  return quota.applyHeaders(await handleHandoffRequest(request, quota));
+  // may post handoffs, `openScanQuota` bounds how much the account may scan
+  // today.
+  return handleHandoffRequest(request, await openScanQuota(request));
 }
 
 async function handleHandoffRequest(

@@ -149,6 +149,12 @@ export type {
 } from "./domain/decision-advice";
 export { NullDecisionAdapter } from "./infrastructure/adapters/null-decision.adapter";
 export { GenerateSuggestionUseCase } from "./application/use-cases/generate-suggestion.use-case";
+export {
+  ProposeArchitectureChangeUseCase,
+  type ProposeArchitectureChangeInput,
+  type ArchitectureChangeProposal,
+  type ArchitectureChangeFailure,
+} from "./application/use-cases/architecture-change/propose-architecture-change.use-case";
 export { HandleServerChatUseCase } from "./application/use-cases/index";
 export { ModifyArchitectureUseCase } from "./application/use-cases/modify-architecture.use-case";
 export type { ModifyArchitectureDeps } from "./application/use-cases/modify-architecture.use-case";
@@ -209,6 +215,10 @@ export type {
 // Infrastructure exports
 export { ServerLLMAdapter } from "./infrastructure/adapters/server-llm.adapter";
 export { OpenAICompatibleAdapter } from "./infrastructure/adapters/openai-compatible.adapter";
+export {
+  providerStatusMessage,
+  providerThrownError,
+} from "./infrastructure/adapters/provider-error-message";
 export {
   InMemoryNLParserAdapter,
   InMemoryPromptCompilerAdapter,

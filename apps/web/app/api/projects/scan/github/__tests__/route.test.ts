@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { ANON_SESSION_COOKIE } from "../../../../../../lib/anon-session";
-import { getQuotaStore, QUOTA_LIMITS } from "../../../../../../lib/quota-store";
+import { TEST_SUB_COOKIE } from "../../../../../../test-support/signed-in";
+import {
+  getQuotaStore,
+  DEFAULT_USER_LIMITS,
+} from "../../../../../../lib/quota-store";
 import { GITHUB_SCAN_ENV_VAR } from "@/lib/project-scan/clone";
 import {
   MAX_SCAN_LAYOUT_EXCERPT_CHARS,
@@ -19,6 +22,11 @@ import { isProjectScanResponse } from "../../../../../../features/brownfield/Sca
 /* Doubles                                                             */
 /* ------------------------------------------------------------------ */
 
+vi.mock(
+  "next-auth/jwt",
+  async () =>
+    (await import("../../../../../../test-support/signed-in")).signedInJwt,
+);
 const cloneRepository = vi.hoisted(() => vi.fn());
 const preflightRepository = vi.hoisted(() => vi.fn());
 const cleanup = vi.hoisted(() => vi.fn(async () => {}));
@@ -115,7 +123,7 @@ function postJson(
   headers.set("host", new URL(ORIGIN).host);
   headers.set("origin", options.origin ?? ORIGIN);
   if (options.sid) {
-    headers.set("cookie", `${ANON_SESSION_COOKIE}=${options.sid}`);
+    headers.set("cookie", `${TEST_SUB_COOKIE}=${options.sid}`);
   }
   const request = new NextRequest(`${ORIGIN}/api/projects/scan/github`, {
     method: "POST",
@@ -325,23 +333,26 @@ describe("preflight and quota", () => {
     });
     await postJson(VALID_BODY, { sid });
     const store = getQuotaStore();
-    assert.equal(store.peek(sid, "scan").remaining, QUOTA_LIMITS.scan);
+    assert.equal(
+      store.peek(`user:${sid}`, "scan").remaining,
+      DEFAULT_USER_LIMITS.scan,
+    );
   });
 
   it("charges exactly one scan for a run that reaches the clone", async () => {
     const sid = freshSid();
     const store = getQuotaStore();
-    const before = store.peek(sid, "scan").remaining;
+    const before = store.peek(`user:${sid}`, "scan").remaining;
     const response = await postJson(VALID_BODY, { sid });
     await response.text();
-    assert.equal(store.peek(sid, "scan").remaining, before - 1);
+    assert.equal(store.peek(`user:${sid}`, "scan").remaining, before - 1);
   });
 
   it("emits quota_exhausted once the daily budget is spent", async () => {
     const sid = freshSid();
     const store = getQuotaStore();
-    for (let index = 0; index < QUOTA_LIMITS.scan; index += 1) {
-      store.consume(sid, "scan");
+    for (let index = 0; index < DEFAULT_USER_LIMITS.scan; index += 1) {
+      store.consume(`user:${sid}`, "scan");
     }
     const response = await postJson(VALID_BODY, { sid });
     assert.equal(response.status, 429);

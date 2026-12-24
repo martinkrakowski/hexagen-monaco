@@ -24,6 +24,11 @@
       "source": "./src/domain/utils/manifest-dialect.ts",
       "default": "./dist/domain/utils/manifest-dialect.js"
     },
+    "./structured-config-limits": {
+      "types": "./dist/application/use-cases/staged-generation/structured-config/limits.d.ts",
+      "source": "./src/application/use-cases/staged-generation/structured-config/limits.ts",
+      "default": "./dist/application/use-cases/staged-generation/structured-config/limits.js"
+    },
     "./server": {
       "types": "./dist/server.d.ts",
       "source": "./src/server.ts",

@@ -7,6 +7,7 @@ import {
   guardOpenFileContentSize,
   readJsonBody,
 } from "../../request-guards";
+import { enforceDailyQuota } from "../../../../lib/enforce-quota";
 import type { AISuggestion, SuggestionPort } from "../ports";
 
 /**
@@ -56,6 +57,10 @@ export async function handleGovernanceSuggestions(
     // size and reject a non-string before it reaches the prompt.
     const openFileTooLarge = guardOpenFileContentSize(openFileContent);
     if (openFileTooLarge) return openFileTooLarge;
+
+    // A suggestion request is a model call: it counts as one chat message.
+    const quota = await enforceDailyQuota(request, "chat");
+    if (!quota.ok) return quota.response;
 
     const outcome = await deps.suggestions.suggest({
       manifestYaml,

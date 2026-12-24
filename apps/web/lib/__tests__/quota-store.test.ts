@@ -1,9 +1,9 @@
-import { describe, it } from "vitest";
+import { afterEach, describe, it, vi } from "vitest";
 import assert from "node:assert";
 import {
   createQuotaStore,
-  fullQuotaSnapshot,
-  QUOTA_LIMITS,
+  DEFAULT_USER_LIMITS,
+  quotaDbPath,
 } from "../quota-store";
 
 describe("quota-store", () => {
@@ -12,31 +12,31 @@ describe("quota-store", () => {
     const r = store.consume("s1", "generation");
     assert.strictEqual(r.allowed, true);
     assert.strictEqual(r.used, 1);
-    assert.strictEqual(r.limit, QUOTA_LIMITS.generation);
-    assert.strictEqual(r.remaining, QUOTA_LIMITS.generation - 1);
+    assert.strictEqual(r.limit, DEFAULT_USER_LIMITS.generation);
+    assert.strictEqual(r.remaining, DEFAULT_USER_LIMITS.generation - 1);
     store.close();
   });
 
   it("denies once the daily cap is reached, without over-counting", () => {
     const store = createQuotaStore(":memory:");
-    for (let i = 0; i < QUOTA_LIMITS.generation; i++) {
+    for (let i = 0; i < DEFAULT_USER_LIMITS.generation; i++) {
       assert.strictEqual(store.consume("s", "generation").allowed, true);
     }
     const over = store.consume("s", "generation");
     assert.strictEqual(over.allowed, false);
     assert.strictEqual(over.remaining, 0);
-    assert.strictEqual(over.used, QUOTA_LIMITS.generation); // capped, not limit+1
+    assert.strictEqual(over.used, DEFAULT_USER_LIMITS.generation); // capped, not limit+1
     // A second over-limit call stays denied and still doesn't count up.
     assert.strictEqual(
       store.consume("s", "generation").used,
-      QUOTA_LIMITS.generation,
+      DEFAULT_USER_LIMITS.generation,
     );
     store.close();
   });
 
   it("tracks kinds independently (generation cap doesn't touch chat)", () => {
     const store = createQuotaStore(":memory:");
-    for (let i = 0; i < QUOTA_LIMITS.generation; i++) {
+    for (let i = 0; i < DEFAULT_USER_LIMITS.generation; i++) {
       store.consume("s", "generation");
     }
     assert.strictEqual(store.consume("s", "generation").allowed, false);
@@ -46,7 +46,7 @@ describe("quota-store", () => {
 
   it("tracks sessions independently", () => {
     const store = createQuotaStore(":memory:");
-    for (let i = 0; i < QUOTA_LIMITS.generation; i++) {
+    for (let i = 0; i < DEFAULT_USER_LIMITS.generation; i++) {
       store.consume("a", "generation");
     }
     assert.strictEqual(store.consume("a", "generation").allowed, false);
@@ -57,7 +57,7 @@ describe("quota-store", () => {
   it("resets across a UTC-midnight day rollover", () => {
     const store = createQuotaStore(":memory:");
     const lateJun14 = Date.UTC(2026, 5, 14, 23, 0); // 23:00 UTC
-    for (let i = 0; i < QUOTA_LIMITS.chat; i++) {
+    for (let i = 0; i < DEFAULT_USER_LIMITS.chat; i++) {
       store.consume("s", "chat", lateJun14);
     }
     assert.strictEqual(store.consume("s", "chat", lateJun14).allowed, false);
@@ -85,19 +85,22 @@ describe("quota-store", () => {
 
     const snap = store.snapshot("s");
     assert.strictEqual(snap.generation.used, 1);
-    assert.strictEqual(snap.generation.remaining, QUOTA_LIMITS.generation - 1);
+    assert.strictEqual(
+      snap.generation.remaining,
+      DEFAULT_USER_LIMITS.generation - 1,
+    );
     assert.strictEqual(snap.chat.used, 0);
     store.close();
   });
 
   it("meters the scan kind independently of generation and chat", () => {
     const store = createQuotaStore(":memory:");
-    for (let i = 0; i < QUOTA_LIMITS.scan; i++) {
+    for (let i = 0; i < DEFAULT_USER_LIMITS.scan; i++) {
       assert.strictEqual(store.consume("s", "scan").allowed, true);
     }
     const over = store.consume("s", "scan");
     assert.strictEqual(over.allowed, false);
-    assert.strictEqual(over.used, QUOTA_LIMITS.scan); // capped, not limit+1
+    assert.strictEqual(over.used, DEFAULT_USER_LIMITS.scan); // capped, not limit+1
 
     // A spent scan budget must not touch the LLM budgets, or vice versa.
     assert.strictEqual(store.consume("s", "generation").allowed, true);
@@ -105,29 +108,43 @@ describe("quota-store", () => {
     store.close();
   });
 
-  // Guards the `KINDS = Object.keys(QUOTA_LIMITS)` derivation: a hand-listed
+  // Guards the `KINDS = Object.keys(DEFAULT_USER_LIMITS)` derivation: a hand-listed
   // array silently drops a newly added kind from both snapshot helpers.
-  it("snapshot includes every kind in QUOTA_LIMITS, including scan", () => {
+  it("snapshot includes every kind in DEFAULT_USER_LIMITS, including scan", () => {
     const store = createQuotaStore(":memory:");
     store.consume("s", "scan");
     const snap = store.snapshot("s");
     assert.deepStrictEqual(
       Object.keys(snap).sort(),
-      Object.keys(QUOTA_LIMITS).sort(),
+      Object.keys(DEFAULT_USER_LIMITS).sort(),
     );
     assert.strictEqual(snap.scan.used, 1);
-    assert.strictEqual(snap.scan.limit, QUOTA_LIMITS.scan);
-    assert.strictEqual(snap.scan.remaining, QUOTA_LIMITS.scan - 1);
+    assert.strictEqual(snap.scan.limit, DEFAULT_USER_LIMITS.scan);
+    assert.strictEqual(snap.scan.remaining, DEFAULT_USER_LIMITS.scan - 1);
     store.close();
   });
+});
 
-  it("fullQuotaSnapshot (the fail-open fallback) covers every kind too", () => {
-    const snap = fullQuotaSnapshot(Date.UTC(2026, 7, 20, 12, 0));
-    assert.deepStrictEqual(
-      Object.keys(snap).sort(),
-      Object.keys(QUOTA_LIMITS).sort(),
-    );
-    assert.strictEqual(snap.scan.allowed, true);
-    assert.strictEqual(snap.scan.remaining, QUOTA_LIMITS.scan);
+describe("quotaDbPath", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["", "  "])("treats QUOTA_DB_PATH=%j as unset", (value) => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("QUOTA_DB_PATH", value);
+    assert.strictEqual(quotaDbPath(), "/data/quota.db");
+  });
+});
+
+describe("refund", () => {
+  it("gives a counted request back, never below zero", () => {
+    const store = createQuotaStore(":memory:");
+    store.consume("a", "generation");
+    store.consume("b", "generation");
+    store.refund("a", "generation", { includeTotal: false });
+    store.refund("a", "generation", { includeTotal: true });
+    assert.strictEqual(store.peek("a", "generation").used, 0);
+    assert.strictEqual(store.peek("b", "generation").used, 1);
+    assert.strictEqual(store.peek("total", "generation").used, 1);
+    store.close();
   });
 });
