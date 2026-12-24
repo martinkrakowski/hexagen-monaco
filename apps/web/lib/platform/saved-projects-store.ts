@@ -1,5 +1,7 @@
 import type { PlatformDb } from "./db";
 import { revokeSharesForProject } from "./project-shares-store";
+import { appendAudit } from "./audit-log-store";
+import { projectRightsInTx } from "./project-access-tx";
 import type {
   PersistenceError,
   Result,
@@ -90,6 +92,12 @@ function parsePayload(row: ProjectRow): Result<SavedProject, PersistenceError> {
   }
 }
 
+/** How a guarded delete ended. */
+export type ProjectDeleteOutcome =
+  | { kind: "deleted" }
+  | { kind: "refused" }
+  | { kind: "missing" };
+
 export interface SavedProjectsStore extends SavedProjectsPersistencePort {
   /**
    * Insert one new project. `creatorUserId` is recorded as the project's
@@ -100,6 +108,28 @@ export interface SavedProjectsStore extends SavedProjectsPersistencePort {
     project: SavedProject,
     creatorUserId?: string,
   ): Promise<Result<SavedProject, PersistenceError>>;
+
+  /**
+   * The user recorded as this project's creator, from the `created_by`
+   * column and nowhere else. `null` when none is recorded or the project does
+   * not exist.
+   */
+  getCreator(id: string): Promise<string | null>;
+
+  /** Creator of every project of this owner, by project id. */
+  listCreators(): Promise<Map<string, string | null>>;
+
+  /**
+   * Delete one project for `actorUserId`, deciding in the same transaction
+   * that reads the row: the owner's own tenant may; an organisation member may
+   * when the permission table says so for the role and creator read right
+   * here. Writes the `project.delete` audit row and ends the project's shares
+   * in that transaction. A refusal changes nothing and writes nothing.
+   */
+  deleteProjectAs(
+    id: string,
+    actorUserId: string,
+  ): Promise<ProjectDeleteOutcome>;
 
   /**
    * Replace the whole list. Rows that already exist keep their stored
@@ -200,6 +230,8 @@ export function createSavedProjectsStore(
         AND (CAST(@expected_updated_at AS BIGINT) IS NULL OR updated_at = hx_ts(@expected_updated_at))
     RETURNING rev
   `;
+  const selectCreators =
+    "SELECT id, created_by FROM saved_projects WHERE owner_id = ?";
   const remove = "DELETE FROM saved_projects WHERE owner_id = ? AND id = ?";
   const clear = "DELETE FROM saved_projects WHERE owner_id = ?";
   const selectIds = "SELECT id FROM saved_projects WHERE owner_id = ?";
@@ -443,6 +475,40 @@ export function createSavedProjectsStore(
           ),
         };
       }
+    },
+
+    async getCreator(id) {
+      const row = await db.get<{ created_by: string | null }>(
+        "SELECT created_by FROM saved_projects WHERE owner_id = ? AND id = ?",
+        [ownerId, id],
+      );
+      return row?.created_by ?? null;
+    },
+
+    async listCreators() {
+      const rows = await db.all<{ id: string; created_by: string | null }>(
+        selectCreators,
+        [ownerId],
+      );
+      return new Map(rows.map((r) => [r.id, r.created_by]));
+    },
+
+    async deleteProjectAs(id, actorUserId) {
+      return db.transaction(async (tx): Promise<ProjectDeleteOutcome> => {
+        const rights = await projectRightsInTx(tx, ownerId, id, actorUserId);
+        if (!rights) return { kind: "missing" };
+        if (!rights.can.delete) return { kind: "refused" };
+        await revokeSharesForProject(tx, ownerId, id);
+        await tx.run(remove, [ownerId, id]);
+        await appendAudit(tx, {
+          actorId: actorUserId,
+          action: "project.delete",
+          subjectOwnerId: ownerId,
+          subjectId: id,
+          detail: { name: rights.name },
+        });
+        return { kind: "deleted" };
+      });
     },
 
     async deleteProjectRecord(id) {

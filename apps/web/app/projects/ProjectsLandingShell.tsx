@@ -34,8 +34,14 @@ function LoadingSkeleton() {
 
 export function ProjectsLandingShell() {
   const router = useRouter();
-  const { projects, isLoading, deleteProject, renameProject, refreshProjects } =
-    useSavedProjects();
+  const {
+    projects,
+    isLoading,
+    deleteProject,
+    renameProject,
+    refreshProjects,
+    canDeleteProject,
+  } = useSavedProjects();
   const { clearActiveWorkspace } = useActiveWorkspace();
 
   useEffect(() => {
@@ -97,6 +103,7 @@ export function ProjectsLandingShell() {
             projects={projects}
             onLoadProject={handleLoadProject}
             onDeleteProject={deleteProject}
+            canDeleteProject={canDeleteProject}
             onRenameProject={renameProject}
           />
           <BrowserProjectsDialog onCopied={() => void refreshProjects()} />

@@ -151,7 +151,10 @@ posixOnly("check-release-ref.sh", () => {
   });
 
   it("refuses a branch push", () => {
-    assert.equal(check(inMain, "push", "branch", "main").status, 1);
+    // Named like the version tag, so only the ref type can refuse it.
+    const result = check(inMain, "push", "branch", "v1.2.3");
+    assert.equal(result.status, 1);
+    assert.match(result.output, /got push on branch v1\.2\.3/);
   });
 
   it("lets a manual run build a branch outside main", () => {
@@ -417,6 +420,7 @@ posixOnly("publish-tarballs.mjs", () => {
     assert.equal(result.status, 0, result.output);
     assert.equal(result.published.length, 2);
     assert.ok(result.published[0].includes("monaco-sync-1.2.3.tgz"));
+    assert.ok(result.published[1].includes("monaco-arch-linter-1.2.3.tgz"));
     for (const line of result.published) {
       assert.ok(line.endsWith(flags("latest")), line);
     }
@@ -424,6 +428,7 @@ posixOnly("publish-tarballs.mjs", () => {
 
   it("publishes a pre-release under next", () => {
     const result = release("1.2.3-rc.0").publish({});
+    assert.equal(result.status, 0, result.output);
     assert.equal(result.published.length, 2, result.output);
     for (const line of result.published) {
       assert.ok(line.endsWith(flags("next")), line);
@@ -590,9 +595,14 @@ describe("publish.yml", () => {
 
   it("runs exactly these publish steps, in order", () => {
     const VERIFY = "Verify the downloaded files";
-    // The verify script itself is run by the tests above.
+    // The verify script is pinned too, comments aside.
+    const commands = (script = "") =>
+      script
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith("#"));
     const steps = jobs.publish.steps.map((s) =>
-      s.name === VERIFY ? { ...s, run: "" } : s,
+      s.name === VERIFY ? { ...s, run: commands(s.run) } : s,
     );
     assert.deepEqual(steps, [
       {
@@ -613,7 +623,23 @@ describe("publish.yml", () => {
         name: VERIFY,
         shell: "bash",
         env: { EXPECTED_SHA256: "${{ needs.build.outputs.sums_sha256 }}" },
-        run: "",
+        run: commands(String.raw`
+          cd "$RUNNER_TEMP/release"
+          if [[ -z "$EXPECTED_SHA256" ]] || ! echo "$EXPECTED_SHA256  SHA256SUMS" | sha256sum -c -; then
+            echo "::error::SHA256SUMS is not the file the build job hashed ('$EXPECTED_SHA256')"
+            exit 1
+          fi
+          sha256sum -c SHA256SUMS
+          grep -q '  publish-tarballs.mjs$' SHA256SUMS
+          for file in * .[!.]* ..?*; do
+            [[ -e "$file" || -L "$file" ]] || continue
+            [[ "$file" != *$'\n'* ]] || exit 1
+            if [[ "$file" != SHA256SUMS ]] && ! cut -c 67- SHA256SUMS | grep -qxF -- "$file"; then
+              echo "::error::Downloaded file is not listed in SHA256SUMS: $file"
+              exit 1
+            fi
+          done
+        `),
       },
       {
         name: "Publish",
@@ -692,6 +718,11 @@ describe("publish.yml", () => {
       assert.equal(setup?.["package-manager-cache"], false, job);
       assert.equal(setup?.cache, undefined, job);
     }
+    // An exact list, so a cache action in any form is refused.
+    assert.deepEqual(
+      jobs.build.steps.flatMap((s) => s.uses?.split("@")[0] ?? []),
+      ["actions/checkout", "actions/setup-node", "actions/upload-artifact"],
+    );
   });
 
   it("checks out and installs nothing in the publish job", () => {
@@ -705,6 +736,33 @@ describe("publish.yml", () => {
     for (const s of Object.values(jobs).flatMap((job) => job.steps)) {
       if (s.uses) assert.match(s.uses, /@[0-9a-f]{40}$/);
       assert.ok(!s.run?.includes("${{"), s.name);
+    }
+  });
+});
+
+describe("publish-files.json", () => {
+  it("names the two published packages and folders that exist", () => {
+    const list = JSON.parse(
+      fs.readFileSync(path.join(SCRIPTS, "publish-files.json"), "utf8"),
+    ) as Record<
+      string,
+      { declarationsOf?: string; copiesOf?: Record<string, string> }
+    >;
+    assert.deepEqual(Object.keys(list).sort(), [
+      "@hexagen-monaco/arch-linter",
+      "@hexagen-monaco/sync",
+    ]);
+    const folders = Object.values(list).flatMap((rule) => [
+      ...(rule.declarationsOf ? [rule.declarationsOf] : []),
+      ...Object.values(rule.copiesOf ?? {}),
+    ]);
+    assert.ok(folders.length > 0);
+    for (const folder of folders) {
+      assert.ok(!folder.endsWith("/"), `trailing slash: ${folder}`);
+      assert.ok(
+        fs.statSync(path.join(REPO_ROOT, folder)).isDirectory(),
+        folder,
+      );
     }
   });
 });

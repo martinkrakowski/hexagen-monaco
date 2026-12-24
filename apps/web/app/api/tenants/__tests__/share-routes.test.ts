@@ -459,7 +459,8 @@ describe("P-A4 — share and revoke", () => {
     await store.orgs.addMember(org.id, GRANTEE, "member");
     const orgProject = sample("ffffffff-ffff-4fff-8fff-ffffffffffff");
     assert.equal(
-      (await store.projectsFor(org.id).createProjectRecord(orgProject)).success,
+      (await store.projectsFor(org.id).createProjectRecord(orgProject, OWNER))
+        .success,
       true,
     );
 

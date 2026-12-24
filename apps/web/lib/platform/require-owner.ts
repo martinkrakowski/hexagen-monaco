@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import type { OrgRole } from "./orgs-store";
+import { projectCan, type ProjectCan } from "./project-access";
 import type { GranteeIdentity, ShareRole } from "./project-shares-store";
 import { getPlatformStore } from "./store";
 
@@ -121,7 +122,14 @@ export async function requireTenant(
 export type ProjectRole = "owner" | "write" | "read";
 
 export type ProjectAccessResolution =
-  | { ok: true; role: ProjectRole; ownerId: string; actorUserId: string }
+  | {
+      ok: true;
+      /** For display only. What the caller may DO is `can`. */
+      role: ProjectRole;
+      can: ProjectCan;
+      ownerId: string;
+      actorUserId: string;
+    }
   | { ok: false; response: NextResponse };
 
 /** The two lookups access resolution needs, injectable for tests. */
@@ -134,6 +142,8 @@ export interface ProjectAccessReaders {
     projectId: string,
     identity: GranteeIdentity,
   ): Promise<ShareRole | null>;
+  /** `saved_projects.created_by` of the project, null when none is recorded. */
+  projectCreator(ownerId: string, projectId: string): Promise<string | null>;
 }
 
 /**
@@ -177,19 +187,38 @@ export async function resolveProjectAccess(
   }
 
   if (tenant === actorUserId) {
-    return { ok: true, role: "owner", ownerId: tenant, actorUserId };
+    return {
+      ok: true,
+      role: "owner",
+      can: projectCan({ kind: "personal-owner" }),
+      ownerId: tenant,
+      actorUserId,
+    };
   }
 
-  // An org tenant: membership makes the caller an owner of its projects. Org
-  // ROLE (owner vs member) gates org administration, not project data — H1.3
-  // gives members full project read/write inside their org.
+  // An org tenant: a current member opens and edits every project of the org;
+  // what else they may do depends on their org role and on whether they
+  // created the project (`projectCan`). The creator is read from the
+  // `created_by` column only.
   // Resolved AFTER the 401 and the personal-tenant short-circuit: a default
   // parameter evaluates at call time, which opened the platform store for
   // every request, including unauthenticated ones (review flag on #652).
   const r = readers ?? defaultProjectAccessReaders();
   const orgRole = await r.memberRole(tenant, actorUserId);
   if (orgRole) {
-    return { ok: true, role: "owner", ownerId: tenant, actorUserId };
+    const creatorId = await r.projectCreator(tenant, project);
+    return {
+      ok: true,
+      role: "owner",
+      can: projectCan({
+        kind: "org-member",
+        orgRole,
+        actorId: actorUserId,
+        creatorId,
+      }),
+      ownerId: tenant,
+      actorUserId,
+    };
   }
 
   const [orgIds, teamIds] = await Promise.all([
@@ -202,7 +231,13 @@ export async function resolveProjectAccess(
     teamIds,
   });
   if (granted) {
-    return { ok: true, role: granted, ownerId: tenant, actorUserId };
+    return {
+      ok: true,
+      role: granted,
+      can: projectCan({ kind: "grant", role: granted }),
+      ownerId: tenant,
+      actorUserId,
+    };
   }
 
   return { ok: false, response: projectForbidden() };
@@ -216,6 +251,8 @@ function defaultProjectAccessReaders(): ProjectAccessReaders {
     listTeamIdsForUser: (userId) => store.teams.listTeamIdsForUser(userId),
     accessFor: (ownerId, projectId, identity) =>
       store.shares.accessFor(ownerId, projectId, identity),
+    projectCreator: (ownerId, projectId) =>
+      store.projectsFor(ownerId).getCreator(projectId),
   };
 }
 

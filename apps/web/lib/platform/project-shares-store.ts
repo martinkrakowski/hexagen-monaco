@@ -1,5 +1,6 @@
 import type { PlatformDb, PlatformDbSession } from "./db";
 import { appendAudit } from "./audit-log-store";
+import { projectRightsInTx } from "./project-access-tx";
 
 /**
  * Grants on a project (P-A3).
@@ -111,6 +112,19 @@ export interface GranteeIdentity {
 /** Actor for an audited grant/revoke. When omitted, no audit row is written. */
 export interface ShareAuditActor {
   readonly actorId: string;
+  /**
+   * When set, the write also checks, inside its own transaction, that the
+   * actor holds this right on the project right now.
+   */
+  readonly requires?: "share" | "revokeShare";
+}
+
+/** The actor no longer holds the right the write needs. */
+export class ShareNotPermittedError extends Error {
+  constructor() {
+    super("the actor may not change the shares of this project");
+    this.name = "ShareNotPermittedError";
+  }
 }
 
 /** A grant was asked for on a project that does not exist (any more). */
@@ -321,6 +335,21 @@ export function createProjectSharesRepository(
   const projectExists =
     "SELECT 1 AS ok FROM saved_projects WHERE owner_id = ? AND id = ?";
 
+  const requireRight = async (
+    tx: PlatformDbSession,
+    input: { ownerId: string; projectId: string },
+    actorId: string,
+    right: "share" | "revokeShare",
+  ): Promise<void> => {
+    const rights = await projectRightsInTx(
+      tx,
+      input.ownerId,
+      input.projectId,
+      actorId,
+    );
+    if (!rights || !rights.can[right]) throw new ShareNotPermittedError();
+  };
+
   const grantAudited = (
     input: {
       ownerId: string;
@@ -331,6 +360,7 @@ export function createProjectSharesRepository(
       grantedBy: string;
     },
     actorId: string,
+    requires?: "share" | "revokeShare",
   ): Promise<void> =>
     db.transaction(async (tx) => {
       // "The project exists" and "the grant is written" are decided together.
@@ -350,6 +380,7 @@ export function createProjectSharesRepository(
       if (!project) {
         throw new ShareProjectNotFoundError(input.ownerId, input.projectId);
       }
+      if (requires) await requireRight(tx, input, actorId, requires);
       await grantNow(tx, input);
       await appendAudit(tx, {
         actorId,
@@ -369,8 +400,10 @@ export function createProjectSharesRepository(
       granteeId: string;
     },
     actorId: string,
+    requires?: "share" | "revokeShare",
   ): Promise<number> =>
     db.transaction(async (tx) => {
+      if (requires) await requireRight(tx, input, actorId, requires);
       const changes = await revokeNow(tx, input);
       if (changes > 0)
         await appendAudit(tx, {
@@ -386,12 +419,12 @@ export function createProjectSharesRepository(
 
   return {
     async grant(input, actor) {
-      if (actor) await grantAudited(input, actor.actorId);
+      if (actor) await grantAudited(input, actor.actorId, actor.requires);
       else await grantNow(db, input);
     },
 
     async revoke(input, actor) {
-      if (actor) await revokeAudited(input, actor.actorId);
+      if (actor) await revokeAudited(input, actor.actorId, actor.requires);
       else await revokeNow(db, input);
     },
 

@@ -37,7 +37,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createFixture, removeFixture } from "./fixture-factory.js";
 import { pathExists } from "./fs-helpers.js";
 
@@ -239,6 +239,34 @@ export async function createPublishedLayoutFixture(
     sh: `#!/bin/sh\nexec "${process.execPath}" "${LINTER_DIST}" "$@"\n`,
     cmd: `@echo off\r\n"${process.execPath}" "${LINTER_DIST}" %*\r\n`,
   });
+
+  // The production resolver starts the linter without a shell, and a Windows
+  // `.cmd` shim cannot start that way: it finds the installed package and runs
+  // its `.js` bin through the current Node. Mirror a real install by declaring
+  // the package, whose `bin` points at the built linter.
+  const linterPkgDir = path.join(
+    root,
+    "node_modules",
+    "@hexagen-monaco",
+    "arch-linter",
+  );
+  await fs.mkdir(linterPkgDir, { recursive: true });
+  // `bin` stays inside the package (a relative path to the repo can leave the
+  // drive on Windows); the stub hands over to the built linter by file URL.
+  await fs.writeFile(
+    path.join(linterPkgDir, "package.json"),
+    JSON.stringify({
+      name: "@hexagen-monaco/arch-linter",
+      version: "0.0.0-contract",
+      bin: { "hexagen-lint": "bin.cjs" },
+    }) + "\n",
+    "utf8",
+  );
+  await fs.writeFile(
+    path.join(linterPkgDir, "bin.cjs"),
+    `import(${JSON.stringify(pathToFileURL(LINTER_DIST).href)});\n`,
+    "utf8",
+  );
 
   return { root, cli: path.join(pkgDir, "dist", "cli.js"), lintBin };
 }
