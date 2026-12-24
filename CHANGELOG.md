@@ -52,6 +52,8 @@ Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5
 
 **Ontology output: names fit PostgreSQL.** A foreign key name over 63 bytes is shortened in `schema.ts` and in the migration, and an enum type name over 63 bytes in `schema.ts`, so that PostgreSQL stores each name as written. A database that holds a cut name needs a one-time rename; see the sync README.
 
+**New: `hexagen ontology push`.** It applies the generated schema and the policies of `rls.sql` to a database in one transaction and commits only when the check of the database passes. Without `--apply` it prints the plan and changes nothing. It refuses data loss, `TRUNCATE` and every statement of a kind it does not list, asks no question, and takes the database address from the environment only. It uses the `drizzle-kit`, `drizzle-orm` and `pg` of the project.
+
 **Ontology output: a check of the database.** `generate` also writes `verify.ts`. Its `assertDatabaseReady` compares a database with the generated schema and `rls.sql` through the system catalogs, and throws with the table and object that differ. An application has to call it before it answers requests.
 
 **Ontology migrations: identity keys get a unique index.** A table created by a new migration has the index `schema.ts` declares, with the same name and columns, in place of a unique constraint. A migration leaves the constraint of an existing table in place; a push replaces it with the index. `ON CONFLICT (columns)` works with both. `ON CONFLICT ON CONSTRAINT <name>` does not work on a new table.

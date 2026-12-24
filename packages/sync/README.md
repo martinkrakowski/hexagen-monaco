@@ -133,15 +133,106 @@ Links within one tenant:
   field applies.
   On a schema of an earlier state plus `rls.sql`, the next migration from
   `drizzle-kit generate` fails with error 42710, because the policy already
-  exists.
+  exists: remove the `CREATE POLICY` lines of that migration. `ontology push`
+  upgrades such a database when its tables are empty. With
+  rows, `ontology push` refuses when its role sees them, as a superuser does;
+  run by the owner of the tables after `rls.sql`, whose forced policies show it
+  no row, it upgrades them and checks the new keys against every row.
 
-Applying the policies:
+Applying the schema and the policies:
 
-- The policies are complete only after `rls.sql` has run. Run it directly after
-  every `drizzle-kit push` and every migration, in the same step and before the
-  application uses the database.
-- Run it after every change of the ontology, also one that changes no table,
-  such as of a role.
+```bash
+DATABASE_URL=… npx hexagen ontology push           # print the plan, change nothing
+DATABASE_URL=… npx hexagen ontology push --apply   # run it
+```
+
+Use this in place of `drizzle-kit push`. In one transaction it runs the planned
+schema statements and the statements of `rls.sql`, checks the database as
+`assertDatabaseReady` does, and commits only when the check finds nothing. A
+failure leaves the database as it was.
+
+- The address is read from the variable `--url-env` names (default
+  `DATABASE_URL`). It is not taken as an argument and not printed, and neither is
+  the message of a server error: you see its code, table and constraint. An
+  exception is a query `drizzle-kit` makes for one table that fails, or a
+  connection lost during it: Node then prints that error with its stack trace,
+  the exit code is `1` and the database is unchanged.
+- It uses the project's `drizzle-kit` 0.31.11, `drizzle-orm` 0.45.4 and `pg` 8,
+  and refuses other versions. It writes to schema `public`, and needs the
+  generated files to match the source.
+- It runs only these: new enum types, tables, columns, unique constraints and
+  indexes, foreign keys without an action, `SET NOT NULL`, enabling row level
+  security, and the generated policies. Everything else refuses the whole plan: any drop of a
+  column, constraint, index, type, sequence or table, a change of a type, a new
+  enum value, `TRUNCATE`, and a plan that reports data loss. There is no flag
+  that overrides this. Never run a refused `TRUNCATE` by hand. For other changes
+  see the list below.
+- So an object of your own on a generated table makes every push refuse: a
+  policy, an index, a check, unique or foreign key constraint, a column, also a
+  `serial` or identity one, and a column default. So does an enum type or
+  sequence in `public` that the schema does not describe, such as that of a
+  `serial` column of a table of yours. Your other tables and views, and your
+  triggers, grants and comments, are left alone.
+- It fills in no value. Where a column has to be `NOT NULL`, such as a link
+  added by a migration, and rows have no value, it names the table and column
+  and stops: set the values, then run it again.
+- It asks no question. Where `drizzle-kit` would ask one, about rows in a table
+  that gets a unique constraint, about a rename or about an enum type of your
+  own, it refuses. A dry run runs
+  no statement, so it can exit 0 where `--apply` stops on a missing value.
+- Each run locks every generated table `ACCESS EXCLUSIVE` until the commit, for
+  the policies. A lock not granted within 5 seconds or a statement that runs
+  longer than 5 minutes ends the run, and a second run at the same time is
+  refused.
+- It runs the generated `schema.ts` and `verify.ts` of your project, so treat
+  them as code of yours.
+- It may connect as the owner or a superuser. The application must not: see the
+  check below. It grants nothing, so give the application's role its rights
+  yourself.
+- Before it adds anything it switches `FORCE ROW LEVEL SECURITY` off for the
+  generated tables, inside the transaction, and the policy statements switch it
+  on again. A new key is therefore checked against every row, also when the owner of
+  the tables runs the push.
+- It checks the settings of its own connection. A default for a setting the
+  policies read, such as `app.tenant_id` or `app.role`, on its role, on the
+  database or in its address refuses the push. A default on another role, such
+  as the application's, is not seen when the push connects as a different one;
+  the application's own check at start catches it.
+- Exit codes: `0` done or planned, `1` refused or rolled back, `2` could not
+  start or connect.
+
+A change that a push refuses is made by hand, then pushed again:
+
+- A renamed property:
+  `ALTER TABLE "<table>" RENAME COLUMN "<old>" TO "<new>";`, and for an enum
+  property also `ALTER TYPE "<table>_<old>_enum" RENAME TO "<table>_<new>_enum";`
+- A removed property, whose values are lost:
+  `ALTER TABLE "<table>" DROP COLUMN "<column>";`. For an enum property the next
+  push then refuses a `DROP TYPE`: run that statement as it prints it, and push
+  again.
+- A new enum value: run the `ALTER TYPE ... ADD VALUE` line exactly as the
+  refusal prints it, with its `BEFORE`; the place cannot be changed later.
+- Changed identity keys: `DROP INDEX "<old index>";`, which the refusal names.
+- A new property of a table with rows:
+  `ALTER TABLE "<table>" ADD COLUMN "<column>" <type>;` without `NOT NULL`, then
+  set a value in every row as a role that sees every row (a superuser or
+  `BYPASSRLS`). Create a new enum type first.
+- A new link on a table with rows: add only the link column in the same way,
+  never its `_ref` column. For a link to a new entity, push the entity first,
+  add its rows, and only then add the link.
+- An enum type of your own in `public`:
+  `ALTER TYPE "<type>" SET SCHEMA <another schema>;`
+- A renamed entity: no short route is known.
+
+Apply the schema with `hexagen ontology push --apply`, after every change of the
+ontology, also one that changes only a role. Do not run a plain
+`drizzle-kit push`, least of all on a database with policies of your own. If one
+has run, run `rls.sql` before the application uses the database. Without this
+command, use `drizzle-kit generate` and `migrate`:
+
+- Run `rls.sql` after each migration, and after a change of the ontology that
+  makes none, such as of a role, in the same step and before the application
+  uses the database.
 - Connect the application as a role that does not own the tables.
 - `schema.ts` declares the same policies. It is not a substitute for `rls.sql`,
   which holds their conditions and sets `FORCE ROW LEVEL SECURITY`.
@@ -149,9 +240,14 @@ Applying the policies:
   run it outside any other. It replaces the policies it creates and leaves other
   policies in place. With psql, use `psql -v ON_ERROR_STOP=1 -f rls.sql`, so
   that a script notices an error.
-- Do not run `drizzle-kit push` on a database with policies of your own that
-  `schema.ts` does not declare.
-- For a database with data in it, use `drizzle-kit generate` and `migrate`.
+- After a link is added, `drizzle-kit generate` writes the line that adds
+  `<column>_ref` before the one that adds its link column, and `migrate` fails
+  with error 42703. Move the `_ref` line below its link column.
+- `validated` on a foreign key shows that the key was checked, not that its role
+  saw every row. While `FORCE` is set, a key added by the owner of the tables is
+  checked against the rows the owner sees, also in `drizzle-kit migrate` after
+  `rls.sql`. Run a migration that adds keys as a superuser or a role with
+  `BYPASSRLS`.
 - When a driver sends `rls.sql` and it fails, the connection stays in the
   aborted transaction until `ROLLBACK`, which matters for a pooled client.
 - `rls.sql` does not touch tables that left the ontology; their policies stay
@@ -160,10 +256,11 @@ Applying the policies:
   A superuser and a role with `BYPASSRLS` are never held by policies.
 - PostgreSQL keeps at most 63 bytes of a name. A longer name of a foreign key or
   an enum type is shortened in `schema.ts`. In a database that holds such a name
-  cut by PostgreSQL, rename it once, to the name `schema.ts` declares, before
-  the next push:
+  cut by PostgreSQL, or the name PostgreSQL chose (`…_fkey`), rename it once, to
+  the name `schema.ts` declares, before the next push:
   `ALTER TABLE "<table>" RENAME CONSTRAINT "<stored>" TO "<name>";` or
   `ALTER TYPE "<stored>" RENAME TO "<name>";`.
+  `ontology push` refuses until the rename is done.
 
 Checking the database before the application starts:
 
