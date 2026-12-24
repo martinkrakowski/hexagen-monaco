@@ -9,10 +9,16 @@ const FIXED_CONFIG = [
   "log.showSignature=false",
 ];
 
-function git(root: string, args: string[]): string | null {
+/** Git's output, or `null` on any failure. Arguments are never a shell text. */
+export function git(
+  root: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): string | null {
   try {
     return execFileSync("git", [...FIXED_CONFIG, ...args], {
       cwd: root,
+      env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       // Past Node's 1 MiB default an `execFileSync` call throws, and `show`
