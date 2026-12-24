@@ -50,6 +50,8 @@ Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5
 
 **Ontology output: `schema.ts` declares the row-level policies.** `rls.sql` is still required after every change of the ontology. Run it after every push or migration, before the application uses the database.
 
+**Ontology output: a check of the database.** `generate` also writes `verify.ts`. Its `assertDatabaseReady` compares a database with the generated schema and `rls.sql` through the system catalogs, and throws with the table and object that differ. An application has to call it before it answers requests.
+
 **Ontology migrations: identity keys get a unique index.** A table created by a new migration has the index `schema.ts` declares, with the same name and columns, in place of a unique constraint. A migration leaves the constraint of an existing table in place; a push replaces it with the index. `ON CONFLICT (columns)` works with both. `ON CONFLICT ON CONSTRAINT <name>` does not work on a new table.
 
 Web app: a project can be saved as a copy.

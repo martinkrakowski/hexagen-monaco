@@ -32,6 +32,7 @@ describe("emitOntologyFromDisk", () => {
       "contracts.ts",
       "rls.sql",
       "schema.ts",
+      "verify.ts",
     ]);
     for (const file of emitted.value) {
       await writeFile(path.join(dir, file.path), file.content);

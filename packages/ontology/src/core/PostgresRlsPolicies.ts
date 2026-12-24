@@ -52,6 +52,8 @@ export interface PostgresRlsPolicy {
   readonly for: "all" | "select";
   readonly using: string;
   readonly withCheck?: string;
+  /** `using`, and `withCheck`, as PostgreSQL prints it back from its catalog. */
+  readonly printed: string;
 }
 
 /** A table and its policies, in the order they are created. */
@@ -730,6 +732,17 @@ function planRls(
   const tenantSetting = `NULLIF(current_setting('${tenantClaim}', true), '')::uuid`;
   const tenantRow = `tenant_id = ${tenantSetting}`;
   const roleSetting = `current_setting('${roleClaim}', true)`;
+  // The printed forms are those of PostgreSQL 16, 17 and 18 with
+  // search_path = pg_catalog; the check of a database compares with them.
+  const printedTenantRow = `(tenant_id = (NULLIF(current_setting('${tenantClaim}'::text, true), ''::text))::uuid)`;
+  const printedRoles = (roles: readonly string[]) => {
+    if (roles.length === 0) return "false";
+    const setting = `current_setting('${roleClaim}'::text, true)`;
+    const literals = roles.map((role) => `'${role}'::text`);
+    return literals.length === 1
+      ? `(${setting} = ${literals[0]})`
+      : `(${setting} = ANY (ARRAY[${literals.join(", ")}]))`;
+  };
   return plans.map((plan) => {
     // No common reader: the role policy grants nothing (`IN ()` is not SQL).
     const readable =
@@ -747,12 +760,14 @@ function planRls(
           for: "all",
           using: tenantRow,
           withCheck: tenantRow,
+          printed: printedTenantRow,
         },
         {
           name: `${plan.tableId}${POLICY_ROLE_SUFFIX}`,
           as: "permissive",
           for: "select",
           using: readable,
+          printed: printedRoles(plan.roles),
         },
       ],
     };

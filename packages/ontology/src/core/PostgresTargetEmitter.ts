@@ -18,6 +18,12 @@ import {
   type PostgresRlsTable,
 } from "./PostgresRlsPolicies.js";
 import { linkTableFor } from "./LinkTables.js";
+import {
+  renderDatabaseCheck,
+  type ExpectedColumn,
+  type ExpectedKey,
+  type ExpectedTable,
+} from "./DatabaseCheck.js";
 import { uniqueIndexName } from "./UniqueIndexNames.js";
 import {
   TENANT_REF_COLUMN,
@@ -855,6 +861,122 @@ function renderSchema(
   return `${header}\n\n${[...enumBlocks, ...tableBlocks].join("\n\n")}\n`;
 }
 
+// ---------------------------------------------------------------------------
+// Rendering — verify.ts (what the database must hold)
+// ---------------------------------------------------------------------------
+
+/** The catalog's type name for the column of an id of this type. */
+function idColumnType(plan: TablePlan | undefined): ExpectedColumn["type"] {
+  const type = plan?.entity.properties["id"]?.type;
+  return type === "string" ? "text" : type === "boolean" ? "boolean" : "uuid";
+}
+
+/** A reference column, its expression as PostgreSQL prints it back. */
+function expectedReference(
+  column: string,
+  source: string,
+  type: ExpectedColumn["type"],
+): ExpectedColumn {
+  // PostgreSQL drops the cast of a text value to text.
+  const value = type === "text" ? source : `(${source})::text`;
+  return {
+    name: column,
+    type: "text",
+    expression: `(((tenant_id)::text || ':'::text) || ${value})`,
+  };
+}
+
+/** The columns and both keys of one link column. */
+function expectedLink(
+  tableId: string,
+  column: string,
+  target: TablePlan,
+): { columns: ExpectedColumn[]; keys: ExpectedKey[] } {
+  const type = idColumnType(target);
+  const reference = referenceColumnName(column);
+  return {
+    columns: [
+      { name: column, type },
+      expectedReference(reference, column, type),
+    ],
+    keys: [
+      { column, target: target.tableId, references: "id" },
+      {
+        name: referenceForeignKeyName(tableId, column),
+        column: reference,
+        target: target.tableId,
+        references: TENANT_REF_COLUMN,
+      },
+    ],
+  };
+}
+
+/** What the database holds for every table of the schema, in its order. */
+function expectedTables(
+  plans: readonly TablePlan[],
+  rlsTables: readonly PostgresRlsTable[],
+): ExpectedTable[] {
+  const table = (
+    name: string,
+    own: readonly ExpectedColumn[],
+    links: readonly (readonly [string, string])[],
+    tenantKey?: string,
+  ): ExpectedTable => {
+    const linked = links.map(([column, targetTableId]) =>
+      expectedLink(
+        name,
+        column,
+        plans.find((p) => p.tableId === targetTableId)!,
+      ),
+    );
+    const planned = rlsTables.find((t) => t.tableId === name)!;
+    return {
+      name,
+      columns: [
+        { name: "tenant_id", type: "uuid" },
+        ...own,
+        ...linked.flatMap((link) => link.columns),
+      ],
+      tenantKey,
+      keys: linked.flatMap((link) => link.keys),
+      policies: planned.policies.map((policy) => ({
+        name: policy.name,
+        permissive: policy.as === "permissive",
+        command: policy.for === "all" ? "*" : "r",
+        using: policy.printed,
+        check: policy.withCheck === undefined ? null : policy.printed,
+      })),
+    };
+  };
+  return [
+    ...plans.map((plan) =>
+      table(
+        plan.tableId,
+        [
+          { name: "id", type: idColumnType(plan) },
+          expectedReference(TENANT_REF_COLUMN, "id", idColumnType(plan)),
+        ],
+        plan.foreignKeys.map(
+          (fk) => [fk.columnName, fk.targetTableId] as const,
+        ),
+        tenantRefKeyName(plan.tableId),
+      ),
+    ),
+    ...plans.flatMap((plan) =>
+      plan.junctions.map((junction) =>
+        table(
+          junction.junctionId,
+          [],
+          [
+            [junction.fromColumn, junction.fromTableId],
+            [junction.toColumn, junction.toTableId],
+          ],
+        ),
+      ),
+    ),
+  ];
+}
+
 /**
  * The Drizzle column expression for a foreign-key (or junction) column,
  * ALWAYS matching the referenced table's declared `id` column type, so the
@@ -1125,7 +1247,11 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
       path: "contracts.ts",
       content: renderContracts(plans, canonical.kinetic_actions, registry),
     };
-    return [contractsFile, rlsFile, schemaFile].sort((a, b) =>
+    const verifyFile: EmittedFile = {
+      path: "verify.ts",
+      content: renderDatabaseCheck(expectedTables(plans, rlsResult.value)),
+    };
+    return [contractsFile, rlsFile, schemaFile, verifyFile].sort((a, b) =>
       compareCodePoint(a.path, b.path),
     );
   }

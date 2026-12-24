@@ -283,6 +283,10 @@ describe("planOntologyChange golden and byte-stability", () => {
           {
             "kind": "modified",
             "path": "schema.ts"
+          },
+          {
+            "kind": "modified",
+            "path": "verify.ts"
           }
         ],
         "certified_elements": [
@@ -438,6 +442,7 @@ describe("planOntologyChange golden and byte-stability", () => {
       ["migrations/0001_ontology_diff.sql", "added"],
       ["rls.sql", "modified"],
       ["schema.ts", "modified"],
+      ["verify.ts", "modified"],
     ]);
     expect(report.rls_policies.map((p) => [p.policy_name, p.kind])).toEqual([
       ["audit_log_role_read", "removed"],
