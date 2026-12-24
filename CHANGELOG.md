@@ -12,6 +12,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Templates: emitted projects build with the default answers. `LANGGRAPH_CHECKPOINTER` accepts `memory` or the backend chosen at install. Projects already generated keep their files.
+
 Templates: resuming a paused LangGraph agent now continues from the pause instead of starting a new run, and a thread that is not paused is refused. Projects already generated keep their files; to re-apply, run `hexagen add langgraph --force`.
 
 Templates: the emitted LLM adapter resolves its imports and exports the `llmClient` that the LangGraph example nodes call. Projects already generated keep their files; to re-apply, run `hexagen add llm-adapter langgraph --force` (add `llm-adapter-bedrock` if installed).

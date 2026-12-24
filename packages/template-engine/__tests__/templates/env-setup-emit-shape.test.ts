@@ -139,7 +139,7 @@ describe("env-setup template — emit shape", () => {
 
     it("compiles strict_validation=true into a strict server guard", async () => {
       const serverEnv = await read(projectRoot, "src/config/env.server.ts");
-      assert.ok(serverEnv.includes('"true" === "true"'));
+      assert.ok(serverEnv.includes('("true" as string) === "true"'));
       assert.ok(!serverEnv.includes("{strict_validation}"));
     });
 
@@ -196,7 +196,7 @@ describe("env-setup template — emit shape", () => {
 
     it("compiles strict_validation=false into a non-strict guard", async () => {
       const serverEnv = await read(projectRoot, "src/config/env.server.ts");
-      assert.ok(serverEnv.includes('"false" === "true"'));
+      assert.ok(serverEnv.includes('("false" as string) === "true"'));
     });
 
     it("interpolates the chosen framework", async () => {
@@ -228,7 +228,7 @@ describe("env-setup template — emit shape", () => {
       const projectRoot = await installWith("dotenv");
       try {
         const loader = await read(projectRoot, "src/config/load-env.ts");
-        assert.ok(loader.includes('"dotenv" === "dotenv-expand"'));
+        assert.ok(loader.includes('("dotenv" as string) === "dotenv-expand"'));
         assert.ok(loader.includes('from "dotenv"'));
         assert.ok(!loader.includes("{dotenv_tool}"));
       } finally {
@@ -240,7 +240,9 @@ describe("env-setup template — emit shape", () => {
       const projectRoot = await installWith("dotenv-expand");
       try {
         const loader = await read(projectRoot, "src/config/load-env.ts");
-        assert.ok(loader.includes('"dotenv-expand" === "dotenv-expand"'));
+        assert.ok(
+          loader.includes('("dotenv-expand" as string) === "dotenv-expand"'),
+        );
         // Indirected specifier — no static import("dotenv-expand") that would
         // need a ts-ignore / break typecheck when the dep isn't installed.
         assert.ok(loader.includes("const moduleName"));

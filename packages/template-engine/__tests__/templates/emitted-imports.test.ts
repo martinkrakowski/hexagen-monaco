@@ -21,17 +21,9 @@ const TYPE_ROOT = path.dirname(
   path.dirname(fileURLToPath(import.meta.resolve("@types/node/package.json"))),
 );
 
-// Files emitted only for some answers, imported unconditionally today.
-// The change that makes the default project build empties this list.
-const GATED_IMPORTS = new Set([
-  "./supabase-checkpointer",
-  "./postgres-checkpointer",
-  "./redis-checkpointer",
-  "../nodes/human-review.node",
-]);
-
 // "Cannot find module" and the "has no such member" family.
 const UNRESOLVED_MODULE = 2307;
+const NO_OVERLAP = 2367;
 const MISSING_MEMBER = new Set([2305, 2339, 2459, 2614, 2724]);
 
 const defaultsQuestionEngine: QuestionEnginePort = {
@@ -44,23 +36,41 @@ const defaultsQuestionEngine: QuestionEnginePort = {
   },
 };
 
-async function emit(graphType: string, provider: string): Promise<string> {
+async function emit(
+  templateIds: string[],
+  overrideAnswers: Record<string, Record<string, QuestionAnswer>> = {},
+  engine: QuestionEnginePort = defaultsQuestionEngine,
+): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-imports-"));
   const useCase = new AddTemplateUseCase(
     new FileSystemTemplateRegistry(TEMPLATES_DIR),
-    defaultsQuestionEngine,
+    engine,
     new FileSystemFileEmitter(TEMPLATES_DIR),
     new FileSystemTemplateConfigStore(),
   );
   await useCase.execute({
-    templateIds: ["llm-adapter", "llm-adapter-bedrock", "langgraph"],
+    templateIds,
     projectRoot: root,
-    overrideAnswers: {
-      "llm-adapter": { primary_provider: provider },
-      langgraph: { graph_type: graphType },
-    },
+    overrideAnswers,
   });
   return root;
+}
+
+// Every project checks against the same library and Node typings: parse once.
+const sharedSources = new Map<string, ts.SourceFile | undefined>();
+function cachingHost(options: ts.CompilerOptions): ts.CompilerHost {
+  const host = ts.createCompilerHost(options);
+  const read = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, language, ...rest) => {
+    if (!fileName.includes("node_modules")) {
+      return read(fileName, language, ...rest);
+    }
+    if (!sharedSources.has(fileName)) {
+      sharedSources.set(fileName, read(fileName, language, ...rest));
+    }
+    return sharedSources.get(fileName);
+  };
+  return host;
 }
 
 // Packages the project would install itself are absent here, so an unresolved
@@ -73,7 +83,7 @@ async function brokenImports(root: string): Promise<string[]> {
   const files = entries
     .filter((e) => e.isFile() && /\.tsx?$/.test(e.name))
     .map((e) => path.join(e.parentPath, e.name));
-  const program = ts.createProgram(files, {
+  const options: ts.CompilerOptions = {
     strict: true,
     noEmit: true,
     skipLibCheck: true,
@@ -83,13 +93,15 @@ async function brokenImports(root: string): Promise<string[]> {
     jsx: ts.JsxEmit.Preserve,
     typeRoots: [TYPE_ROOT],
     types: ["node"],
-  });
+    noUncheckedSideEffectImports: true,
+  };
+  const program = ts.createProgram(files, options, cachingHost(options));
   return ts.getPreEmitDiagnostics(program).flatMap((d) => {
     const message = ts.flattenDiagnosticMessageText(d.messageText, "\n");
     if (d.code === UNRESOLVED_MODULE) {
       const specifier = /Cannot find module '([^']+)'/.exec(message)?.[1] ?? "";
-      if (!specifier.startsWith(".") || GATED_IMPORTS.has(specifier)) return [];
-    } else if (!MISSING_MEMBER.has(d.code)) {
+      if (!specifier.startsWith(".")) return [];
+    } else if (d.code !== NO_OVERLAP && !MISSING_MEMBER.has(d.code)) {
       return [];
     }
     const file = d.file ? path.relative(root, d.file.fileName) : "";
@@ -102,8 +114,11 @@ describe("emitted LLM adapter and agent graph", () => {
   let research: string;
 
   beforeAll(async () => {
-    simple = await emit("simple-chain", "openai");
-    research = await emit("research-agent", "xai");
+    const ids = ["llm-adapter", "llm-adapter-bedrock", "langgraph"];
+    simple = await emit(ids, {
+      "llm-adapter": { primary_provider: "openai" },
+    });
+    research = await emit(ids, { langgraph: { graph_type: "research-agent" } });
   });
 
   afterAll(async () => {
@@ -156,4 +171,66 @@ describe("emitted LLM adapter and agent graph", () => {
       "synthesiser failed: down",
     );
   });
+});
+
+const everyBooleanOn: QuestionEnginePort = {
+  ask: async (q: TemplateQuestion): Promise<QuestionAnswer> =>
+    q.type === "boolean" ? true : defaultsQuestionEngine.ask(q),
+};
+
+const templateIds = (await fs.readdir(TEMPLATES_DIR)).filter(
+  (id) => !id.startsWith("_"),
+);
+
+// Select answers that change which code is emitted, on top of the booleans.
+const SELECT_VARIANTS: [string, Record<string, QuestionAnswer>][] = [
+  ["env-setup", { dotenv_tool: "dotenv" }],
+  ["env-setup", { dotenv_tool: "dotenv-expand" }],
+  ...["memory", "supabase", "redis", "postgres"].flatMap((checkpointing) =>
+    ["simple-chain", "research-agent"].flatMap(
+      (graph_type): [string, Record<string, QuestionAnswer>][] => [
+        ["langgraph", { checkpointing, graph_type }],
+        ["langgraph", { checkpointing, graph_type, human_in_loop: true }],
+      ],
+    ),
+  ),
+];
+
+async function brokenIn(
+  id: string,
+  answers: Record<string, QuestionAnswer>,
+  engine?: QuestionEnginePort,
+): Promise<string[]> {
+  const root = await emit([id], { [id]: answers }, engine);
+  try {
+    return await brokenImports(root);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+describe("every template resolves its own files", () => {
+  it.each(templateIds)(
+    "%s, default answers",
+    async (id) => {
+      assert.deepEqual(await brokenIn(id, {}), []);
+    },
+    60_000,
+  );
+
+  it.each(templateIds)(
+    "%s, every boolean on",
+    async (id) => {
+      assert.deepEqual(await brokenIn(id, {}, everyBooleanOn), []);
+    },
+    60_000,
+  );
+
+  it.each(SELECT_VARIANTS)(
+    "%s with %o",
+    async (id, answers) => {
+      assert.deepEqual(await brokenIn(id, answers), []);
+    },
+    60_000,
+  );
 });

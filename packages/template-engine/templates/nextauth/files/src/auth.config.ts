@@ -13,7 +13,7 @@ const PROTECTED_PATHS = "{protected_paths}"
 // Only OAuth providers and the `authorized` callback live here — no database adapter
 // and no Node-only providers (e.g. Credentials with bcrypt), which belong in auth.ts.
 export default {
-  trustHost: "{trust_host}" === "true",
+  trustHost: ("{trust_host}" as string) === "true",
   // Providers selected at setup: {providers}.
   // Google and GitHub are scaffolded here; the Credentials provider is in auth.ts.
   // Remove any provider you don't use (and delete its env vars).

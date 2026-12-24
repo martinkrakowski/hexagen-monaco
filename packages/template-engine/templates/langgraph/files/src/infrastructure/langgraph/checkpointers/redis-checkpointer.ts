@@ -7,7 +7,7 @@ import { RedisSaver } from "@langchain/langgraph-checkpoint-redis";
  * fan out per checkpoint — keep an eye on Redis memory if you store
  * heavy intermediate state in `messages` or similar reducers.
  */
-export async function createRedisCheckpointer(): Promise<RedisSaver> {
+export async function createCheckpointer(): Promise<RedisSaver> {
   const url = process.env.REDIS_URL;
   if (!url) {
     throw new Error(

@@ -54,6 +54,7 @@
     "src/infrastructure/langgraph/state/graph-state.ts",
     "src/infrastructure/langgraph/edges/routing.ts",
     "src/infrastructure/langgraph/nodes/human-review.name.ts",
+    "src/infrastructure/langgraph/nodes/human-review.node.ts",
     "src/infrastructure/langgraph/checkpointers/memory-checkpointer.ts",
     "src/infrastructure/langgraph/checkpointers/index.ts",
     "src/infrastructure/langgraph/adapters/langgraph.adapter.ts",
@@ -152,13 +153,6 @@
       }
     },
     {
-      "path": "src/infrastructure/langgraph/nodes/human-review.node.ts",
-      "when": {
-        "answer": "human_in_loop",
-        "equals": true
-      }
-    },
-    {
       "path": "app/api/agent/resume/route.ts",
       "when": {
         "answer": "human_in_loop",
@@ -170,7 +164,7 @@
     "Install LangGraph: yarn add @langchain/langgraph @langchain/core",
     "Merge .env.langgraph.example into .env.local",
     "Sanity check: POST /api/agent/invoke with { \"prompt\": \"Hello\" } — the example graph runs end-to-end against your llm-adapter",
-    "Swap LANGGRAPH_CHECKPOINTER=memory → supabase/redis/postgres for cross-request persistence (each option auto-installs the matching checkpointer file)",
+    "For cross-request persistence, generate with checkpointing=supabase/redis/postgres: LANGGRAPH_CHECKPOINTER accepts memory or the backend chosen at install",
     "Customise the graph in src/infrastructure/langgraph/graphs/<graph_type>.graph.ts; nodes live alongside in nodes/",
     "If you picked streaming=true: POST /api/agent/stream returns SSE chunks for the running graph",
     "If you picked human_in_loop=true: the pause is already wired into both graphs. Switch it on with LANGGRAPH_HITL_ENABLED=true, then POST /api/agent/resume with { threadId, humanInput } to continue. The in-memory checkpointer resumes only within one process"

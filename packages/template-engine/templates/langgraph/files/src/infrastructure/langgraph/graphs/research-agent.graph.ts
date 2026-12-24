@@ -3,6 +3,7 @@ import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import { GraphStateAnnotation } from "../state/graph-state";
 import { routeAfterError } from "../edges/routing";
 import { HUMAN_REVIEW_NODE } from "../nodes/human-review.name";
+import { humanReviewNode } from "../nodes/human-review.node";
 import { plannerNode } from "../nodes/planner.node";
 import { researcherNode } from "../nodes/researcher.node";
 import { synthesiserNode } from "../nodes/synthesiser.node";
@@ -33,10 +34,9 @@ import { synthesiserNode } from "../nodes/synthesiser.node";
  *        ▼
  *       END
  *
- * The human-review node is dynamic-imported only when the env var is
- * set so projects that didn't install the HITL scaffolding (the file
- * isn't emitted unless `human_in_loop=true` at install) don't pay an
- * unresolved-import cost.
+ * The pause is compiled in only when `LANGGRAPH_HITL_ENABLED=true` and the
+ * project was generated with `human_in_loop=true`, which emits the resume
+ * route. With the variable on and no route, building the graph throws.
  */
 export async function buildMainGraph(checkpointer: BaseCheckpointSaver) {
   const builder = new StateGraph(GraphStateAnnotation)
@@ -44,19 +44,13 @@ export async function buildMainGraph(checkpointer: BaseCheckpointSaver) {
     .addNode("researcher", researcherNode)
     .addNode("synthesiser", synthesiserNode);
 
-  const interruptBefore: string[] = [];
-
   if (process.env.LANGGRAPH_HITL_ENABLED === "true") {
-    let humanReviewNode: typeof import("../nodes/human-review.node").humanReviewNode;
-    try {
-      ({ humanReviewNode } = await import("../nodes/human-review.node"));
-    } catch (err) {
+    if (("{human_in_loop}" as string) !== "true") {
       throw new Error(
-        "LANGGRAPH_HITL_ENABLED=true but ../nodes/human-review.node is not present. Re-run the template generator with human_in_loop=true (or unset LANGGRAPH_HITL_ENABLED to disable the interrupt).",
-        { cause: err },
+        "LANGGRAPH_HITL_ENABLED=true but this project has no resume route. Re-run the template generator with human_in_loop=true (or unset LANGGRAPH_HITL_ENABLED to disable the interrupt).",
       );
     }
-    builder
+    return builder
       .addNode(HUMAN_REVIEW_NODE, humanReviewNode)
       .addEdge(START, "planner")
       .addEdge("planner", "researcher")
@@ -65,18 +59,17 @@ export async function buildMainGraph(checkpointer: BaseCheckpointSaver) {
         error: "synthesiser",
       })
       .addEdge(HUMAN_REVIEW_NODE, "synthesiser")
-      .addEdge("synthesiser", END);
-    interruptBefore.push(HUMAN_REVIEW_NODE);
-  } else {
-    builder
-      .addEdge(START, "planner")
-      .addEdge("planner", "researcher")
-      .addConditionalEdges("researcher", routeAfterError, {
-        continue: "synthesiser",
-        error: "synthesiser",
-      })
-      .addEdge("synthesiser", END);
+      .addEdge("synthesiser", END)
+      .compile({ checkpointer, interruptBefore: [HUMAN_REVIEW_NODE] });
   }
 
-  return builder.compile({ checkpointer, interruptBefore });
+  return builder
+    .addEdge(START, "planner")
+    .addEdge("planner", "researcher")
+    .addConditionalEdges("researcher", routeAfterError, {
+      continue: "synthesiser",
+      error: "synthesiser",
+    })
+    .addEdge("synthesiser", END)
+    .compile({ checkpointer });
 }

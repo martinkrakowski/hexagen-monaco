@@ -28,7 +28,7 @@ import { FireflyError } from "../errors/firefly-errors";
  * (Redis/BullMQ, Postgres). A fast-job race (webhook arriving before `await()`
  * parks the promise) is handled in-process via the `settled` buffer below.
  */
-const JOB_MODE = "{job_mode}";
+const JOB_MODE = "{job_mode}" as string;
 // How long a webhook `await()` waits before giving up (so a callback that never
 // arrives rejects instead of hanging/leaking). Overridable per deployment.
 const WEBHOOK_TIMEOUT_MS = Number(process.env.ADOBE_WEBHOOK_TIMEOUT_MS ?? 600_000);

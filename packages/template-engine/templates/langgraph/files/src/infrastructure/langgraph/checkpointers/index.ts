@@ -1,12 +1,15 @@
 import type { BaseCheckpointSaver } from "@langchain/langgraph";
-import { createMemoryCheckpointer } from "./memory-checkpointer";
+import { createCheckpointer as createMemoryCheckpointer } from "./memory-checkpointer";
+
+/** The backend chosen at install time: the only other one whose file exists. */
+const INSTALLED = "{checkpointing}";
 
 /**
- * Resolve the configured checkpointer at boot. Each non-memory backend is
- * imported lazily so projects that didn't generate that template file (or
- * didn't install the matching driver package) don't blow up at module
- * load — the import only runs when LANGGRAPH_CHECKPOINTER actually
- * selects it.
+ * Resolve the configured checkpointer at boot. `LANGGRAPH_CHECKPOINTER` may
+ * be `memory` or the installed backend. The installed one is imported lazily,
+ * so its driver package is loaded only when it is selected. Bundlers and `tsc`
+ * resolve a constant import path at build time, so only files that exist are
+ * named here; to use another backend, re-run the generator.
  *
  * The cache lives on `globalThis` rather than as a plain module-scoped
  * `let` so Next.js Fast Refresh / HMR (which reloads modules but keeps
@@ -14,12 +17,6 @@ import { createMemoryCheckpointer } from "./memory-checkpointer";
  * The PrismaClient-in-dev pattern, applied here. Without it, every code
  * edit in dev would leak a fresh PostgresSaver / RedisSaver and you'd
  * exhaust the database connection limit within a handful of saves.
- *
- * The install-time question wires the matching template file into the
- * project; if you change LANGGRAPH_CHECKPOINTER later you must also add
- * the corresponding driver package and template file by re-running the
- * generator with the new answer, otherwise the import will fail with a
- * clear "module not found" instead of a silent fallback.
  */
 const CACHE_KEY = Symbol.for("hexagen.langgraph.checkpointer");
 
@@ -35,34 +32,18 @@ type GlobalCache = typeof globalThis & {
 
 async function resolveCheckpointer(): Promise<BaseCheckpointSaver> {
   const choice = (process.env.LANGGRAPH_CHECKPOINTER ?? "memory").toLowerCase();
-  switch (choice) {
-    case "memory":
-      return createMemoryCheckpointer();
-    case "supabase": {
-      const { createSupabaseCheckpointer } = await import(
-        "./supabase-checkpointer"
-      );
-      return createSupabaseCheckpointer();
-    }
-    case "postgres": {
-      const { createPostgresCheckpointer } = await import(
-        "./postgres-checkpointer"
-      );
-      return createPostgresCheckpointer();
-    }
-    case "redis": {
-      const { createRedisCheckpointer } = await import("./redis-checkpointer");
-      return createRedisCheckpointer();
-    }
-    default:
-      // Unknown values used to fall through to the memory branch, which
-      // silently dropped persistence in production for typos like
-      // "postgress". Fail loud instead — the env var is operator-set, so
-      // misconfiguration should be obvious at boot.
-      throw new Error(
-        `Unknown LANGGRAPH_CHECKPOINTER value "${process.env.LANGGRAPH_CHECKPOINTER}". Expected one of: memory, supabase, postgres, redis.`,
-      );
+  if (choice === "memory") return createMemoryCheckpointer();
+  if (choice === INSTALLED) {
+    const { createCheckpointer } = await import(
+      "./{checkpointing}-checkpointer"
+    );
+    return createCheckpointer();
   }
+  // Unknown values must not fall back to memory: that would silently drop
+  // persistence for a typo like "postgress".
+  throw new Error(
+    `LANGGRAPH_CHECKPOINTER="${process.env.LANGGRAPH_CHECKPOINTER}" is not available: this project was generated with "${INSTALLED}". Use "memory" or "${INSTALLED}", or re-run the template generator with the backend you want.`,
+  );
 }
 
 export function getCheckpointer(): Promise<BaseCheckpointSaver> {
