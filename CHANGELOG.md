@@ -24,6 +24,8 @@ Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5
 
 Web app: a project can be saved as a copy.
 
+Sync no longer writes a port or adapter stub that exports the same name as a file it writes for a cross-context relation (`rest-controller`, `external-service-client`, `message-publisher`, `event-listener`). Before, the barrel of such a generated project did not compile. The relation's file, with its operations or events, is the one written. In a project generated earlier, sync deletes neither file: it warns and names both, and you remove the older one.
+
 Web app: Generate now updates the open project. Errors are shown, and the view changes only after a successful save.
 
 Generated SQL now covers the link tables of many-to-many links.

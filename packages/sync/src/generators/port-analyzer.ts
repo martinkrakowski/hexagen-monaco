@@ -15,7 +15,39 @@ import {
   InterfaceDeclaration,
   MethodSignature,
   ImportDeclaration,
+  ts,
 } from "ts-morph";
+
+/** The names a module's top-level statements export (`export *` would carry). */
+export function exportedNames(source: string): Set<string> {
+  const names = new Set<string>();
+  const file = ts.createSourceFile("stub.ts", source, ts.ScriptTarget.Latest);
+  for (const node of file.statements) {
+    if (ts.isExportDeclaration(node)) {
+      const clause = node.exportClause;
+      if (clause && ts.isNamedExports(clause)) {
+        clause.elements.forEach((e) => names.add(e.name.text));
+      }
+      continue;
+    }
+    const flags = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
+    if (
+      !flags?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ||
+      flags.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+    ) {
+      continue;
+    }
+    if (ts.isVariableStatement(node)) {
+      for (const d of node.declarationList.declarations) {
+        if (ts.isIdentifier(d.name)) names.add(d.name.text);
+      }
+    } else {
+      const { name } = node as { name?: ts.Node };
+      if (name && ts.isIdentifier(name)) names.add(name.text);
+    }
+  }
+  return names;
+}
 
 /**
  * Module specifier for importing `toFile` from `fromFile`, as an ESM-style
@@ -187,6 +219,18 @@ export function analyzePortFile(
   } catch {
     return null;
   }
+  return analyzePortSource(absolute, contents);
+}
+
+/**
+ * {@link analyzePortFile} for source that is not on disk yet; `portFilePath` is
+ * where it will be written.
+ */
+export function analyzePortSource(
+  portFilePath: string,
+  contents: string,
+): PortAnalysisResult | null {
+  const absolute = path.resolve(portFilePath);
   const fingerprint = createHash("sha256").update(contents).digest("hex");
   const key = `${absolute}:${fingerprint}`;
   if (analysisMemo.has(key)) {

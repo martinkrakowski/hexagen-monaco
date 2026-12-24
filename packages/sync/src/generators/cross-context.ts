@@ -36,10 +36,10 @@ import { toPascalCaseIdentifier } from "../domain/services/name-normalizer.js";
  *
  * Adapters are derived from the bespoke ports via `generateAdapterFromPort`.
  *
- * This generator is the SOLE writer of these files: they are deliberately NOT
- * declared in the manifest layers, because `generateStubs` would overwrite the
- * bespoke content with generic stubs under the web flow's `forceRoot`
- * (`safeWriteFileAtomic` only preserves hand-written files when `!forceRoot`).
+ * This generator is the writer of these files. A manifest may still declare the
+ * same port or adapter in a context's layers (the user picked it), so
+ * {@link planCrossContext} tells `generateStubs` what will be written here and it
+ * leaves out a stub that would export the same name a second time.
  * It runs after `generateApps` and before the pass-2 barrels, which are
  * disk-based and re-export the emitted files automatically.
  */
@@ -178,7 +178,7 @@ ${methodLines}
 `;
 }
 
-interface PortSpec {
+export interface PortSpec {
   contextName: string;
   portKind: "in" | "out";
   portBase: string;
@@ -186,6 +186,45 @@ interface PortSpec {
   methods: PortMethod[];
   importedTypes: string[];
   doc: string;
+}
+
+/** Where the port and adapter of one spec are written. */
+export function transportPaths(
+  moduleRoot: string,
+  spec: PortSpec,
+): { portPath: string; adapterPath: string } {
+  return {
+    portPath: path.join(
+      moduleRoot,
+      "src",
+      "application",
+      "ports",
+      spec.portKind,
+      `${spec.portBase}.${spec.portKind}-port.ts`,
+    ),
+    adapterPath: path.join(
+      moduleRoot,
+      "src",
+      "infrastructure",
+      "adapters",
+      `${spec.portBase}.adapter.ts`,
+    ),
+  };
+}
+
+// PascalCase the kebab port stem via the ONE shared normalizer (A3).
+export function transportAdapterClassName(spec: PortSpec): string {
+  return `${toPascalCaseIdentifier(spec.portBase)}Adapter`;
+}
+
+export function transportPortContent(scope: string, spec: PortSpec): string {
+  return portContent(
+    scope,
+    spec.interfaceName,
+    spec.methods,
+    spec.importedTypes,
+    spec.doc,
+  );
 }
 
 async function emitPortAndAdapter(
@@ -200,19 +239,10 @@ async function emitPortAndAdapter(
     "packages",
     spec.contextName,
   );
+  const { portPath, adapterPath } = transportPaths(moduleRoot, spec);
 
   // Bespoke port — written first so the adapter can be derived from its real interface.
-  const portDir = path.join(
-    moduleRoot,
-    "src",
-    "application",
-    "ports",
-    spec.portKind,
-  );
-  const portPath = path.join(
-    portDir,
-    `${spec.portBase}.${spec.portKind}-port.ts`,
-  );
+  const portDir = path.dirname(portPath);
   // Under --only, an out-of-scope port skips the whole spec: the adapter is
   // derived from the port file, so without it there is nothing to generate.
   // Guarded before mkdir so no empty `ports/<kind>` directory is left behind.
@@ -228,13 +258,7 @@ async function emitPortAndAdapter(
     portPath,
     await safeWriteFileAtomic(
       portPath,
-      portContent(
-        scope,
-        spec.interfaceName,
-        spec.methods,
-        spec.importedTypes,
-        spec.doc,
-      ),
+      transportPortContent(scope, spec),
       config,
       report,
     ),
@@ -248,8 +272,7 @@ async function emitPortAndAdapter(
     );
     return;
   }
-  const adapterDir = path.join(moduleRoot, "src", "infrastructure", "adapters");
-  const adapterPath = path.join(adapterDir, `${spec.portBase}.adapter.ts`);
+  const adapterDir = path.dirname(adapterPath);
   // Adapter lives in a different directory than the port, so re-check scope
   // before its mkdir (a glob could include the port but not the adapter).
   if (!isInScope(adapterPath, config)) {
@@ -265,11 +288,7 @@ async function emitPortAndAdapter(
   // suffix (`MessagePublisherAdapter`), matching the generic stub template's
   // `{name}Adapter` convention. Passing the kebab `portBase` here produced an
   // invalid `export class message-publisher` — a compile error in generated output.
-  // PascalCase the kebab port stem via the ONE shared normalizer (A3) — the
-  // fixed transport vocabulary (`message-publisher`, `rest-controller`, ...)
-  // normalizes identically under the old local `[-.]` splitter and the shared
-  // one, so this is a pure consolidation here.
-  const adapterClassName = `${toPascalCaseIdentifier(spec.portBase)}Adapter`;
+  const adapterClassName = transportAdapterClassName(spec);
   // The adapter must import the port interface it implements (relative to itself).
   const portSpecifier = relativeImportSpecifier(adapterPath, portPath);
   recordWriteStatus(
@@ -325,16 +344,21 @@ async function writeSharedContract(
   );
 }
 
-export async function generateCrossContext(
-  config: SyncConfig,
-  report?: ReportRecorder,
-): Promise<GeneratorResult> {
-  const result = createEmptyResult();
-  const edges = (config.manifest as { cross_context?: CrossContextEdge[] })
+/**
+ * What the emitter writes for a manifest: the shared contracts and, per context,
+ * its transport ports. The one reading of the `cross_context` edges, shared with
+ * `generateStubs`.
+ */
+export function planCrossContext(
+  manifest: SyncConfig["manifest"],
+  warn: (message: string) => void = () => {},
+): { events: string[]; operations: string[]; ports: PortSpec[] } {
+  const ports: PortSpec[] = [];
+  const edges = (manifest as { cross_context?: CrossContextEdge[] })
     .cross_context;
-  if (!Array.isArray(edges) || edges.length === 0) return result;
-
-  const scope = resolveScope(config.manifest);
+  if (!Array.isArray(edges) || edges.length === 0) {
+    return { events: [], operations: [], ports };
+  }
 
   // Aggregate by context and transport. event-bus: a provider publishes all of
   // its events (one publisher port), a consumer subscribes to the union across
@@ -360,7 +384,7 @@ export async function generateCrossContext(
       (edge.provider && !isPathSegment(edge.provider)) ||
       (edge.consumer && !isPathSegment(edge.consumer))
     ) {
-      config.logger.warn(
+      warn(
         `[cross-context] skipping edge with unsafe context name: ${edge.consumer} -> ${edge.provider}`,
       );
       continue;
@@ -389,22 +413,10 @@ export async function generateCrossContext(
     }
   }
 
-  // ── event-bus transport ───────────────────────────────────────────────────
-  // 1. Shared event contracts.
-  for (const event of [...allEvents].sort()) {
-    await writeSharedContract(
-      result,
-      config,
-      report,
-      ["domain", "events", `${event}.event.ts`],
-      eventContractContent(event),
-    );
-  }
-
-  // 2. Publisher port + adapter per provider.
+  // Publisher port + adapter per provider.
   for (const provider of [...publisherEvents.keys()].sort()) {
     const events = [...(publisherEvents.get(provider) ?? [])].sort();
-    await emitPortAndAdapter(result, config, report, scope, {
+    ports.push({
       contextName: provider,
       portKind: "out",
       portBase: "message-publisher",
@@ -424,10 +436,10 @@ export async function generateCrossContext(
     });
   }
 
-  // 3. Subscriber port + adapter per consumer.
+  // Subscriber port + adapter per consumer.
   for (const consumer of [...subscriberEvents.keys()].sort()) {
     const events = [...(subscriberEvents.get(consumer) ?? [])].sort();
-    await emitPortAndAdapter(result, config, report, scope, {
+    ports.push({
       contextName: consumer,
       portKind: "in",
       portBase: "event-listener",
@@ -447,22 +459,10 @@ export async function generateCrossContext(
     });
   }
 
-  // ── network transport ─────────────────────────────────────────────────────
-  // 4. Shared request/response DTOs per operation.
-  for (const op of [...allOperations].sort()) {
-    await writeSharedContract(
-      result,
-      config,
-      report,
-      ["domain", "dtos", `${op}.dto.ts`],
-      dtoContent(op),
-    );
-  }
-
-  // 5. Provider controller port + adapter (serves its operations).
+  // Provider controller port + adapter (serves its operations).
   for (const provider of [...controllerOps.keys()].sort()) {
     const ops = [...(controllerOps.get(provider) ?? [])].sort();
-    await emitPortAndAdapter(result, config, report, scope, {
+    ports.push({
       contextName: provider,
       portKind: "in",
       portBase: "rest-controller",
@@ -475,10 +475,10 @@ export async function generateCrossContext(
     });
   }
 
-  // 6. Consumer client port + adapter (calls its providers' operations).
+  // Consumer client port + adapter (calls its providers' operations).
   for (const consumer of [...clientOps.keys()].sort()) {
     const ops = [...(clientOps.get(consumer) ?? [])].sort();
-    await emitPortAndAdapter(result, config, report, scope, {
+    ports.push({
       contextName: consumer,
       portKind: "out",
       portBase: "external-service-client",
@@ -489,6 +489,49 @@ export async function generateCrossContext(
         "Calls operations on the contexts this context depends on over the network." +
         (aclConsumers.has(consumer) ? ACL_NOTE : ""),
     });
+  }
+
+  return {
+    events: [...allEvents].sort(),
+    operations: [...allOperations].sort(),
+    ports,
+  };
+}
+
+export async function generateCrossContext(
+  config: SyncConfig,
+  report?: ReportRecorder,
+): Promise<GeneratorResult> {
+  const result = createEmptyResult();
+  const { events, operations, ports } = planCrossContext(
+    config.manifest,
+    (message) => config.logger.warn(message),
+  );
+  const scope = resolveScope(config.manifest);
+
+  // 1. Shared event contracts, then request/response DTOs per operation.
+  for (const event of events) {
+    await writeSharedContract(
+      result,
+      config,
+      report,
+      ["domain", "events", `${event}.event.ts`],
+      eventContractContent(event),
+    );
+  }
+  for (const op of operations) {
+    await writeSharedContract(
+      result,
+      config,
+      report,
+      ["domain", "dtos", `${op}.dto.ts`],
+      dtoContent(op),
+    );
+  }
+
+  // 2. Each port, then the adapter derived from it.
+  for (const spec of ports) {
+    await emitPortAndAdapter(result, config, report, scope, spec);
   }
 
   return result;
