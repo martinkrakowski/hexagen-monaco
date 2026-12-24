@@ -1,5 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { safeParseScanEnvelope, type ScanEnvelope } from "@hexagen/shared";
@@ -8,6 +6,11 @@ import { scanWorkspaceBaseDir } from "./workspace-root";
 import { classifyScanExit } from "./classify-scan-exit";
 import { hexagenScanArgv, resolveHexagenBin } from "./hexagen-bin";
 import { removeInstalledPackages, scanChildEnv } from "./scan-child";
+import {
+  runInProcessGroup,
+  type ExecFailure,
+  type ExecFileAsyncFn,
+} from "./run-in-process-group";
 import {
   cloneRepository,
   createCloneWorkspace,
@@ -51,7 +54,7 @@ export {
 
 /**
  * Unpack a zip to a temp dir, or clone a public repository, and spawn
- * `hexagen scan --yes --root <tmp>` via execFile (argv array, no shell). Same
+ * `hexagen scan --yes --root <tmp>` in a process group (argv array, no shell). Same
  * posix discipline as
  * {@link CliManifestLintAdapter}: no `exec`, no interpolated command string,
  * binary resolved from the monorepo root / package bin — not `process.cwd()`
@@ -59,11 +62,9 @@ export {
  *
  * The sibling CLI PR (`chore/import-and-scan-cli`) owns the `scan` command.
  * This adapter honours that argv contract and is unit-tested with a fake
- * execFile so the web path can land independently. The bounds on cloning live
+ * runner so the web path can land independently. The bounds on cloning live
  * in `./clone.ts`.
  */
-
-const defaultExecFileAsync = promisify(execFile);
 
 const MAXBUFFER_ERROR_CODE = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 
@@ -78,24 +79,6 @@ const REPORT_CANDIDATES = [
   path.join(".architecture", "scan-report.md"),
   "HEXAGEN-SCAN-REPORT.md",
 ] as const;
-
-type ExecFileAsyncFn = (
-  file: string,
-  args: readonly string[],
-  options: {
-    cwd: string;
-    timeout: number;
-    maxBuffer: number;
-    env: NodeJS.ProcessEnv;
-  },
-) => Promise<{ stdout: string; stderr: string }>;
-
-interface ExecFailure extends Error {
-  stderr?: string | Buffer;
-  stdout?: string | Buffer;
-  code?: number | string;
-  killed?: boolean;
-}
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n…` : text;
@@ -257,8 +240,7 @@ export class LocalScanRunner implements ScanRunnerPort {
     resolveBinFn?: (root: string) => string | null,
     execPath: string = process.execPath,
   ) {
-    this.execFileAsync =
-      execFileAsyncFn ?? (defaultExecFileAsync as unknown as ExecFileAsyncFn);
+    this.execFileAsync = execFileAsyncFn ?? runInProcessGroup;
     this.resolveBin = resolveBinFn ?? resolveHexagenBin;
     this.execPath = execPath;
   }
@@ -481,7 +463,7 @@ export class LocalScanRunner implements ScanRunnerPort {
 
     try {
       // 45s child vs 60s route maxDuration — unpack, cleanup, and JSON
-      // must still fit after execFile returns (including on timeout).
+      // must still fit after the child is gone (including on timeout).
       const result = await this.execFileAsync(file, args, {
         cwd: projectDir,
         timeout: SCAN_TIMEOUT_MS,
