@@ -33,7 +33,6 @@ const mockHasServerLLMAccessKey = vi.hoisted(() => vi.fn(() => false));
 vi.mock("../../../app/lib/wire", () => ({
   getWebGPUDetector: vi.fn(),
   getHardwareProfiler: vi.fn(),
-  getSecretVault: vi.fn(() => ({})),
   hasServerLLMAccessKey: mockHasServerLLMAccessKey,
 }));
 
@@ -41,11 +40,6 @@ const mockGetModelPreferences = vi.hoisted(() => vi.fn());
 vi.mock("../ModelSelectionFlow/modelPreferencesStorage", () => ({
   getModelPreferences: mockGetModelPreferences,
   saveModelPreferences: vi.fn(),
-  createApiKeyManager: vi.fn(async () => ({
-    saveApiKey: async () => undefined,
-    getApiKey: async () => null,
-    clearApiKeys: async () => undefined,
-  })),
   isModelVerified: vi.fn(() => false),
   updateModelCacheMetadata: vi.fn(),
   clearModelCacheMetadata: vi.fn(),

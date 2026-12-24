@@ -2,11 +2,9 @@
 
 import { useEffect, type RefObject } from "react";
 import type { LocalLLMContext } from "../../../lib/llm-interfaces";
-import { getSecretVault, hasServerLLMAccessKey } from "../../../app/lib/wire";
+import { hasServerLLMAccessKey } from "../../../app/lib/wire";
 import { useWebGPUDetection } from "./useWebGPUDetection";
 import {
-  createApiKeyManager,
-  type ApiKeyManager,
   getModelPreferences,
   isModelVerified,
   updateModelCacheMetadata,
@@ -20,7 +18,6 @@ interface UseModelSelectionFlowEffectsOptions {
   llmContext: LocalLLMContext;
   hasCheckedCache: RefObject<boolean>;
   preferences: RefObject<ReturnType<typeof getModelPreferences>>;
-  setApiKeyManager: React.Dispatch<React.SetStateAction<ApiKeyManager | null>>;
 }
 
 export function useModelSelectionFlowEffects({
@@ -29,18 +26,11 @@ export function useModelSelectionFlowEffects({
   llmContext,
   hasCheckedCache,
   preferences,
-  setApiKeyManager,
 }: UseModelSelectionFlowEffectsOptions) {
   const { engineState, initializeModel, hasAnyCachedModel, hasModelInCache } =
     llmContext;
 
   const gpuDetection = useWebGPUDetection();
-
-  useEffect(() => {
-    createApiKeyManager(getSecretVault()).then((manager) => {
-      setApiKeyManager(manager);
-    });
-  }, [setApiKeyManager]);
 
   useEffect(() => {
     if (!gpuDetection.isLoading) {

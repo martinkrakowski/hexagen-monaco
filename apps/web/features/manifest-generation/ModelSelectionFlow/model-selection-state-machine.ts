@@ -4,7 +4,6 @@ export type GenerateWithAiScreenState =
   | "idle"
   | "model_selection"
   | "model_downloading"
-  | "key_validation"
   | "generating"
   | "clarification_needed"
   | "preview"
@@ -14,18 +13,10 @@ export type GenerateWithAiScreenState =
   | "wizard_hydration";
 
 export type ModelSelectionEvent =
-  | {
-      type: "SELECT_CLOUD_PROVIDER";
-      provider: string;
-      apiKey: string;
-      remember: boolean;
-    }
   | { type: "SKIP_AI_SETUP" }
   | { type: "CANCEL_DOWNLOAD" }
   | { type: "MODEL_READY" }
   | { type: "MODEL_ERROR"; errorMessage?: string }
-  | { type: "API_KEY_VALID" }
-  | { type: "API_KEY_INVALID" }
   | { type: "RETRY_GENERATION" }
   | { type: "SAVE_GENERATION_RESULT"; manifest: string }
   | { type: "REJECT_MANIFEST" }
@@ -47,11 +38,9 @@ function getValidTransitions(
     case "idle":
       return ["model_selection", "generating", "wizard_hydration"];
     case "model_selection":
-      return ["model_downloading", "key_validation", "idle"];
+      return ["model_downloading", "idle"];
     case "model_downloading":
       return ["generating", "error", "interrupted"];
-    case "key_validation":
-      return ["generating", "error"];
     case "generating":
       return ["clarification_needed", "preview", "error"];
     case "clarification_needed":
@@ -59,17 +48,11 @@ function getValidTransitions(
     case "preview":
       return ["model_selection", "wizard_hydration"];
     case "error":
-      return [
-        "model_downloading",
-        "key_validation",
-        "idle",
-        "model_selection",
-        "generating",
-      ];
+      return ["model_downloading", "idle", "model_selection", "generating"];
     case "interrupted":
       return ["model_selection", "idle"];
     case "unsupported":
-      return ["idle", "model_selection", "key_validation"];
+      return ["idle", "model_selection"];
     case "wizard_hydration":
       return [];
     default:
@@ -89,8 +72,6 @@ export function transitionState(
   event: ModelSelectionEvent,
 ): GenerateWithAiScreenState {
   switch (event.type) {
-    case "SELECT_CLOUD_PROVIDER":
-      return "key_validation";
     case "SKIP_AI_SETUP":
       return "idle";
     case "CANCEL_DOWNLOAD":
@@ -98,10 +79,6 @@ export function transitionState(
     case "MODEL_READY":
       return "generating";
     case "MODEL_ERROR":
-      return "error";
-    case "API_KEY_VALID":
-      return "generating";
-    case "API_KEY_INVALID":
       return "error";
     case "RETRY_GENERATION":
       return "generating";
@@ -137,11 +114,7 @@ export function isTerminalState(state: GenerateWithAiScreenState): boolean {
 }
 
 export function isBlockingState(state: GenerateWithAiScreenState): boolean {
-  return (
-    state === "model_downloading" ||
-    state === "key_validation" ||
-    state === "generating"
-  );
+  return state === "model_downloading" || state === "generating";
 }
 
 export interface ModelSelectionStateMachine {
