@@ -4,6 +4,10 @@ import type {
   CloudLLMCompletionResponse,
 } from "../../domain/ports/cloud-llm-provider.port";
 import { ok, err, type Result } from "@hexagen/shared";
+import {
+  providerStatusMessage,
+  providerThrownError,
+} from "./provider-error-message";
 
 export class OpenAICompatibleAdapter implements CloudLLMProviderPort {
   constructor(
@@ -34,8 +38,11 @@ export class OpenAICompatibleAdapter implements CloudLLMProviderPort {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
-        return err(new Error(`LLM API error: ${response.status} ${errorText}`));
+        return err(
+          new Error(
+            `LLM API error: ${response.status} ${providerStatusMessage(response.status)}`,
+          ),
+        );
       }
 
       const data = (await response.json()) as {
@@ -66,7 +73,7 @@ export class OpenAICompatibleAdapter implements CloudLLMProviderPort {
       if (error instanceof DOMException && error.name === "AbortError") {
         return err(new Error("Request aborted"));
       }
-      return err(error instanceof Error ? error : new Error(String(error)));
+      return err(providerThrownError(error));
     }
   }
 
@@ -93,8 +100,11 @@ export class OpenAICompatibleAdapter implements CloudLLMProviderPort {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
-        yield err(new Error(`LLM API error: ${response.status} ${errorText}`));
+        yield err(
+          new Error(
+            `LLM API error: ${response.status} ${providerStatusMessage(response.status)}`,
+          ),
+        );
         return;
       }
 
@@ -137,7 +147,7 @@ export class OpenAICompatibleAdapter implements CloudLLMProviderPort {
       if (error instanceof DOMException && error.name === "AbortError") {
         return;
       }
-      yield err(error instanceof Error ? error : new Error(String(error)));
+      yield err(providerThrownError(error));
     }
   }
 }
