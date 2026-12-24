@@ -2,19 +2,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { EncryptApiKeyUseCase } from "../../../src/application/use-cases/encrypt-api-key.use-case.js";
 import { StubEncryptionAdapter } from "../../doubles/stub-encryption.adapter.js";
-import { StubKeyMetadataAdapter } from "../../doubles/stub-key-metadata.adapter.js";
+import {
+  StubKeyStoreAdapter,
+  storeFailure,
+} from "../../doubles/stub-key-store.adapter.js";
 import { StubAuditLogAdapter } from "../../doubles/stub-audit-log.adapter.js";
 
 describe("EncryptApiKeyUseCase", () => {
-  it("returns a CiphertextEnvelope on valid API key input", async () => {
+  it("stores the encrypted key and answers without it", async () => {
     const encryption = new StubEncryptionAdapter();
-    const metadataStore = new StubKeyMetadataAdapter();
+    const keyStore = new StubKeyStoreAdapter();
     const auditLog = new StubAuditLogAdapter();
-    const useCase = new EncryptApiKeyUseCase(
-      encryption,
-      metadataStore,
-      auditLog,
-    );
+    const useCase = new EncryptApiKeyUseCase(encryption, keyStore, auditLog);
 
     const result = await useCase.execute({
       apiKey: "sk-abcdefghijklmnopqrstuvwxyz123456",
@@ -24,22 +23,23 @@ describe("EncryptApiKeyUseCase", () => {
 
     assert.strictEqual(result.success, true);
     if (result.success) {
-      assert.strictEqual(typeof result.value.ciphertext, "string");
-      assert.strictEqual(result.value.provider, "openai");
-      assert.strictEqual(typeof result.value.keyId, "string");
-      assert.strictEqual(typeof result.value.createdAt, "string");
+      const [row] = keyStore.rows;
+      assert.deepStrictEqual(result.value, {
+        keyId: row.keyId,
+        provider: "openai",
+        lastFour: "3456",
+        createdAt: row.createdAt,
+      });
+      assert.strictEqual(row.userId, "user-1");
+      assert.strictEqual(row.ciphertext, "v1:STUB_ENCRYPTED");
     }
   });
 
   it("returns err with kind invalid_key_format for invalid API key", async () => {
     const encryption = new StubEncryptionAdapter();
-    const metadataStore = new StubKeyMetadataAdapter();
+    const keyStore = new StubKeyStoreAdapter();
     const auditLog = new StubAuditLogAdapter();
-    const useCase = new EncryptApiKeyUseCase(
-      encryption,
-      metadataStore,
-      auditLog,
-    );
+    const useCase = new EncryptApiKeyUseCase(encryption, keyStore, auditLog);
 
     const result = await useCase.execute({
       apiKey: "sk-short",
@@ -55,13 +55,9 @@ describe("EncryptApiKeyUseCase", () => {
 
   it("returns err when encryption fails", async () => {
     const encryption = new StubEncryptionAdapter({ shouldEncryptFail: true });
-    const metadataStore = new StubKeyMetadataAdapter();
+    const keyStore = new StubKeyStoreAdapter();
     const auditLog = new StubAuditLogAdapter();
-    const useCase = new EncryptApiKeyUseCase(
-      encryption,
-      metadataStore,
-      auditLog,
-    );
+    const useCase = new EncryptApiKeyUseCase(encryption, keyStore, auditLog);
 
     const result = await useCase.execute({
       apiKey: "sk-abcdefghijklmnopqrstuvwxyz123456",
@@ -75,15 +71,12 @@ describe("EncryptApiKeyUseCase", () => {
     }
   });
 
-  it("returns err when metadata store fails", async () => {
+  it("returns err when key store fails", async () => {
     const encryption = new StubEncryptionAdapter();
-    const metadataStore = new StubKeyMetadataAdapter({ shouldStoreFail: true });
+    const keyStore = new StubKeyStoreAdapter();
+    keyStore.saveKey = storeFailure;
     const auditLog = new StubAuditLogAdapter();
-    const useCase = new EncryptApiKeyUseCase(
-      encryption,
-      metadataStore,
-      auditLog,
-    );
+    const useCase = new EncryptApiKeyUseCase(encryption, keyStore, auditLog);
 
     const result = await useCase.execute({
       apiKey: "sk-abcdefghijklmnopqrstuvwxyz123456",
@@ -99,13 +92,9 @@ describe("EncryptApiKeyUseCase", () => {
 
   it("passes the correct provider and userId to encryption", async () => {
     const encryption = new StubEncryptionAdapter();
-    const metadataStore = new StubKeyMetadataAdapter();
+    const keyStore = new StubKeyStoreAdapter();
     const auditLog = new StubAuditLogAdapter();
-    const useCase = new EncryptApiKeyUseCase(
-      encryption,
-      metadataStore,
-      auditLog,
-    );
+    const useCase = new EncryptApiKeyUseCase(encryption, keyStore, auditLog);
 
     const result = await useCase.execute({
       apiKey: "sk-ant-abcdefghijklmnopqrstuvwxyz1234567890abcdef",
@@ -119,37 +108,36 @@ describe("EncryptApiKeyUseCase", () => {
     }
   });
 
-  it("records an audit event on successful encryption", async () => {
+  it("records each stored key, and that the one it replaced was revoked", async () => {
     const encryption = new StubEncryptionAdapter();
-    const metadataStore = new StubKeyMetadataAdapter();
+    const keyStore = new StubKeyStoreAdapter();
     const auditLog = new StubAuditLogAdapter();
-    const useCase = new EncryptApiKeyUseCase(
-      encryption,
-      metadataStore,
-      auditLog,
-    );
+    const useCase = new EncryptApiKeyUseCase(encryption, keyStore, auditLog);
 
-    await useCase.execute({
+    const input = {
       apiKey: "sk-abcdefghijklmnopqrstuvwxyz123456",
-      provider: "openai",
+      provider: "openai" as const,
       userId: "user-1",
-    });
+    };
+    await useCase.execute(input);
+    await useCase.execute(input);
 
-    const events = auditLog.getEvents();
-    assert.strictEqual(events.length, 1);
-    assert.strictEqual(events[0].eventType, "byok.key_stored");
-    assert.strictEqual(events[0].userId, "user-1");
+    const [first, second] = keyStore.rows.map((row) => row.keyId);
+    assert.deepStrictEqual(
+      auditLog.getEvents().map((e) => [e.eventType, e.keyId]),
+      [
+        ["byok.key_stored", first],
+        ["byok.key_revoked", first],
+        ["byok.key_stored", second],
+      ],
+    );
   });
 
   it("uses the active key version from encryption adapter", async () => {
     const encryption = new StubEncryptionAdapter({ activeVersion: 3 });
-    const metadataStore = new StubKeyMetadataAdapter();
+    const keyStore = new StubKeyStoreAdapter();
     const auditLog = new StubAuditLogAdapter();
-    const useCase = new EncryptApiKeyUseCase(
-      encryption,
-      metadataStore,
-      auditLog,
-    );
+    const useCase = new EncryptApiKeyUseCase(encryption, keyStore, auditLog);
 
     const result = await useCase.execute({
       apiKey: "sk-abcdefghijklmnopqrstuvwxyz123456",
@@ -159,7 +147,8 @@ describe("EncryptApiKeyUseCase", () => {
 
     assert.strictEqual(result.success, true);
     if (result.success) {
-      assert.match(result.value.ciphertext, /^v3:/);
+      assert.strictEqual(keyStore.rows[0].secretVersion, 3);
+      assert.match(keyStore.rows[0].ciphertext, /^v3:/);
     }
   });
 });

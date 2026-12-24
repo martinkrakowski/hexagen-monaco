@@ -17,6 +17,9 @@ interface ProjectCardGridProps {
   /** Hides a delete the server would refuse. The server stays the judge. */
   canDeleteProject?: (id: string) => boolean;
   onRenameProject: (id: string, newName: string) => void;
+  /** No share action is shown unless this says so. */
+  canShareProject?: (id: string) => boolean;
+  onShareProject?: (id: string) => void;
 }
 
 export function ProjectCardGrid({
@@ -25,6 +28,8 @@ export function ProjectCardGrid({
   onDeleteProject,
   canDeleteProject = () => true,
   onRenameProject,
+  canShareProject,
+  onShareProject,
 }: ProjectCardGridProps) {
   const {
     sort,
@@ -76,6 +81,8 @@ export function ProjectCardGrid({
             onRequestRename={handleStartRename}
             onRequestDelete={overlay.requestDelete}
             canDelete={canDeleteProject}
+            canShare={canShareProject}
+            onRequestShare={onShareProject}
             relativeTime={relativeTime}
             shortDate={shortDate}
             renameOverlay={

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { memo, useRef, useEffect } from "react";
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Trash2, Users } from "lucide-react";
 import { Checkbox, Button, Tooltip } from "@hexagen/ui";
 import type { ProjectListItem } from "../domain/project-list";
 
@@ -13,6 +13,8 @@ interface ProjectRowProps {
   onRequestRename: (id: string) => void;
   onRequestDelete: (id: string) => void;
   canDelete?: boolean;
+  /** Absent when this project offers no sharing to the caller. */
+  onRequestShare?: (id: string) => void;
   relativeTime: (ts: number) => string;
   shortDate: (ts: number) => string;
   isRenaming?: boolean;
@@ -30,6 +32,7 @@ export const ProjectRow = memo(function ProjectRow({
   onRequestRename,
   onRequestDelete,
   canDelete = true,
+  onRequestShare,
   relativeTime,
   shortDate,
   isRenaming = false,
@@ -137,7 +140,7 @@ export const ProjectRow = memo(function ProjectRow({
       <td className="w-32 px-3 py-2 text-sm text-muted-foreground hidden lg:table-cell">
         {shortDate(item.createdAt)}
       </td>
-      <td className="w-20 px-3 py-2">
+      <td className="w-32 px-3 py-2">
         <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
           <Button
             variant="ghost"
@@ -148,6 +151,17 @@ export const ProjectRow = memo(function ProjectRow({
           >
             <Pencil className="h-4 w-4" />
           </Button>
+          {onRequestShare && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => onRequestShare(item.id)}
+              aria-label={`Share ${item.name}`}
+              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <Users className="h-4 w-4" />
+            </Button>
+          )}
           {canDelete && (
             <Button
               variant="ghost"
