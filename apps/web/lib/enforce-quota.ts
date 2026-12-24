@@ -26,13 +26,7 @@ export interface QuotaRefusal {
  * When not `ok`, return the ready JSON `response` (JSON routes) or format an
  * error from `status`, `message` and `headers` (the streaming routes).
  */
-export type QuotaGate =
-  | {
-      ok: true;
-      /** Give the counted request back (see `QuotaStore.refund`). */
-      refund?: (options: { includeTotal: boolean }) => void;
-    }
-  | ({ ok: false } & QuotaRefusal);
+export type QuotaGate = { ok: true } | ({ ok: false } & QuotaRefusal);
 
 /** The account id from the verified session token, never from the request's
  * body or a plain header. */
@@ -136,27 +130,12 @@ export async function enforceDailyQuota(
   if (!userId) return { ok: false, ...signInRefusal() };
 
   let result: QuotaResult;
-  let counter: QuotaStore;
-  const now = Date.now();
   try {
-    counter = store ?? getQuotaStore();
-    result = counter.consume(userSubject(userId), kind, now);
+    result = (store ?? getQuotaStore()).consume(userSubject(userId), kind);
   } catch (error) {
     return { ok: false, ...unavailableRefusal(error, kind) };
   }
 
-  if (result.allowed) {
-    return {
-      ok: true,
-      refund: (options) => {
-        try {
-          counter.refund(userSubject(userId), kind, options, now);
-        } catch (error) {
-          // The request stays counted.
-          logger.error("[quota] refund failed", { error, kind });
-        }
-      },
-    };
-  }
+  if (result.allowed) return { ok: true };
   return { ok: false, ...limitRefusal(kind, result) };
 }

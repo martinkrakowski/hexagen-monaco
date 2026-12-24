@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import { checkRateLimit } from "../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../lib/enforce-quota";
-import { longOptionMessage } from "../../../../../lib/quota-store";
 import {
   DESCRIPTION_MAX_LENGTH,
   ExecuteFullStagedGenerationUseCase,
@@ -87,14 +86,6 @@ export async function POST(request: NextRequest) {
       }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
-  }
-
-  const tooLong = longOptionMessage(body);
-  if (tooLong) {
-    return new Response(JSON.stringify({ type: "error", message: tooLong }), {
-      status: 400,
-      headers: { "Content-Type": "application/json" },
-    });
   }
 
   // Daily limit (per account, plus the total) — consumed only after the
