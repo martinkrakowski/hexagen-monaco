@@ -154,6 +154,7 @@ describe("text that could move where a CHECK ends", () => {
     "CREATE TABLE t (a text CHECK (a <> $$)$$));",
     "CREATE TABLE t (a text CHECK (a <> $x$), MARKER int, c int CHECK (c <> $x$));",
     "CREATE TABLE t (a int CHECK (a > 0); CREATE TABLE u (b int));",
+    "CREATE TABLE t (a int, /* old /* x */ -- */ b int,\n c int);",
   ])("refuses in both modes: %s", (sql) => {
     const result = parseSqlDdl("test", sql);
     expect(result.success).toBe(false);
