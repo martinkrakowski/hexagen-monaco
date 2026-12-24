@@ -24,6 +24,7 @@ ALTER TABLE "project" ADD CONSTRAINT "project_customer_id_ref_fk" FOREIGN KEY ("
 ALTER TABLE "item" ADD COLUMN "item_id" uuid CONSTRAINT "item_item_id_item_id_fk" REFERENCES "item"("id"); -- nullable: safe add on existing rows
 ALTER TABLE "item" ADD COLUMN "item_id_ref" text GENERATED ALWAYS AS (tenant_id::text || ':' || item_id::text) STORED;
 ALTER TABLE "item" ADD CONSTRAINT "item_item_id_ref_fk" FOREIGN KEY ("item_id_ref") REFERENCES "item"("tenant_ref");
+CREATE UNIQUE INDEX "item_tenant_id_item_id_key" ON "item" ("tenant_id", "item_id");
 CREATE TABLE "item_item_item_peers" (
   "tenant_id" uuid NOT NULL,
   "source_system" text NOT NULL,

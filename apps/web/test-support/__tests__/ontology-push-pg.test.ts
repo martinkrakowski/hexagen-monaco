@@ -307,6 +307,27 @@ describe("ontology push on a database with rows", () => {
     expect(await snapshot()).toBe(before);
   });
 
+  it("rolls back when rows already share the target of a unique link", async () => {
+    await filled();
+    const shared = "00000000-0000-4000-8000-000000000001";
+    await database.pool.query(
+      `INSERT INTO project (id, tenant_id, source_system, source_record_id, source_location, project_code, status, customer_id)
+       VALUES (gen_random_uuid(), '${TENANT_A}', 's', 'r', 'l', 'p9', 'open', '${shared}')`,
+    );
+    const before = await snapshot();
+    const name = "project_tenant_id_customer_id_key";
+    const outcome = await push(
+      project([
+        `CREATE UNIQUE INDEX "${name}" ON "project" USING btree ("tenant_id","customer_id");`,
+      ]),
+    );
+    expect(outcome.exitCode).toBe(1);
+    expect(outcome.err.join("\n")).toContain(`23505 project ${name}`);
+    expect(JSON.stringify(outcome)).not.toContain(TENANT_A);
+    expect(JSON.stringify(outcome)).not.toContain(shared);
+    expect(await snapshot()).toBe(before);
+  });
+
   it("rolls back when the check of the database finds something", async () => {
     await filled();
     await database.pool.query("ALTER TABLE project DISABLE TRIGGER ALL");
@@ -627,7 +648,12 @@ describe("a supported change to a schema that is there", () => {
       entity.properties = { ...entity.properties, [key]: property };
     }
     change.links?.forEach(([from, to, cardinality], i) => {
-      const join = { from_field: "id", to_field: "id" };
+      const key = (name: string) =>
+        cardinality === "one_to_one"
+          ? ontology.entities.find((e: { name: string }) => e.name === name)
+              .identity_keys[0]
+          : "id";
+      const join = { from_field: key(from), to_field: key(to) };
       ontology.links.push({
         name: `ADDED_${i}`,
         from,

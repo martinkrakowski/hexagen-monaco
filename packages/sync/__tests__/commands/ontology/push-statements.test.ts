@@ -134,6 +134,20 @@ describe("checkPlan", () => {
     expect(check(plan).ordered).toEqual([plan[1], plan[3], plan[0], plan[2]]);
   });
 
+  it("orders the plan of a new one-to-one link, however it arrives", () => {
+    const table = 'ALTER TABLE "project"';
+    const column = `${table} ADD COLUMN "customer_id" uuid NOT NULL;`;
+    const reference = `${table} ADD COLUMN "customer_id_ref" text GENERATED ALWAYS AS (${REF}) STORED;`;
+    const index = `CREATE UNIQUE INDEX "project_tenant_id_customer_id_key" ON "project" USING btree ("tenant_id","customer_id");`;
+    const keys = [
+      fk("ON DELETE no action ON UPDATE no action"),
+      `${table} ADD CONSTRAINT "r" FOREIGN KEY ("customer_id_ref") REFERENCES "public"."customer"("tenant_ref") ON DELETE no action ON UPDATE no action;`,
+    ];
+    const ordered = [column, reference, index, ...keys];
+    const shuffled = [keys[0]!, index, reference, keys[1]!, column];
+    expect(check(shuffled)).toEqual({ ordered, refused: [] });
+  });
+
   it("refuses a column name that holds more than a name", () => {
     const quoted = 'ALTER TABLE "project" ADD COLUMN "a GENERATED b" text;';
     expect(check([quoted]).refused).toEqual([quoted]);

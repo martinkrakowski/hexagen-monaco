@@ -12,6 +12,29 @@ root:
 node packages/sync/dist/cli.js ontology generate --root packages/ontology/__tests__/fixtures/example
 ```
 
+## What the database enforces for a link
+
+A linked row always belongs to the same tenant. For each cardinality:
+
+- `one_to_one`: `<to>_id` on the `from` table. No two rows of a tenant link to
+  the same row. Not every row has to be linked to (every `from` row must have a
+  link), except for a link of an entity to itself or two such links in opposite
+  directions.
+- `many_to_one`: `<to>_id` on the `from` table. Any number of rows link to the
+  same row.
+- `one_to_many`: `<from>_id` on the `to` table. Each row there links to one
+  `from` row.
+- `many_to_many`: a link table that holds each pair once per tenant.
+
+A link column is `NOT NULL`, except while a migration that added it to an
+existing table has left it to be filled. So rows whose links form a closed
+circle must be inserted in one statement.
+
+A database that already has a `one_to_one` link gets no unique index from a
+migration. A newly generated `verify.ts` refuses it until the index is there.
+Resolve the rows that share a target, then run `hexagen ontology push`, or
+create the index with the name `schema.ts` gives it.
+
 ## Using the policies
 
 The policies read two settings, `app.tenant_id` and `app.role`. The application

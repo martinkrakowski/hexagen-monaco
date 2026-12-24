@@ -127,6 +127,10 @@ Links within one tenant:
   rewrites that table under an `ACCESS EXCLUSIVE` lock: until the migration
   commits, nothing can read or write it, and nothing can write the table the
   link points to. Plan it for a quiet time on a large table.
+- A database that already has a `one_to_one` link gets no unique index from a
+  migration. A newly generated `verify.ts` refuses it until the index is there.
+  Resolve the rows that share a target, then run `hexagen ontology push`, or
+  create the index with the name `schema.ts` gives it.
 - No upgrade is written for a database made by an earlier state of the
   generator: do not run `drizzle-kit push` on it. A new migration that adds or
   removes a link fails with error 42703. A migration that adds an entity or a
@@ -285,7 +289,9 @@ await assertDatabaseReady(async (sql) => (await pool.query(sql)).rows);
   `allowPermissivePolicies: ["table.policy"]`); the types of `tenant_id`, `id`
   and the link columns, all `NOT NULL`; the reference columns and their
   expressions; the unique constraint on `tenant_ref` and both foreign keys of
-  each link, validated, not deferrable and in force.
+  each link, validated, not deferrable and in force; the unique index of each
+  `one_to_one` link, over `tenant_id` and the link column, valid and not
+  partial.
 - A policy or reference column may use only built-in functions, operators, types
   and casts; a reference column needs a deterministic collation. No table may be
   a partition, a parent or a child of another, and `session_replication_role`
@@ -302,7 +308,7 @@ await assertDatabaseReady(async (sql) => (await pool.query(sql)).rows);
   the application.
 - Database rights (`GRANT`) are not checked, because the generator does not
   know the database roles. Nor are roles that the connected role can switch to,
-  indexes, other columns, triggers and rules on the generated tables, or objects
+  other indexes, other columns, triggers and rules on the generated tables, or objects
   the schema does not describe, such as views, functions and tables that left
   the ontology.
 - It knows the conditions as PostgreSQL 16, 17 and 18 print them. It sets

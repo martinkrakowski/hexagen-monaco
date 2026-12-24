@@ -20,6 +20,12 @@ export interface ExpectedKey {
   readonly references: string;
 }
 
+/** A unique index over these columns, in this order. */
+export interface ExpectedIndex {
+  readonly name: string;
+  readonly columns: readonly string[];
+}
+
 /** A policy, its conditions as PostgreSQL prints them back. */
 export interface ExpectedPolicy {
   readonly name: string;
@@ -36,6 +42,8 @@ export interface ExpectedTable {
   /** The unique constraint on `tenant_ref`; a link table has none. */
   readonly tenantKey?: string;
   readonly keys: readonly ExpectedKey[];
+  /** The indexes of one-to-one links; other indexes are not checked. */
+  readonly indexes?: readonly ExpectedIndex[];
   readonly policies: readonly ExpectedPolicy[];
 }
 
@@ -100,6 +108,7 @@ interface Table {
   columns: { name: string; type: string; expression?: string }[];
   tenantKey?: string;
   keys: { name?: string; column: string; target: string; references: string }[];
+  indexes?: { name: string; columns: string[] }[];
   policies: { name: string; permissive: boolean; command: string; using: string; check: string | null }[];
 }
 
@@ -150,6 +159,15 @@ __SETTINGS_SQL__
   "        'triggers', (SELECT pg_catalog.string_agg(g.tgenabled::pg_catalog.text, '') FROM pg_catalog.pg_trigger g",
   "          WHERE g.tgconstraint OPERATOR(pg_catalog.=) k.oid))), '[]')",
   "      FROM pg_catalog.pg_constraint k WHERE k.conrelid OPERATOR(pg_catalog.=) c.oid AND k.contype OPERATOR(pg_catalog.=) ANY (ARRAY['f', 'u']::pg_catalog.\"char\"[])),",
+  "    'indexes', (SELECT COALESCE(pg_catalog.json_agg(pg_catalog.json_build_object(",
+  "        'name', n.relname, 'unique', i.indisunique, 'immediate', i.indimmediate, 'partial', i.indpred IS NOT NULL,",
+  "        'valid', i.indisvalid, 'ready', i.indisready, 'keys', i.indnkeyatts,",
+  "        'defaultClasses', (SELECT pg_catalog.bool_and(o.opcdefault) FROM pg_catalog.unnest(i.indclass::pg_catalog.oid[]) AS u(class)",
+  "          JOIN pg_catalog.pg_opclass o ON o.oid OPERATOR(pg_catalog.=) u.class),",
+  "        'columns', (SELECT pg_catalog.json_agg(a.attname ORDER BY u.i) FROM pg_catalog.unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY u(n, i)",
+  "          LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) i.indrelid AND a.attnum OPERATOR(pg_catalog.=) u.n))), '[]')",
+  "      FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class n ON n.oid OPERATOR(pg_catalog.=) i.indexrelid",
+  "      WHERE i.indrelid OPERATOR(pg_catalog.=) c.oid),",
   "    'policies', (SELECT COALESCE(pg_catalog.json_agg(pg_catalog.json_build_object(",
   "        'name', p.polname, 'permissive', p.polpermissive, 'command', p.polcmd,",
   "        'roles', pg_catalog.array_to_string(p.polroles, ','),",
@@ -164,6 +182,7 @@ __SETTINGS_SQL__
 const RUN_RLS = "run rls.sql";
 const APPLY = "apply the generated schema, then run rls.sql";
 const COLUMN = "push does not see every such change: correct the column in a migration";
+const INDEX = "drop it in a migration and add it as the generated schema has it";
 const KEY = "drop the constraint in a migration and add it as the generated schema has it";
 
 // Named members, for a compiler that refuses dot access to index signatures.
@@ -174,7 +193,8 @@ type Member =
   | "references" | "validated" | "deferrable" | "enforced" | "actions"
   | "triggers" | "policies" | "permissive" | "command" | "using" | "check"
   | "replication" | "inherits" | "builtIn" | "deterministic" | "settings"
-  | "set" | "defaults";
+  | "set" | "defaults" | "indexes" | "unique" | "immediate" | "partial"
+  | "valid" | "ready" | "keys" | "defaultClasses";
 type Row = Partial<Record<Member, unknown>>;
 type Add = (object: string, problem: string, fix: string) => void;
 
@@ -255,6 +275,21 @@ function checkKeys(table: Table, found: Row, add: Add): void {
   }
 }
 
+function checkIndexes(table: Table, found: Row, add: Add): void {
+  for (const wanted of table.indexes ?? []) {
+    const object = "unique index " + wanted.name;
+    const index = rows(found.indexes).find((i) => i.name === wanted.name);
+    if (index === undefined) add(object, "is missing", APPLY);
+    else if (
+      index.unique !== true || index.immediate !== true || index.partial !== false ||
+      index.valid !== true || index.ready !== true ||
+      // Included columns are listed too, but are not part of what is unique.
+      index.keys !== wanted.columns.length || index.defaultClasses !== true ||
+      JSON.stringify(index.columns) !== JSON.stringify(wanted.columns)
+    ) add(object, "is different or not in force", INDEX);
+  }
+}
+
 function checkPolicies(table: Table, found: Row, allowed: readonly string[], add: Add): void {
   const policies = rows(found.policies);
   for (const wanted of table.policies) {
@@ -325,6 +360,7 @@ export async function assertDatabaseReady(query: Query, options: DatabaseCheckOp
     if (found.forced !== true) add("row level security", "is not forced", RUN_RLS);
     checkColumns(table, found, add);
     checkKeys(table, found, add);
+    checkIndexes(table, found, add);
     checkPolicies(table, found, options.allowPermissivePolicies ?? [], add);
   }
   if (findings.length > 0) throw new DatabaseNotReadyError(findings);

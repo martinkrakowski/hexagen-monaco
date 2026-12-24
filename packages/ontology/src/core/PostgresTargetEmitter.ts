@@ -303,6 +303,8 @@ interface EnumPlan {
 interface ForeignKeyPlan {
   readonly columnName: string;
   readonly targetTableId: string;
+  /** The unique index of a one-to-one link. */
+  readonly indexName?: string;
 }
 
 interface JunctionPlan {
@@ -571,7 +573,18 @@ function planLinks(
     ) {
       const columnName = `${to.tableId}_id`;
       claimFkColumn(usedColumns, from.tableId, columnName, path);
-      from.foreignKeys.push({ columnName, targetTableId: to.tableId });
+      const indexName =
+        link.cardinality === "one_to_one"
+          ? uniqueIndexName(from.tableId, [columnName])
+          : undefined;
+      if (indexName !== undefined) {
+        registry.claimSql(indexName, path, "unique index");
+      }
+      from.foreignKeys.push({
+        columnName,
+        targetTableId: to.tableId,
+        indexName,
+      });
     } else {
       fail(
         "MALFORMED_ONTOLOGY",
@@ -823,14 +836,20 @@ function renderSchema(
         `.unique("${tenantRefKeyName(plan.tableId)}")`,
       ),
     );
-    const indexLines =
-      plan.uniqueIndexName === undefined
+    const uniqueLine = (name: string, columns: readonly string[]) =>
+      `  uniqueIndex("${name}").on(${self}.tenant_id, ${columns
+        .map((column) => `${self}.${column}`)
+        .join(", ")}),`;
+    const indexLines = [
+      ...(plan.uniqueIndexName === undefined
         ? []
-        : [
-            `  uniqueIndex("${plan.uniqueIndexName}").on(${self}.tenant_id, ${plan.entity.identity_keys
-              .map((k) => `${self}.${k}`)
-              .join(", ")}),`,
-          ];
+        : [uniqueLine(plan.uniqueIndexName, plan.entity.identity_keys)]),
+      ...plan.foreignKeys.flatMap((fk) =>
+        fk.indexName === undefined
+          ? []
+          : [uniqueLine(fk.indexName, [fk.columnName])],
+      ),
+    ];
     if (indexLines.length > 0) usedImports.add("uniqueIndex");
     const head = `export const ${plan.tsName} = pgTable("${plan.tableId}", {`;
     const body = lines.join("\n");
@@ -978,6 +997,7 @@ function expectedTables(
     own: readonly ExpectedColumn[],
     links: readonly (readonly [string, string])[],
     tenantKey?: string,
+    indexes?: ExpectedTable["indexes"],
   ): ExpectedTable => {
     const linked = links.map(([column, targetTableId]) =>
       expectedLink(
@@ -996,6 +1016,7 @@ function expectedTables(
       ],
       tenantKey,
       keys: linked.flatMap((link) => link.keys),
+      indexes: indexes?.length ? indexes : undefined,
       policies: planned.policies.map((policy) => ({
         name: policy.name,
         permissive: policy.as === "permissive",
@@ -1017,6 +1038,11 @@ function expectedTables(
           (fk) => [fk.columnName, fk.targetTableId] as const,
         ),
         tenantRefKeyName(plan.tableId),
+        plan.foreignKeys.flatMap((fk) =>
+          fk.indexName === undefined
+            ? []
+            : [{ name: fk.indexName, columns: ["tenant_id", fk.columnName] }],
+        ),
       ),
     ),
     ...plans.flatMap((plan) =>
