@@ -51,6 +51,10 @@ export class GenerateManifestPipelineToolUseCase implements GenerateManifestPipe
     }
     const known = new Set(existing.value);
 
+    // Last check: the proposals below are stored without yielding to I/O, so a
+    // started set is finished and reported.
+    if (input.signal?.aborted) throw new Error("Request aborted");
+
     try {
       for (const ctx of contexts) {
         if (known.has(ctx.name)) {

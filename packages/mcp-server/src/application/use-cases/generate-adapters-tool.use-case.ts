@@ -16,10 +16,13 @@ export class GenerateAdaptersToolUseCase implements GenerateAdaptersToolPort {
       return { adapters: [] };
     }
 
-    return this.port.generateAdapters({
-      contextName: input.contextName,
-      portNames: input.portNames,
-      maxRetries: input.maxRetries,
-    });
+    return this.port.generateAdapters(
+      {
+        contextName: input.contextName,
+        portNames: input.portNames,
+        maxRetries: input.maxRetries,
+      },
+      input.signal,
+    );
   }
 }

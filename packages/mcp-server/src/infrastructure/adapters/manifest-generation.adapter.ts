@@ -200,6 +200,9 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
       request.signal,
     );
 
+    // A cancel can arrive after the last model call has answered.
+    if (request.signal?.aborted) throw new Error("Request aborted");
+
     const normalized = normalizeDraft(draft);
     const validation = validateDraft(normalized);
     const manifest = draftToManifest(normalized);
@@ -305,7 +308,9 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
           );
           adapters =
             result.adapters as unknown as ManifestDraft["boundedContexts"][number]["adapters"];
-        } catch {
+        } catch (error) {
+          // A cancel is not "no adapters".
+          if (signal?.aborted) throw error;
           adapters = [];
         }
       }
