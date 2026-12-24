@@ -1,5 +1,6 @@
 import { describe, it, beforeAll, afterAll, vi } from "vitest";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -101,9 +102,19 @@ async function brokenImports(root: string): Promise<string[]> {
     if (d.code === UNRESOLVED_MODULE) {
       const specifier = /Cannot find module '([^']+)'/.exec(message)?.[1] ?? "";
       if (!specifier.startsWith(".")) return [];
+      // A stylesheet the project did get has no types; a missing one fails.
+      const from = d.file?.fileName ?? root;
+      if (
+        specifier.endsWith(".css") &&
+        existsSync(path.resolve(path.dirname(from), specifier))
+      ) {
+        return [];
+      }
     } else if (d.code !== NO_OVERLAP && !MISSING_MEMBER.has(d.code)) {
       return [];
     }
+    // A class whose base comes from an absent package has no inherited members.
+    if (d.file?.text.slice(0, d.start).endsWith("this.")) return [];
     const file = d.file ? path.relative(root, d.file.fileName) : "";
     return [`${file}: TS${d.code} ${message}`];
   });
@@ -182,19 +193,38 @@ const templateIds = (await fs.readdir(TEMPLATES_DIR)).filter(
   (id) => !id.startsWith("_"),
 );
 
-// Select answers that change which code is emitted, on top of the booleans.
-const SELECT_VARIANTS: [string, Record<string, QuestionAnswer>][] = [
-  ["env-setup", { dotenv_tool: "dotenv" }],
-  ["env-setup", { dotenv_tool: "dotenv-expand" }],
-  ...["memory", "supabase", "redis", "postgres"].flatMap((checkpointing) =>
-    ["simple-chain", "research-agent"].flatMap(
-      (graph_type): [string, Record<string, QuestionAnswer>][] => [
-        ["langgraph", { checkpointing, graph_type }],
-        ["langgraph", { checkpointing, graph_type, human_in_loop: true }],
-      ],
-    ),
+// Every other option of every select question, one at a time.
+const optionVariants: [string, Record<string, QuestionAnswer>][] =
+  templateIds.flatMap((id) => {
+    const manifest = JSON.parse(
+      readFileSync(path.join(TEMPLATES_DIR, id, "manifest.json"), "utf-8"),
+    ) as { questions?: TemplateQuestion[] };
+    return (manifest.questions ?? []).flatMap((q) =>
+      q.type === "select"
+        ? q.options
+            .filter((option) => option !== q.default)
+            .map((option): [string, Record<string, QuestionAnswer>] => [
+              id,
+              { [q.id]: option },
+            ])
+        : [],
+    );
+  });
+
+// Answers that only matter together.
+const COMBINED_VARIANTS: [string, Record<string, QuestionAnswer>][] = [
+  "memory",
+  "supabase",
+  "redis",
+  "postgres",
+].flatMap((checkpointing) =>
+  ["simple-chain", "research-agent"].map(
+    (graph_type): [string, Record<string, QuestionAnswer>] => [
+      "langgraph",
+      { checkpointing, graph_type, human_in_loop: true },
+    ],
   ),
-];
+);
 
 async function brokenIn(
   id: string,
@@ -226,7 +256,7 @@ describe("every template resolves its own files", () => {
     60_000,
   );
 
-  it.each(SELECT_VARIANTS)(
+  it.each([...optionVariants, ...COMBINED_VARIANTS])(
     "%s with %o",
     async (id, answers) => {
       assert.deepEqual(await brokenIn(id, answers), []);
