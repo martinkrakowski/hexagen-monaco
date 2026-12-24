@@ -27,17 +27,6 @@ describe("ModelSelectionStateMachine", () => {
       to: GenerateWithAiScreenState;
     }> = [
       {
-        name: "SELECT_CLOUD_PROVIDER",
-        from: "model_selection",
-        event: {
-          type: "SELECT_CLOUD_PROVIDER",
-          provider: "openai",
-          apiKey: "sk-test",
-          remember: false,
-        },
-        to: "key_validation",
-      },
-      {
         name: "SKIP_AI_SETUP",
         from: "idle",
         event: { type: "SKIP_AI_SETUP" },
@@ -127,7 +116,6 @@ describe("ModelSelectionStateMachine", () => {
   describe("isBlockingState", () => {
     it("should return true for blocking states", () => {
       assert.strictEqual(isBlockingState("model_downloading"), true);
-      assert.strictEqual(isBlockingState("key_validation"), true);
       assert.strictEqual(isBlockingState("generating"), true);
     });
 

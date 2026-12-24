@@ -1,4 +1,4 @@
-import { Button, Badge, Spinner } from "@hexagen/ui";
+import { Button, Badge } from "@hexagen/ui";
 import type { ClarificationTrigger } from "@hexagen/agentic-interaction";
 import type { DomainModelId } from "../../../lib/llm-interfaces";
 import { GENERATE_WITH_AI_ERROR_MESSAGES } from "./GenerateWithAiError";
@@ -142,23 +142,6 @@ export function StateView({
         <Button onClick={() => actions.transitionTo("idle")}>
           Back to Description
         </Button>
-      </div>
-    );
-  }
-
-  // Key validation
-  if (flowState.state === "key_validation") {
-    return (
-      <div className="space-y-6 text-center">
-        <h2 className="text-2xl font-bold text-foreground">
-          Validating API Key
-        </h2>
-        <p className="text-base text-muted-foreground">
-          Please wait while we validate your API key...
-        </p>
-        <div className="flex justify-center">
-          <Spinner className="h-8 w-8" />
-        </div>
       </div>
     );
   }

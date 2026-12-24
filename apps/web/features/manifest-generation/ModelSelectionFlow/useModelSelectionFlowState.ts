@@ -8,7 +8,6 @@ import type {
 import {
   getModelPreferences,
   saveModelPreferences,
-  type ApiKeyManager,
 } from "./modelPreferencesStorage";
 import type { GenerateWithAiErrorCode } from "../GenerateWithAi/GenerateWithAiError";
 import { deriveStateFromEvent } from "./types";
@@ -26,7 +25,6 @@ export type {
 export type { DomainModelId };
 
 import { useModelDownloadActions } from "./useModelDownloadActions";
-import { useCloudProviderActions } from "./useCloudProviderActions";
 import { useModelSelectionFlowEffects } from "./useModelSelectionFlowEffects";
 
 export function useModelSelectionFlowState(
@@ -39,9 +37,6 @@ export function useModelSelectionFlowState(
     isModelReady: false,
   });
 
-  const [apiKeyManager, setApiKeyManager] = useState<ApiKeyManager | null>(
-    null,
-  );
   const hasCheckedCache = useRef(false);
   const preferences = useRef(getModelPreferences());
   const downloadIntentRef = useRef(0);
@@ -52,7 +47,6 @@ export function useModelSelectionFlowState(
     llmContext,
     hasCheckedCache,
     preferences,
-    setApiKeyManager,
   });
 
   const { cancelModelDownload, repairModelDownload } = useModelDownloadActions({
@@ -60,16 +54,6 @@ export function useModelSelectionFlowState(
     initializeModel,
     cancelDownload,
     downloadIntentRef,
-  });
-
-  const {
-    selectCloudProvider,
-    validateApiKey,
-    loadSavedApiKey,
-    clearStoredApiKey,
-  } = useCloudProviderActions({
-    setFlowState,
-    apiKeyManager,
   });
 
   const transitionTo = useCallback((state: GenerateWithAiScreenState) => {
@@ -111,12 +95,10 @@ export function useModelSelectionFlowState(
   const retryGeneration = useCallback(() => {
     if (flowState.selectedModelId) {
       setFlowState((prev) => ({ ...prev, state: "generating", error: null }));
-    } else if (flowState.cloudApiKey) {
-      setFlowState((prev) => ({ ...prev, state: "generating", error: null }));
     } else {
       setFlowState((prev) => ({ ...prev, state: "idle", error: null }));
     }
-  }, [flowState.cloudApiKey, flowState.selectedModelId]);
+  }, [flowState.selectedModelId]);
 
   const regenerateManifest = useCallback(() => {
     setFlowState((prev) => ({
@@ -165,7 +147,6 @@ export function useModelSelectionFlowState(
   const actions: ModelSelectionFlowActions = useMemo(
     () => ({
       transitionTo,
-      selectCloudProvider,
       skipAiSetup,
       cancelModelDownload,
       setError,
@@ -173,9 +154,6 @@ export function useModelSelectionFlowState(
       retryGeneration,
       restartFromSelection,
       proceedToWizard,
-      clearStoredApiKey,
-      validateApiKey,
-      loadSavedApiKey,
       regenerateManifest,
       repairModelDownload,
       setClarificationNeeded,
@@ -183,7 +161,6 @@ export function useModelSelectionFlowState(
     }),
     [
       transitionTo,
-      selectCloudProvider,
       skipAiSetup,
       cancelModelDownload,
       setError,
@@ -191,9 +168,6 @@ export function useModelSelectionFlowState(
       retryGeneration,
       restartFromSelection,
       proceedToWizard,
-      clearStoredApiKey,
-      validateApiKey,
-      loadSavedApiKey,
       regenerateManifest,
       repairModelDownload,
       setClarificationNeeded,
