@@ -273,14 +273,6 @@ package_rules:
       - '@hexagen/agentic-interaction'
       - '@hexagen/local-llm'
 
-  - name: 'llm-driver'
-    allowed_imports:
-      - '@hexagen/shared'
-      - '@hexagen/core-domain'
-      - '@hexagen/local-llm'
-      - '@hexagen/byok'
-      - '@hexagen/agentic-interaction'
-
 # Turns on `context-declaration-drift`. This repository's
 # `.architecture/contexts/**/context.yaml` files are a CURATED OWNERSHIP
 # REGISTRY (ADR-0057): every `layers.*` entry names a symbol, spelled exactly as
