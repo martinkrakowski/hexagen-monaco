@@ -6,10 +6,17 @@ import {
   checkAnswer,
   InvalidAnswerError,
 } from "../../src/application/check-answer.js";
+import { AddTemplateUseCase } from "../../src/application/use-cases/add-template.use-case.js";
+import { DefaultingQuestionEngine } from "../../src/infrastructure/defaulting-question-engine.adapter.js";
+import { InMemoryTemplateConfigStore } from "../../src/infrastructure/in-memory-template-config-store.adapter.js";
 import { InMemoryAddOnMaterializer } from "../../src/infrastructure/in-memory-add-on-materializer.js";
 import { createFileSystemTemplateFileLoader } from "../../src/infrastructure/file-system-template-file-loader.js";
 import { FileSystemTemplateRegistry } from "../../src/infrastructure/template-registry.adapter.js";
-import type { TemplateQuestion, AnswerMap } from "../../src/domain/index.js";
+import type {
+  TemplateManifest,
+  TemplateQuestion,
+  AnswerMap,
+} from "../../src/domain/index.js";
 
 const prompt = "p";
 const options = ["a", "b"];
@@ -105,4 +112,57 @@ describe("materializing with supplied answers", () => {
     assert.deepStrictEqual(result.errors, []);
     assert.ok(result.files.size > 0);
   });
+});
+
+describe("supplied answers for a question named like an inherited property", () => {
+  const answersFor = async (id: string, supplied: AnswerMap) => {
+    const manifest: TemplateManifest = {
+      id: "stub",
+      name: "stub",
+      description: "stub",
+      version: "1.0.0",
+      requires: [],
+      conflicts: [],
+      questions: [{ id, type: "text", prompt, default: "from-default" }],
+      envVars: [],
+      outputs: [],
+      checklist: [],
+    };
+    const emitted: AnswerMap[] = [];
+    const useCase = new AddTemplateUseCase(
+      { loadAll: async () => [manifest], loadOne: async () => manifest },
+      new DefaultingQuestionEngine(),
+      {
+        emit: async (_manifest, answers) => {
+          emitted.push(answers);
+          return { warnings: [], generatedFiles: [] };
+        },
+      },
+      new InMemoryTemplateConfigStore(),
+      true,
+    );
+    await useCase.execute({
+      templateIds: ["stub"],
+      projectRoot: "/unused",
+      overrideAnswers: { stub: supplied },
+    });
+    return emitted;
+  };
+
+  it.each(["constructor", "toString"])(
+    "uses the default for '%s' when no answer of its own is supplied",
+    async (id) => {
+      const emitted = await answersFor(id, {});
+      assert.deepStrictEqual(emitted, [{ [id]: "from-default" }]);
+    },
+  );
+
+  it.each(["constructor", "toString"])(
+    "uses the supplied answer for '%s' when it is an own key",
+    async (id) => {
+      const supplied = JSON.parse(`{"${id}":"from-caller"}`) as AnswerMap;
+      const emitted = await answersFor(id, supplied);
+      assert.deepStrictEqual(emitted, [{ [id]: "from-caller" }]);
+    },
+  );
 });

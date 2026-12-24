@@ -59,10 +59,9 @@ export function TemplateQuestionsStep({
 
   // Gate Next on validation: required text questions must be non-empty, and
   // any text question with a validation.pattern must match. The template
-  // engine validates required/pattern during *interactive* prompting but not
-  // through overrideAnswers, so the wizard has to enforce it here. Silent
-  // bypass would re-prompt the user at CLI install time (for required) or
-  // ship an unchecked value (for pattern).
+  // engine checks the type, options and pattern of supplied answers, but does
+  // not refuse an empty required text. The step keeps its own check so the user
+  // sees a problem here, before the project is generated.
   function isAnswered(value: AnswerValue | undefined): boolean {
     if (value === undefined) return false;
     if (typeof value === "string") return value.length > 0;
