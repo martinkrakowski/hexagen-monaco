@@ -113,13 +113,13 @@ A run judges the tree by the rules as they are now, so a change that edits the
 rules is judged by its own edit. Under `--pr-diff` the linter also compares the
 rules with the base ref and lists what they permit that the base's did not:
 
-| `kind`            | Reported when                                                                                                                                                                             |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allow-list`      | An entry was added to `global_whitelist`, `package_rules`, `domain_package_allowlist`, `application_package_allowlist`, a convention's consumers or the marker exclusions, or was widened |
-| `edge-permitted`  | A context gained a `depends_on` target, a context became a shared kernel, or a layer's `allowed_imports` grew                                                                             |
-| `rule-off`        | An opt-in rule, a convention, a `cannot_import` or a required transport was dropped, or a directory left the domain or application layer                                                  |
-| `path-excluded`   | An `ignore` pattern was added, or a context left the manifest or moved while its directory is still there                                                                                 |
-| `baseline-growth` | A baseline entry was added, or its expiry was moved later or dropped                                                                                                                      |
+| `kind`            | Reported when                                                                                                                                                                                                                |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allow-list`      | An entry was added to `global_whitelist`, `package_rules`, `domain_package_allowlist`, `application_package_allowlist`, `source_outside_layers_allowlist`, a convention's consumers or the marker exclusions, or was widened |
+| `edge-permitted`  | A context gained a `depends_on` target, a context became a shared kernel, or a layer's `allowed_imports` grew                                                                                                                |
+| `rule-off`        | An opt-in rule, a convention, a `cannot_import` or a required transport was dropped, a directory left the domain or application layer, or `layout.yaml` took files from `source-outside-layers`                              |
+| `path-excluded`   | An `ignore` pattern was added, or a context left the manifest or moved while its directory is still there                                                                                                                    |
+| `baseline-growth` | A baseline entry was added, or its expiry was moved later or dropped                                                                                                                                                         |
 
 These are not violations and do not change the exit code; a new dependency is
 ordinary work. They are warnings, a section of the `--comment-file` body, and
@@ -366,6 +366,33 @@ files are exempt. There is no allow-list; existing uses go into the baseline.
 Not read: a global reached through another name for the global object, such as
 `self`, or a variable that holds `globalThis`.
 
+### Source files outside the layers
+
+`source-outside-layers` is **opt-in**:
+
+```yaml
+source_outside_layers:
+  enforce: true
+source_outside_layers_allowlist:
+  - package: billing # bounded context ('*' for all)
+    allowed_files:
+      - lock.ts
+```
+
+A file directly under a context's `src/` is in no layer, so the layer rules do
+not hold it to anything. The rule reports each such `.ts`, `.tsx`, `.mts` or
+`.cts` file except the entry points `index.ts`, `server.ts`, `client.ts` and
+`cli.ts`. It does not report:
+
+- `*.test.*` and `*.spec.*` files, or declaration files (`*.d.ts`);
+- a file in any directory under `src/`, whether or not that directory is a layer;
+- a file that `layout.yaml` maps to a layer, or hides with `ignore`;
+- anything outside `<context root>/src/`.
+
+Names and contexts are matched exactly, case included. An allow-list entry takes
+a file name with no directory and no `*`. An entry that matches no file is not reported;
+`--assumptions` lists every entry.
+
 ### The ratchet baseline
 
 An existing project rarely starts clean, so the linter fails only on violations
@@ -386,13 +413,13 @@ be parsed is a fatal error, for the same reason a malformed config is.
 
 ## Required project files
 
-| Path                                          | Required | Purpose                                                                                                                                           |
-| --------------------------------------------- | :------: | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.architecture/manifest.yaml`                 |    ✅    | The architecture definition the linter validates against                                                                                          |
-| `tsconfig.base.json`                          |    ✅    | Resolves TypeScript sources and path aliases                                                                                                      |
-| `.architecture/invariants/layer-rules.yaml`   | optional | Per-layer access rules + shared-kernel layer allowance                                                                                            |
-| `.architecture/invariants/linter-config.yaml` | optional | Cross-package `package_rules`, `global_whitelist`, `domain_package_allowlist`, `application_package_allowlist`, subpath/server-marker conventions |
-| `.architecture/arch-lint-baseline.json`       | optional | Accepted, pre-existing violations — the ratchet only fails on new ones                                                                            |
+| Path                                          | Required | Purpose                                                                                                                                                                              |
+| --------------------------------------------- | :------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.architecture/manifest.yaml`                 |    ✅    | The architecture definition the linter validates against                                                                                                                             |
+| `tsconfig.base.json`                          |    ✅    | Resolves TypeScript sources and path aliases                                                                                                                                         |
+| `.architecture/invariants/layer-rules.yaml`   | optional | Per-layer access rules + shared-kernel layer allowance                                                                                                                               |
+| `.architecture/invariants/linter-config.yaml` | optional | Cross-package `package_rules`, `global_whitelist`, `domain_package_allowlist`, `application_package_allowlist`, `source_outside_layers_allowlist`, subpath/server-marker conventions |
+| `.architecture/arch-lint-baseline.json`       | optional | Accepted, pre-existing violations — the ratchet only fails on new ones                                                                                                               |
 
 A project scaffolded by `@hexagen-monaco/sync` already ships all of these.
 
@@ -405,7 +432,9 @@ cleanly and is treated as a legitimate empty config, not an error.
 
 A `linter-config.yaml` larger than 1 MiB (1,048,576 bytes) is the same fatal error.
 So is a wrong type or an unknown key inside `application_packages`,
-`application_package_allowlist` or `domain_globals`. A key no rule reads elsewhere in the file is still
+`application_package_allowlist`, `domain_globals`, `source_outside_layers` or
+`source_outside_layers_allowlist`, and so is an allow-list past its limits (1,000
+entries, 1,000 files in one, 255 characters in a name). A key no rule reads elsewhere in the file is still
 only listed under `assumptions.unknownConfigKeys`.
 
 ---

@@ -151,6 +151,62 @@ application_package_allowlist:
 domain_globals:
   enforce: true
 
+# Turns on `source-outside-layers`: a source file directly under a context's
+# `src/` is in no layer, so no layer rule holds it to anything. The files below
+# were there when the rule was turned on. A new one belongs in a layer directory.
+source_outside_layers:
+  enforce: true
+
+source_outside_layers_allowlist:
+  - package: 'sync'
+    allowed_files:
+      # The engine: `cli.ts` starts it, and it runs the generators in order.
+      - 'sync-engine.ts'
+      - 'sync-engine-helpers.ts'
+      - 'sync-engine-init.ts'
+      # Run options and logger, generator result types, and the `--only` filter.
+      - 'config.ts'
+      - 'results.ts'
+      - 'scope-filter.ts'
+      # File, path, lock, journal, manifest and report I/O that the engine, the
+      # generators and the commands share.
+      - 'fs-utils.ts'
+      - 'path-containment.ts'
+      - 'journal.ts'
+      - 'lock.ts'
+      - 'manifest-service.ts'
+      - 'migration-report.ts'
+      # Child processes and version lookups: the pre-sync build and the linter.
+      - 'arch-linter-bin.ts'
+      - 'linter.ts'
+      - 'preflight.ts'
+      - 'toolchain-version.ts'
+      # Re-export of `interpolate` from `@hexagen/shared`, kept for the files
+      # that import it from here.
+      - 'template-engine.ts'
+
+  - package: 'mcp-server'
+    allowed_files:
+      # Argument parsing for `cli.ts`, the server's executable.
+      - 'cli-args.ts'
+
+  - package: 'project-configuration'
+    allowed_files:
+      # The wizard's schemas, which `index.ts` re-exports, next to the workspace
+      # templates from the domain.
+      - 'schema.ts'
+
+  - package: 'project-scan'
+    allowed_files:
+      # The `./browser` entry point: nothing reachable from it imports `node:`.
+      - 'browser.ts'
+
+  - package: 'template-engine'
+    allowed_files:
+      # The `./in-memory` entry point, separate from `index.ts` so that only its
+      # users load the generated template bundle.
+      - 'in-memory.ts'
+
 test_double_rules:
   allowed_cross_package_imports: true
 

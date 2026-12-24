@@ -122,8 +122,8 @@ function ordersPackageJson(serverTypes: string): string {
  * Some rules are opt-in and a generated project ships with them off:
  * `subpath-convention`, the two server-marker rules,
  * `context-declaration-drift`, `npm-package-in-application`,
- * `dom-global-in-domain`, and the import rules on forms other than import
- * declarations. The setup switches them on and gives the tree a
+ * `dom-global-in-domain`, `source-outside-layers`, and the import rules on forms
+ * other than import declarations. The setup switches them on and gives the tree a
  * correct server barrel and a correct registry, so they run and find nothing.
  */
 export const PROJECT_FILES: Readonly<Record<string, string>> = {
@@ -156,6 +156,9 @@ application_packages:
   enforce: true
 
 domain_globals:
+  enforce: true
+
+source_outside_layers:
   enforce: true
 `,
   },
@@ -300,6 +303,17 @@ export const PLANTED_VIOLATIONS: readonly PlantedViolation[] = [
     file: DOMAIN_FILE,
     specifier: name,
   })),
+  ...["planted.ts", "planted.tsx", "planted.mts", "planted.cts"].map(
+    (name) => ({
+      rule: "source-outside-layers",
+      title: `${name} sits directly under src/`,
+      files: {
+        [`packages/billing/src/${name}`]: "export const planted = 1;\n",
+      },
+      file: `packages/billing/src/${name}`,
+      specifier: "",
+    }),
+  ),
   {
     rule: "in-port-unknown",
     title: "an in-port method takes an unknown parameter",

@@ -19,8 +19,38 @@ export const MAX_LINTER_CONFIG_BYTES = 1024 * 1024;
 const Switch = z.object({ enforce: z.boolean().optional() }).strict();
 const Names = z.array(z.string().min(1));
 
+/**
+ * The bounds of the allow-list of `source-outside-layers`. A name with a
+ * directory or a `*` in it, or of no source file, would never match, so it is
+ * refused.
+ */
+const MAX_ENTRIES = 1000;
+const FileNames = z
+  .array(
+    z
+      .string()
+      .max(255)
+      .regex(
+        /^[^/\\*]+\.(ts|tsx|mts|cts)$/,
+        "expected the name of one TypeScript file, with no directory or `*`",
+      ),
+  )
+  .max(MAX_ENTRIES);
+
 const OptInRulesSchema = z.object({
   domain_globals: Switch.optional(),
+  source_outside_layers: Switch.optional(),
+  source_outside_layers_allowlist: z
+    .array(
+      z
+        .object({
+          package: z.string().min(1).max(255),
+          allowed_files: FileNames.optional(),
+        })
+        .strict(),
+    )
+    .max(MAX_ENTRIES)
+    .optional(),
   application_packages: Switch.optional(),
   application_package_allowlist: z
     .array(

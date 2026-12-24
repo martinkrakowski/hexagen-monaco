@@ -96,6 +96,10 @@ the change newly permits, such as a new `depends_on` target or a wider allow-lis
 - **npm packages in the application layer, unless a project opts in.** They are unrestricted by default.
   `application_packages.enforce: true` makes one that is not on the allow-list a violation
   ([Layer purity](../tools/arch-linter/README.md#layer-purity)).
+- **Files outside the layers, unless a project opts in.** A source file directly under a context's `src/` is
+  held to no layer rule. `source_outside_layers.enforce: true` makes one that is not an entry point or on the
+  allow-list a violation
+  ([Source files outside the layers](../tools/arch-linter/README.md#source-files-outside-the-layers)).
 - **Test files, in part.** `*.test.ts` and `*.spec.ts` files are exempt from the Node built-in and npm package
   rules. Files under `__tests__/` are skipped by every import check when `test_double_rules` allows it
   ([Layer purity](../tools/arch-linter/README.md#layer-purity)).
