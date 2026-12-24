@@ -1,7 +1,7 @@
 // A `kill -9` of the vitest process leaves this embedded server running and
 // its temp directory behind; nothing reaps them. Set PLATFORM_TEST_PG_URL to
 // an external server to avoid this.
-import { Pool } from "pg";
+import { Client, Pool, type PoolConfig } from "pg";
 import { createServer } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -167,7 +167,10 @@ export default async function setup(
     if (!embedded) return;
     await embedded.stop().catch(() => undefined);
     if (embeddedDir) {
-      await rm(embeddedDir, { recursive: true, force: true });
+      await rm(embeddedDir, { recursive: true, force: true }).catch((error) => {
+        process.exitCode = 1;
+        throw error;
+      });
     }
   };
   try {
@@ -189,16 +192,40 @@ export default async function setup(
 
   return async () => {
     // Teardown: drop the template and stop the embedded server.
-    const tearDownPool = new Pool({ connectionString: homeUrl });
+    // A single client, not a pool: `pool.end()` resolves while the connection
+    // is still open, and a server stopped then terminates it, an unhandled
+    // error. `client.end()` resolves once the connection has closed.
+    // Connect limit below Vitest's 10 s close limit: a silent server must fail.
+    const client = new Client({
+      connectionString: homeUrl,
+      connectionTimeoutMillis: 5000,
+    });
     try {
-      await tearDownPool.query(
+      await client.connect();
+      await client.query(
         `DROP DATABASE IF EXISTS ${templateName} WITH (FORCE)`,
       );
+    } catch (error) {
+      // Vitest only logs a teardown that throws, and a run whose tests all
+      // passed would exit 0. `keepExitCode` carries this status out.
+      process.exitCode = 1;
+      throw error;
     } finally {
-      await tearDownPool.end();
+      await client.end();
       await stopEmbedded();
     }
   };
+}
+
+/** A pool whose `close()` also waits for its connections to close:
+ * `pool.end()` alone resolves while they are still open. */
+function closingPool(config: PoolConfig) {
+  const pool = new Pool(config);
+  const closed: Promise<unknown>[] = [];
+  pool.on("connect", (client) => {
+    closed.push(new Promise((resolve) => client.once("end", resolve)));
+  });
+  return { pool, close: () => pool.end().then(() => Promise.all(closed)) };
 }
 
 async function prepareTemplate(
@@ -207,7 +234,7 @@ async function prepareTemplate(
 ): Promise<void> {
   // A connect timeout turns "nothing is listening for us" into a failure the
   // run reports, not a hang.
-  const homePool = new Pool({
+  const { pool: homePool, close: closeHome } = closingPool({
     connectionString: homeUrl,
     connectionTimeoutMillis: 15000,
   });
@@ -234,15 +261,17 @@ async function prepareTemplate(
       `CREATE DATABASE ${templateName} TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C' ENCODING 'UTF8'`,
     );
   } finally {
-    await homePool.end();
+    await closeHome();
   }
 
   // Migrate the template, then end the pool so it can be cloned.
   const templateUrl = homeUrl.replace(/\/[^/]+$/, `/${templateName}`);
-  const templatePool = new Pool({ connectionString: templateUrl });
+  const { pool: templatePool, close: closeTemplate } = closingPool({
+    connectionString: templateUrl,
+  });
   try {
     await runPgMigrations(templatePool);
   } finally {
-    await templatePool.end();
+    await closeTemplate();
   }
 }
