@@ -5,7 +5,7 @@ import { createTestPgDb } from "../../../test-support/pg-test-db";
 import type { PlatformDb } from "../db";
 
 const sqliteHandle = openByokDb(":memory:");
-const BYOK_TABLES = ["byok_key_metadata", "byok_revocations"];
+const BYOK_TABLES = ["byok_key_metadata", "byok_revocations", "byok_keys"];
 
 type SqliteCol = {
   name: string;
@@ -17,7 +17,7 @@ function sqliteColumns(table: string): SqliteCol[] {
   return sqliteHandle.pragma(`table_info(${table})`) as SqliteCol[];
 }
 
-const timestamptzCols = new Set(["created_at", "revoked_at"]);
+const timestamptzCols = new Set(["created_at", "last_used_at", "revoked_at"]);
 
 describe("pg-byok-schema", () => {
   let db: PlatformDb;
@@ -60,7 +60,10 @@ describe("pg-byok-schema", () => {
           expect(row!.data_type, `${fullCol} should be timestamptz`).toBe(
             "timestamp with time zone",
           );
-        } else if (col.name === "key_version") {
+        } else if (
+          col.name === "key_version" ||
+          col.name === "secret_version"
+        ) {
           expect(row!.data_type, `${fullCol} should be integer`).toBe(
             "integer",
           );
@@ -127,5 +130,21 @@ describe("pg-byok-schema", () => {
       "SELECT nextval('byok_write_seq') AS nextval",
     )) as { nextval: string };
     expect(Number(a.nextval)).toBeLessThan(Number(b.nextval));
+  });
+
+  it("one live key per user and provider is a partial unique index on both", async () => {
+    const pg = await db.get<{ indexdef: string }>(
+      "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_byok_keys_live'",
+    );
+    const lite = sqliteHandle
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE name = 'idx_byok_keys_live'",
+      )
+      .get() as { sql: string } | undefined;
+    for (const definition of [pg?.indexdef, lite?.sql]) {
+      expect(definition).toMatch(/CREATE UNIQUE INDEX/);
+      expect(definition).toMatch(/\(user_id, provider\)/);
+      expect(definition).toMatch(/WHERE \(?revoked_at IS NULL\)?$/);
+    }
   });
 });
