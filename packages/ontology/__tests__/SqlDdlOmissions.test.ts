@@ -148,6 +148,22 @@ describe("clauses that the snapshot cannot hold", () => {
   });
 });
 
+describe("text that could move where a CHECK ends", () => {
+  it.each([
+    "CREATE TABLE t (a text CHECK (a <> E'\\''), b int, c text CHECK (c <> E'\\''));",
+    "CREATE TABLE t (a text CHECK (a <> $$)$$));",
+    "CREATE TABLE t (a text CHECK (a <> $x$), MARKER int, c int CHECK (c <> $x$));",
+    "CREATE TABLE t (a int CHECK (a > 0); CREATE TABLE u (b int));",
+  ])("refuses in both modes: %s", (sql) => {
+    const result = parseSqlDdl("test", sql);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.message).not.toContain("MARKER");
+    }
+    expect(strictCode(sql)).not.toBe("ok");
+  });
+});
+
 describe("names and keys", () => {
   it("reads quoted names, which are never keywords", () => {
     const sql =
@@ -283,11 +299,13 @@ describe("the last statement and what stays refused", () => {
       `CREATE TABLE t (a int CHECK ${"(".repeat(100_000)}`,
     ],
     [
-      "100,000 closed pairs",
+      "100,000 unclosed parentheses in DEFAULT",
       `CREATE TABLE t (a int DEFAULT ${"(".repeat(100_000)};`,
     ],
   ])("refuses %s with a typed error", (_label, sql) => {
+    const started = Date.now();
     const result = parseSqlDdl("test", sql);
+    expect(Date.now() - started).toBeLessThan(5_000);
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.name).toBe("OntologyCodecError");
