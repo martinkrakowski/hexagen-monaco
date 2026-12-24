@@ -12,6 +12,7 @@ import {
 import { X, Zap, Cpu, KeyRound, ChevronRight } from "lucide-react";
 import { usePreferredLLM } from "./store/usePreferredLLM";
 import { useLocalLLM } from "@/lib/local-llm-context";
+import { OWN_KEY_OPTION } from "@hexagen/model-settings";
 import { useFreeTierQuota, type FreeTierQuota } from "./hooks/useFreeTierQuota";
 
 /**
@@ -34,6 +35,8 @@ export interface FreeTierModelModalViewProps {
   onUseWebLLM: () => void;
   onUseFreeTier: () => void;
   onOpenModels: () => void;
+  /** The own-key card and its mention; follows `OWN_KEY_OPTION` when not given. */
+  ownKeyOption?: boolean;
 }
 
 export function FreeTierModelModalView({
@@ -46,6 +49,7 @@ export function FreeTierModelModalView({
   onUseWebLLM,
   onUseFreeTier,
   onOpenModels,
+  ownKeyOption = OWN_KEY_OPTION,
 }: FreeTierModelModalViewProps) {
   const modelLabel = modelName ?? "our hosted model";
 
@@ -87,8 +91,9 @@ export function FreeTierModelModalView({
                   <span className="font-medium text-foreground">
                     {quota.generation.limit} free generations
                   </span>
-                  . Switch to a local model or your own key below to keep
-                  building — the free tier resets at midnight UTC.
+                  . Switch to a local model to keep building
+                  {ownKeyOption && ", or chat with your own key below"} — the
+                  free tier resets at midnight UTC.
                 </span>
               ) : (
                 <span>
@@ -148,30 +153,32 @@ export function FreeTierModelModalView({
               </button>
 
               {/* BYOK */}
-              <button
-                onClick={onOpenModels}
-                className="group flex w-full items-start gap-3 rounded-md border border-border bg-card p-4 text-left transition-colors hover:bg-accent/40"
-              >
-                <div className="mt-0.5 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-info/10">
-                  <KeyRound className="h-[18px] w-[18px] text-info" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-foreground">
-                      Bring Your Own Keys
-                    </span>
-                    <span className="inline-flex items-center rounded-full bg-info/10 px-2 py-0.5 text-xs font-medium text-info">
-                      Frontier models
-                    </span>
+              {ownKeyOption && (
+                <button
+                  data-testid="own-key-card"
+                  onClick={onOpenModels}
+                  className="group flex w-full items-start gap-3 rounded-md border border-border bg-card p-4 text-left transition-colors hover:bg-accent/40"
+                >
+                  <div className="mt-0.5 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md bg-info/10">
+                    <KeyRound className="h-[18px] w-[18px] text-info" />
                   </div>
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    Add your own OpenAI, Anthropic, or Google key to use
-                    frontier models (GPT-4o, Claude, Gemini) with no shared
-                    limits.
-                  </p>
-                </div>
-                <ChevronRight className="mt-1 h-4 w-4 flex-shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
-              </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-foreground">
+                        Bring Your Own Key
+                      </span>
+                      <span className="inline-flex items-center rounded-full bg-info/10 px-2 py-0.5 text-xs font-medium text-info">
+                        Chat only
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      Save your OpenAI key to chat with it in the assistant. It
+                      does not run project generation.
+                    </p>
+                  </div>
+                  <ChevronRight className="mt-1 h-4 w-4 flex-shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+                </button>
+              )}
             </div>
 
             <p className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
