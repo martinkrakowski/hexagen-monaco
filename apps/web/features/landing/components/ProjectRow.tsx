@@ -12,6 +12,7 @@ interface ProjectRowProps {
   onLoadProject: (id: string) => void;
   onRequestRename: (id: string) => void;
   onRequestDelete: (id: string) => void;
+  canDelete?: boolean;
   relativeTime: (ts: number) => string;
   shortDate: (ts: number) => string;
   isRenaming?: boolean;
@@ -28,6 +29,7 @@ export const ProjectRow = memo(function ProjectRow({
   onLoadProject,
   onRequestRename,
   onRequestDelete,
+  canDelete = true,
   relativeTime,
   shortDate,
   isRenaming = false,
@@ -146,15 +148,17 @@ export const ProjectRow = memo(function ProjectRow({
           >
             <Pencil className="h-4 w-4" />
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => onRequestDelete(item.id)}
-            aria-label={`Delete ${item.name}`}
-            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
+          {canDelete && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => onRequestDelete(item.id)}
+              aria-label={`Delete ${item.name}`}
+              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          )}
         </div>
       </td>
     </tr>

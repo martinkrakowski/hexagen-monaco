@@ -14,6 +14,8 @@ interface ProjectCardGridProps {
   projects: SavedProject[];
   onLoadProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
+  /** Hides a delete the server would refuse. The server stays the judge. */
+  canDeleteProject?: (id: string) => boolean;
   onRenameProject: (id: string, newName: string) => void;
 }
 
@@ -21,6 +23,7 @@ export function ProjectCardGrid({
   projects,
   onLoadProject,
   onDeleteProject,
+  canDeleteProject = () => true,
   onRenameProject,
 }: ProjectCardGridProps) {
   const {
@@ -35,7 +38,12 @@ export function ProjectCardGrid({
     handleConfirmDelete,
     handleDeleteSelected,
     handleStartRename,
-  } = useProjectTable(projects, onDeleteProject, onRenameProject);
+  } = useProjectTable(
+    projects,
+    onDeleteProject,
+    onRenameProject,
+    canDeleteProject,
+  );
 
   const items = useMemo(
     () => sortItems(projects.map(toProjectListItem), sort),
@@ -67,6 +75,7 @@ export function ProjectCardGrid({
             onLoadProject={onLoadProject}
             onRequestRename={handleStartRename}
             onRequestDelete={overlay.requestDelete}
+            canDelete={canDeleteProject}
             relativeTime={relativeTime}
             shortDate={shortDate}
             renameOverlay={

@@ -16,7 +16,10 @@ import {
   getMigrationReady,
 } from "../lib/wire.client";
 import { getActiveTenantId, subscribeActiveTenant } from "../lib/active-tenant";
-import { isUnauthenticatedPersistenceError } from "../lib/adapters/http-saved-projects.adapter";
+import {
+  isProjectPermissionPort,
+  isUnauthenticatedPersistenceError,
+} from "../lib/adapters/http-saved-projects.adapter";
 import { normalizeLoadedProjects } from "../lib/adapters/idb-saved-projects.adapter";
 
 /**
@@ -998,9 +1001,15 @@ export function useSavedProjects() {
     [commitRecordMutation],
   );
 
+  // Read through to the port each render: the answer changes only when a
+  // list arrives, and a list arriving re-renders with new `projects`.
+  const canDeleteProject = (id: string): boolean =>
+    isProjectPermissionPort(port) ? port.canDeleteProject(id) : true;
+
   if (!mounted) {
     return {
       isLoading: true,
+      canDeleteProject: () => true,
       projects: [] as SavedProject[],
       saveProject: async () => null,
       saveCopy: async (): Promise<ProjectCopyResult> => ({
@@ -1032,6 +1041,7 @@ export function useSavedProjects() {
 
   return {
     isLoading,
+    canDeleteProject,
     projects,
     saveProject,
     saveCopy,
