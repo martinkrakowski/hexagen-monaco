@@ -120,10 +120,7 @@ test.each([
   ["signed in", { user: { sub: "test-user-1" } }],
 ])("says whether architecture changes are on, %s", async (_, session) => {
   mocks.getServerSession.mockResolvedValue(session);
-  mocks.findByUserAndProvider.mockResolvedValue({
-    success: true,
-    value: null,
-  });
+  mocks.listLiveKeys.mockResolvedValue({ success: true, value: [] });
   const { GET } = await import("../route");
 
   for (const [setting, expected] of [
