@@ -23,6 +23,7 @@ output. The application layer depends only on the port.
 
 - `src/domain/ports/out/llm-client.port.ts` — the port.
 - `src/infrastructure/llm/adapters/*` — one adapter per provider.
+- `src/infrastructure/llm/client.ts` — the shared `llmClient` of the primary provider.
 - `router/{llm-router,provider-registry}.ts`, `constants/{models,capabilities}.ts`,
   `utils/{retry,timeout,structured-output,parse-env}.ts`, `smoke-test.ts`, `.env.llm.example`.
 
@@ -39,7 +40,20 @@ output. The application layer depends only on the port.
 import { LLMRouter } from "@/infrastructure/llm/router/llm-router";
 
 const llm = new LLMRouter("xai"); // primary provider
-const res = await llm.complete({ prompt: "…", capability: "reasoning" });
+const res = await llm.call("…", { callType: "orchestration" });
+if (res.success) {
+  res.value.content; // the reply text
+} else {
+  res.error.message;
+}
+```
+
+Where the call type does not matter, use the shared client of the primary provider:
+
+```ts
+import { llmClient } from "@/infrastructure/llm";
+
+const res = await llmClient.call("…");
 ```
 
 ```bash

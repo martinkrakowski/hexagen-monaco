@@ -11,7 +11,7 @@ import { withTimeout } from "../utils/timeout";
 import { callStructured } from "../utils/structured-output";
 import { parseIntSafe } from "../utils/parse-env";
 import { MODELS } from "../constants/models";
-import type { Result } from "../../../../shared/result";
+import type { Result } from "../../../shared/result";
 
 const BASE_URL = process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1";
 const DEFAULT_TIMEOUT = parseIntSafe(process.env.LLM_DEFAULT_TIMEOUT_MS, 30000, 1);

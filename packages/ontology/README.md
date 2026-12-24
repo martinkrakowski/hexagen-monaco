@@ -33,3 +33,25 @@ be a superuser and must not have `BYPASSRLS`.
 
 The generated policies allow reads only: an ordinary user's inserts are refused,
 and its updates and deletes change no rows.
+
+## Reading SQL table definitions
+
+`parseSqlDdl` reads `CREATE TABLE` statements and returns the schema snapshot
+with a list of what the snapshot cannot hold, counted per table and kind.
+`parseSqlDdlToSchemaSnapshot` uses the same parser and refuses such input. No
+command calls either yet.
+
+- **Read:** column names and types (with length, precision and array brackets),
+  single-column and composite primary keys, single-column foreign keys
+  (`REFERENCES u` without a column means the primary key of `u`), quoted names,
+  `IF NOT EXISTS`, `DEFAULT` (dropped), schema prefixes (dropped).
+- **Left out and listed:** `NOT NULL`, `NULL`, `UNIQUE`, `CHECK`, referential
+  actions and deferral, identity and computed columns, collations, `UNLOGGED`
+  and storage options, composite foreign keys, a key whose target column is
+  unknown, and any table or column name that does not match
+  `[A-Za-z][A-Za-z0-9_]{0,62}`. One such column name leaves out its whole table.
+- **Refused:** other statements, `LIKE`, `EXCLUDE`, `INHERITS`, `PARTITION OF`,
+  `AS SELECT`, temporary tables and unknown words.
+
+Names are compared as written, with no case folding: `t` and `T` are two tables,
+and `"t"` is the same table as `t`.

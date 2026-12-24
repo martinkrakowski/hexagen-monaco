@@ -10,7 +10,7 @@ import { config } from "dotenv";
 const result = config();
 
 // Set by the env-setup wizard via the `dotenv_tool` answer.
-const useDotenvExpand = "{dotenv_tool}" === "dotenv-expand";
+const useDotenvExpand = ("{dotenv_tool}" as string) === "dotenv-expand";
 
 if (useDotenvExpand) {
   // dotenv-expand is an optional peer — install it when you choose this loader

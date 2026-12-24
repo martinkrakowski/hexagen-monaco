@@ -230,6 +230,18 @@ describe("guardMutation", () => {
     assert.equal(body.success, false);
   });
 
+  it("limits by the identifier when one is given, not by the address", () => {
+    const ask = (address: string, identifier: string) =>
+      guardMutation(post({ "x-forwarded-for": address }), {
+        maxRequests: 1,
+        keyPrefix: "identified",
+        identifier,
+      });
+    assert.equal(ask("203.0.113.20", "first"), null);
+    assert.equal(ask("203.0.113.21", "first")?.status, 429);
+    assert.equal(ask("203.0.113.20", "second"), null);
+  });
+
   it("does not reject the cross-origin request on the rate-limit path (403 precedes 429)", async () => {
     // A cross-origin request must 403 regardless of budget — the origin check
     // runs before the limiter so a forged burst cannot be laundered into a 429.

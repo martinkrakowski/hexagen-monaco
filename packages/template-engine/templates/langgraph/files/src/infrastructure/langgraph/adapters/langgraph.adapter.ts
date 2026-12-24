@@ -9,6 +9,7 @@ import type {
 } from "../../../domain/ports/out/agent-graph.port";
 import { getCheckpointer } from "../checkpointers";
 import { buildMainGraph } from "../graphs/{graph_type}.graph";
+import { HUMAN_REVIEW_NODE } from "../nodes/human-review.name";
 
 /**
  * The only place that touches the LangGraph SDK. Application code goes
@@ -104,16 +105,26 @@ export class LangGraphAdapter implements AgentGraphPort {
   ): Promise<GraphInvokeResult> {
     try {
       const graph = await compileOnce();
-      // Partial state update: ONLY humanInput. Omitting `input` here
-      // lets the checkpointer restore the original prompt from the
-      // paused thread instead of last-write-wins-clobbering it.
-      const result = await graph.invoke(
-        { humanInput },
-        {
-          configurable: { thread_id: threadId },
-          recursionLimit: config?.maxSteps ?? 25,
-        },
-      );
+      const paused = await graph.getState({
+        configurable: { thread_id: threadId },
+      });
+      // Also covers an unknown thread and a thread already resumed.
+      if (!paused.next.includes(HUMAN_REVIEW_NODE)) {
+        return {
+          ok: false,
+          error: {
+            kind: "invalid-input",
+            message: `Thread "${threadId}" is not paused for human review`,
+          },
+        };
+      }
+      // Write ONLY humanInput to the paused state, then continue with a
+      // `null` input: any other input starts a new run at the first node.
+      const next = await graph.updateState(paused.config, { humanInput });
+      const result = await graph.invoke(null, {
+        ...next,
+        recursionLimit: config?.maxSteps ?? 25,
+      });
       if (result.errorMessage) {
         return {
           ok: false,

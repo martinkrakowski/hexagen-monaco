@@ -13,7 +13,7 @@ import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
  * checkpointers/index.ts) — PostgresSaver creates the underlying
  * `checkpoints` / `checkpoint_writes` tables on first use.
  */
-export async function createSupabaseCheckpointer(): Promise<PostgresSaver> {
+export async function createCheckpointer(): Promise<PostgresSaver> {
   const url = process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL;
   if (!url) {
     throw new Error(

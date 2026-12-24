@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AesGcmEncryptionAdapter,
   constructAAD,
@@ -15,6 +15,7 @@ import {
 import { openByokDb } from "../byok-store";
 import { openPlatformDb } from "../platform/platform-db";
 import { createKeyStoreOn } from "../byok-key-store";
+import { logger } from "../structured-logger";
 import type { PlatformDb, PlatformDbSession } from "../platform/db";
 import {
   BACKENDS,
@@ -256,6 +257,23 @@ describe.each(BACKENDS)("byok key table (%s)", (kind) => {
 
     expect(result.success).toBe(false);
     expect(attempts).toBe(1);
+  });
+
+  it("logs only the operation and the code of a store failure", async () => {
+    const log = vi.spyOn(logger, "error").mockImplementation(() => {});
+    const failure = Object.assign(new Error("MARKER message"), {
+      code: "23514",
+      detail: "MARKER detail",
+      row: "MARKER property",
+    });
+    const run = () => Promise.reject(failure);
+
+    await createKeyStoreOn({ ...backend.db, run }).markUsed("user-1", "key-1");
+
+    expect(log.mock.calls).toEqual([
+      ["[byok] Failed to record the use of the key", { code: "23514" }],
+    ]);
+    log.mockRestore();
   });
 
   it("two saves at the same time leave exactly one live row", async () => {

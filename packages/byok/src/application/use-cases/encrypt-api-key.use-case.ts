@@ -63,6 +63,17 @@ export class EncryptApiKeyUseCase implements EncryptKeyPort {
       return saved;
     }
 
+    if (saved.value.replacedKeyId) {
+      await this.auditLog.record({
+        eventType: "byok.key_revoked",
+        userId: input.userId,
+        provider: input.provider,
+        keyId: saved.value.replacedKeyId,
+        timestamp: new Date().toISOString(),
+        details: { reason: "replaced" },
+      });
+    }
+
     await this.auditLog.record({
       eventType: "byok.key_stored",
       userId: input.userId,

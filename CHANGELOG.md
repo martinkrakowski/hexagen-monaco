@@ -12,7 +12,17 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Templates: emitted projects build with the default answers. `LANGGRAPH_CHECKPOINTER` accepts `memory` or the backend chosen at install. Projects already generated keep their files.
+
+Templates: resuming a paused LangGraph agent now continues from the pause instead of starting a new run, and a thread that is not paused is refused. Projects already generated keep their files; to re-apply, run `hexagen add langgraph --force`.
+
+Templates: the emitted LLM adapter resolves its imports and exports the `llmClient` that the LangGraph example nodes call. Projects already generated keep their files; to re-apply, run `hexagen add llm-adapter langgraph --force` (add `llm-adapter-bedrock` if installed).
+
+Web app: share a project from the project list or the project header. Give a person, an organisation or a team view or edit access by handle, and stop sharing again.
+
 Web app: at most two project scans run at the same time (`SCAN_MAX_CONCURRENT`). A scan that finds no free place is refused with a request to try again in a minute, and does not count against the daily limit.
+
+Web app: a project scan that is stopped at its time or output limit now ends with everything it started.
 
 Web app: a repository scan whose result cannot be read now ends in an error, as an upload scan does.
 

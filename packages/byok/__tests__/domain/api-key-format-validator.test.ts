@@ -138,6 +138,14 @@ describe("validateApiKeyFormat", () => {
     }
   });
 
+  it("refuses the wider OpenRouter prefix as OpenAI", () => {
+    const result = validateApiKeyFormat(`sk-or-${"x".repeat(30)}`, "openai");
+    assert.strictEqual(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.message, /looks like an OpenRouter key/);
+    }
+  });
+
   it("accepts an OpenAI key that only resembles another prefix", () => {
     for (const key of [
       `sk-or${"x".repeat(30)}`,
