@@ -20,7 +20,7 @@
  * module to deep-import even if the exports map allowed one. Surfacing
  * `runBootstrap` on the barrel is a `packages/sync` change and is outside this
  * packet's fence. The CLI is therefore the seam, which is also the seam
- * `CliHexagenScanAdapter` already uses for `hexagen scan`: `execFile` with an
+ * `LocalScanRunner` already uses for `hexagen scan`: `execFile` with an
  * argv array (never a shell string), against the binary resolved from the
  * monorepo root rather than `process.cwd()`.
  *

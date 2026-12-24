@@ -1,5 +1,5 @@
 /**
- * Adapter-level tests for {@link CliHexagenScanAdapter}.
+ * Adapter-level tests for {@link LocalScanRunner}.
  *
  * Only the subprocess is faked — temp dir, zip unpack, artifact reads, and
  * cleanup run against the real filesystem.
@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
-import { CliHexagenScanAdapter } from "../cli-hexagen-scan.adapter";
+import { LocalScanRunner } from "../local-scan-runner.adapter";
 import { removeInstalledPackages, scanChildEnv } from "../scan-child";
 // NOT os.tmpdir(): staging moved under the application root so that
 // `hexagen scan` can walk up from `--root` and find hexagen-lint. Asserting
@@ -69,10 +69,10 @@ function adapter(
     },
   ) => Promise<{ stdout: string; stderr: string }>,
 ) {
-  return new CliHexagenScanAdapter(ROOT, execFileAsync, () => CLI, NODE);
+  return new LocalScanRunner(ROOT, execFileAsync, () => CLI, NODE);
 }
 
-describe("CliHexagenScanAdapter", () => {
+describe("LocalScanRunner", () => {
   it("invokes execFile with argv including scan, --yes, and --root", async () => {
     let seen: { file: string; args: readonly string[]; cwd: string } | null =
       null;
@@ -470,7 +470,7 @@ describe("CliHexagenScanAdapter", () => {
   it("reports a missing binary as could-not-run without spawning", async () => {
     let spawned = false;
     const zip = await zipBuffer({ "package.json": "{}" });
-    const inst = new CliHexagenScanAdapter(
+    const inst = new LocalScanRunner(
       ROOT,
       async () => {
         spawned = true;
@@ -586,6 +586,9 @@ describe("scan envelope (BF-0.1) — consumer side", () => {
       filesScanned: fixture.filesScanned,
       reportMarkdown: fixture.reportMarkdown,
       errorMessage: null,
+      // The upload route leaves these two out of its answer.
+      layoutTooLarge: false,
+      findings: null,
     });
   });
 
