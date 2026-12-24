@@ -93,19 +93,38 @@ function isText(value: unknown): boolean {
   return typeof value === "string" && value.trim() !== "";
 }
 
-const MAX_ECHOED_VALUES = 10;
-const MAX_ECHOED_CHARACTERS = 100;
+const MAX_ECHOED_ENTRIES = 10;
+/** For a value or a name. */
+const MAX_VALUE_CHARACTERS = 100;
+/** For a schema issue line or a context name; ordinary ones stay whole. */
+const MAX_LINE_CHARACTERS = 200;
 
-/** Model values as they go into an error message and the retry prompt. */
-function echoedValues(values: unknown[]): string {
-  const shown = values.slice(0, MAX_ECHOED_VALUES).map((value) =>
-    // Not converted if not a string: that can throw. Cut by code points.
-    typeof value === "string"
-      ? Array.from(value).slice(0, MAX_ECHOED_CHARACTERS).join("")
-      : "(not text)",
-  );
-  const more = values.length - shown.length;
-  return shown.join(", ") + (more > 0 ? ` and ${more} more` : "");
+/** Cuts by code points, and marks a cut text. */
+function cut(text: string, max: number): string {
+  // Sliced before it is expanded: a text can be megabytes long.
+  const kept = Array.from(text.slice(0, 2 * max))
+    .slice(0, max)
+    .join("");
+  return kept.length < text.length ? `${kept}…` : kept;
+}
+
+/**
+ * Text from a model reply, as it goes into an error or a prompt. Only the
+ * entries shown are turned into text.
+ */
+function echoed<T>(
+  entries: readonly T[],
+  max: number,
+  separator: string,
+  toText: (entry: T) => unknown = (entry) => entry,
+): string {
+  const shown = entries.slice(0, MAX_ECHOED_ENTRIES).map((entry) => {
+    const text = toText(entry);
+    // Not converted if not a string: that can throw.
+    return typeof text === "string" ? cut(text, max) : "(not text)";
+  });
+  const more = entries.length - shown.length;
+  return shown.join(separator) + (more > 0 ? ` and ${more} more` : "");
 }
 
 export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrchestrationPort {
@@ -145,9 +164,12 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
 
       const result = ManifestTopologyDraftSchema.safeParse(parsed.data);
       if (!result.success) {
-        lastError = result.error.issues
-          .map((i) => `${i.path.join(".")}: ${i.message}`)
-          .join("; ");
+        lastError = echoed(
+          result.error.issues,
+          MAX_LINE_CHARACTERS,
+          "; ",
+          (i) => `${i.path.join(".")}: ${i.message}`,
+        );
         if (attempt === maxRetries)
           throw new Error(`Schema validation: ${lastError}`);
         continue;
@@ -215,7 +237,8 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
         (a) => !request.portNames.includes(a.implements),
       );
       if (invalidImplements.length > 0) {
-        lastError = `Invalid "implements" values: ${echoedValues(invalidImplements.map((a) => a.implements))}. Must be one of: ${request.portNames.join(", ")}`;
+        // In the pipeline the port names are a model's text too.
+        lastError = `Invalid "implements" values: ${echoed(invalidImplements, MAX_VALUE_CHARACTERS, ", ", (a) => a.implements)}. Must be one of: ${echoed(request.portNames, MAX_VALUE_CHARACTERS, ", ")}`;
         if (attempt === maxRetries) throw new Error(lastError);
         continue;
       }
@@ -348,7 +371,8 @@ export class OpenAIManifestGenerationAdapter implements ManifestGenerationOrches
         try {
           const result = await this.generateAdapters(
             {
-              contextName: ctx.name,
+              // Only shown to the model, unlike the port names.
+              contextName: cut(ctx.name, MAX_LINE_CHARACTERS),
               portNames: allPortNames,
               maxRetries,
             },

@@ -115,3 +115,37 @@ describe(`${generateManifestPipelineTool.name} — max_retries at the cap`, () =
     assert.equal(input.maxRetries, 5);
   });
 });
+
+describe(`${generateAdaptersTool.name} — port names that are not strings`, () => {
+  for (const [portNames, listed] of [
+    [[1], "(not text)"],
+    [[null, "ChargePort"], "(not text), ChargePort"],
+  ] as const) {
+    it(`gives the clear message for ${JSON.stringify(portNames)}`, async () => {
+      const fetchStub = vi.fn(async () =>
+        Response.json({
+          choices: [
+            { message: { content: '[{"name":"A","implements":"Other"}]' } },
+          ],
+        }),
+      );
+      vi.stubGlobal("fetch", fetchStub);
+
+      const answer = await generateAdaptersTool.handler(
+        { context_name: "billing", port_names: portNames },
+        deps,
+      );
+
+      assert.deepStrictEqual(answer, {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `Invalid "implements" values: Other. Must be one of: ${listed}`,
+          },
+        ],
+      });
+      assert.equal(fetchStub.mock.calls.length, 3);
+    });
+  }
+});

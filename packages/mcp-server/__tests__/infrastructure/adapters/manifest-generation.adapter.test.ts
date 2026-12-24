@@ -316,9 +316,10 @@ describe("manifest generation adapter — reply of the wrong shape", () => {
 
   // The last character takes two code units, and stays whole.
   for (const [what, value, shown] of [
-    ["a 1 MB value", "x".repeat(1024 * 1024), "x".repeat(100)],
-    ["a cut beside a pair", `${"x".repeat(99)}😀tail`, `${"x".repeat(99)}😀`],
-    ["100 pairs and more", "😀".repeat(150), "😀".repeat(100)],
+    ["a 1 MB value", "x".repeat(1024 * 1024), `${"x".repeat(100)}…`],
+    ["a cut beside a pair", `${"x".repeat(99)}😀t`, `${"x".repeat(99)}😀…`],
+    ["100 pairs and more", "😀".repeat(150), `${"😀".repeat(100)}…`],
+    ["nothing of 100 characters", "😀".repeat(100), "😀".repeat(100)],
   ] as const) {
     it(`cuts ${what} at 100 characters`, async () => {
       assert.strictEqual(await refusalFor([value]), echo(shown));
@@ -339,6 +340,110 @@ describe("manifest generation adapter — reply of the wrong shape", () => {
       );
     });
   }
+
+  /** The topology step's message for this reply, seen after three calls. */
+  async function topologyRefusal(draft: unknown) {
+    const prompts = stubReplies(JSON.stringify(draft));
+    let message = "";
+    await assert.rejects(
+      adapter.generateTopology({ description: "an online shop" }),
+      (error: Error) => {
+        message = error.message;
+        return true;
+      },
+    );
+    assert.strictEqual(prompts.length, 3);
+    assert.ok(prompts[1]!.length < 5_000, `prompt: ${prompts[1]!.length}`);
+    return message;
+  }
+
+  const draftWith = (context: object) => {
+    const draft = topologyDraft({});
+    Object.assign(draft.boundedContexts[0]!, context);
+    return draft;
+  };
+
+  it("repeats ordinary schema issues word for word", async () => {
+    const draft = draftWith({ type: "banana", extra: 1, description: 5 });
+
+    assert.strictEqual(
+      await topologyRefusal(draft),
+      "Schema validation: " +
+        "boundedContexts.0.type: Invalid enum value. Expected 'core' | 'supporting' | 'generic' | 'shared-kernel' | 'driver', received 'banana'; " +
+        "boundedContexts.0.description: Expected string, received number; " +
+        "boundedContexts.0: Unrecognized key(s) in object: 'extra'",
+    );
+  });
+
+  it("shows 10 of 20,000 schema issues", async () => {
+    const draft = draftWith({ ports: { in: Array(20_000).fill(1), out: [] } });
+    const shown = Array.from(
+      { length: 10 },
+      (_, i) =>
+        `boundedContexts.0.ports.in.${i}: Expected object, received number`,
+    );
+
+    assert.strictEqual(
+      await topologyRefusal(draft),
+      `Schema validation: ${shown.join("; ")} and 19990 more`,
+    );
+  });
+
+  const big = "x".repeat(1024 * 1024);
+  for (const [what, context, start] of [
+    [
+      "key name",
+      { [big]: 1 },
+      "boundedContexts.0: Unrecognized key(s) in object: '",
+    ],
+    [
+      "value",
+      { type: big },
+      "boundedContexts.0.type: Invalid enum value. Expected 'core' | 'supporting' | 'generic' | 'shared-kernel' | 'driver', received '",
+    ],
+  ] as const) {
+    it(`cuts an issue with a 1 MB ${what} at 200 characters`, async () => {
+      const line = start + "x".repeat(200 - start.length);
+
+      assert.strictEqual(
+        await topologyRefusal(draftWith(context)),
+        `Schema validation: ${line}…`,
+      );
+    });
+  }
+
+  it("bounds the port names it repeats from the topology", async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `${i}${big}`);
+    stubReplies('[{"name":"A","implements":"Other"}]');
+    const shown = names.slice(0, 10).map((n) => `${n.slice(0, 100)}…`);
+
+    await assert.rejects(
+      adapter.generateAdapters({ contextName: "billing", portNames: names }),
+      {
+        message: `Invalid "implements" values: Other. Must be one of: ${shown.join(", ")} and 2 more`,
+      },
+    );
+  });
+
+  it("cuts the context name it takes from the topology", async () => {
+    const draft = draftWith({
+      name: "x".repeat(1024 * 1024),
+      ports: {
+        in: [{ name: "ChargePort", type: "command", description: "charge" }],
+        out: [],
+      },
+    });
+    const prompts = stubReplies(JSON.stringify(draft), "[]");
+
+    await adapter.generateManifestPipeline({
+      description: "an online shop",
+      dryRun: true,
+    });
+
+    assert.strictEqual(prompts.length, 2);
+    assert.ok(prompts[1]!.includes(`"${"x".repeat(200)}…"`));
+    assert.ok(prompts[1]!.length < 1_000, `prompt: ${prompts[1]!.length}`);
+  });
 
   it("takes an empty list after one call", async () => {
     const prompts = stubReplies("[]");
