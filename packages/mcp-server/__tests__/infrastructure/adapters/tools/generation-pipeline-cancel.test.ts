@@ -30,10 +30,14 @@ const completion = (content: unknown) =>
 const valid = (call: number) => completion(call === 1 ? TOPOLOGY : ADAPTERS);
 
 /** Cancels while the given call is open, as `fetch` reports it. */
-function cancelDuring(cancelled: number, controller: AbortController) {
+function cancelDuring(
+  cancelled: number,
+  controller: AbortController,
+  reason?: string,
+) {
   return (call: number, signal: AbortSignal) => {
     if (call !== cancelled) return valid(call);
-    controller.abort();
+    controller.abort(reason);
     throw signal.reason;
   };
 }
@@ -128,6 +132,25 @@ for (const dryRun of [false, true]) {
     });
   });
 }
+
+describe("manifest pipeline cancel with a reason", () => {
+  // The SDK client sends a reason, and `fetch` then rejects with that string.
+  it("treats the adapters step like the first step", async () => {
+    const answers = [];
+    for (const cancelled of [1, 2]) {
+      const controller = new AbortController();
+      const h = harness(cancelDuring(cancelled, controller, "Error: stop"));
+
+      answers.push(await h.run(false, controller.signal));
+
+      assert.strictEqual(h.calls(), cancelled);
+      assert.strictEqual(h.stored.mock.calls.length, 0);
+      assert.strictEqual(h.publish.mock.calls.length, 0);
+    }
+    assert.strictEqual(answers[1]!.isError, true);
+    assert.deepStrictEqual(answers[1], answers[0]);
+  });
+});
 
 describe("manifest pipeline cancel while proposing", () => {
   it("stores nothing after a cancel during the context read", async () => {
