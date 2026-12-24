@@ -437,6 +437,7 @@ describe("a failed chat with the user's own key", () => {
     ["a temperature as text", { temperature: "1" }, "invalid_request"],
     ["a null temperature", { temperature: null }, "invalid_request"],
     ["no tokens", { maxTokens: 0 }, "invalid_request"],
+    ["a null limit", { maxTokens: null }, "invalid_request"],
     ["too many tokens", { maxTokens: 8193 }, "invalid_request"],
     ["part of a token", { maxTokens: 1.5 }, "invalid_request"],
     ["tokens as text", { maxTokens: "9" }, "invalid_request"],
@@ -464,14 +465,33 @@ describe("a chat with the user's own key", () => {
     });
   });
 
-  it("sends a listed model and no limit when none is asked", async () => {
+  it("sends a listed model and the default limit when none is asked", async () => {
     await save();
     await ask({ model: "gpt-6.2-sol", temperature: 0 });
     expect(sentBody()).toEqual({
       model: "gpt-6.2-sol",
       messages,
       stream: true,
+      max_completion_tokens: 8192,
     });
+  });
+
+  it("sends the limit that is asked", async () => {
+    await save();
+    await ask({ maxTokens: 100 });
+    expect(sentBody().max_completion_tokens).toBe(100);
+  });
+
+  it("passes on that an answer was cut", async () => {
+    await save();
+    fetchMock.mockResolvedValue(
+      new Response(
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+      ),
+    );
+    expect(await (await ask()).text()).toBe(
+      'data: {"type":"chunk","content":"ok"}\n\ndata: {"type":"done","cut":"length"}\n\n',
+    );
   });
 
   it("answers the chat events only, without provider headers", async () => {
@@ -495,27 +515,23 @@ describe("a chat with the user's own key", () => {
 });
 
 describe("answers to a store failure of any kind", () => {
-  const texts = [
-    "no_key",
-    "key_unreadable",
-    "store_unavailable",
-    "rate_limited",
-  ];
-
-  const kinds = [
-    ..."encryption_failed decryption_failed key_revoked key_not_found".split(
-      " ",
-    ),
-    ..."invalid_ciphertext metadata_store_error audit_log_error".split(" "),
-    ..."unauthenticated rate_limit_exceeded".split(" "),
-  ];
-
-  it.each(kinds)("is from the fixed list for %s", async (kind) => {
+  it.each<[string, number, string]>([
+    ["key_not_found", 404, "no_key"],
+    ["key_revoked", 404, "no_key"],
+    ["invalid_ciphertext", 409, "key_unreadable"],
+    ["decryption_failed", 409, "key_unreadable"],
+    ["rate_limit_exceeded", 429, "rate_limited"],
+    ["encryption_failed", 503, "store_unavailable"],
+    ["metadata_store_error", 503, "store_unavailable"],
+    ["audit_log_error", 503, "store_unavailable"],
+    ["unauthenticated", 503, "store_unavailable"],
+  ])("is fixed for %s", async (kind, code, error) => {
     vi.spyOn(getKeyStore(), "findLiveKey").mockResolvedValue(
       failed(kind) as never,
     );
     const answer = await read(await ask());
-    expect(texts).toContain(answer.body.error);
+    expect(answer.status).toBe(code);
+    expect(answer.body.error).toBe(error);
     expect(answer.body.message).not.toContain("from the store");
     expectNoOperator();
   });
@@ -564,6 +580,19 @@ describe("the log line for something thrown", () => {
     expect(answer.status).toBe(503);
     expect(answer.body.error).toBe("store_unavailable");
     expect(logged()).toContain("BYOK_SECRET_MISSING");
+  });
+
+  it.each([
+    ["save", () => save()],
+    ["own-key chat", () => ask()],
+  ])("shows an unusable secret from %s", async (_name, call) => {
+    // `read` checks that the value, which holds the marker, is not logged.
+    vi.stubEnv("SERVER_ENCRYPTION_SECRET", `${MARKER} unusable`);
+    const answer = await read(await call());
+    expect(answer.status).toBe(503);
+    expect(answer.body.error).toBe("store_unavailable");
+    expect(logged()).toContain("BYOK_SECRET_INVALID");
+    expect(logged()).not.toContain("BYOK_SECRET_MISSING");
   });
 });
 

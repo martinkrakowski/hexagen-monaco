@@ -56,6 +56,8 @@ import {
 } from "@hexagen/web-driver";
 import { IDBWizardDraftAdapter } from "./adapters/idb-wizard-draft.adapter";
 import { IDBSavedProjectsAdapter } from "./adapters/idb-saved-projects.adapter";
+import { HttpOrgsAdapter } from "./adapters/http-orgs.adapter";
+import { SharedProjectsAdapter } from "./adapters/shared-projects.adapter";
 import {
   CachedSavedProjectsAdapter,
   HttpSavedProjectsAdapter,
@@ -154,9 +156,14 @@ export const wireDependencies = (): {
 
   // Saved projects: server sqlite is authoritative; IDB is the local cache.
   const localSavedProjects = new IDBSavedProjectsAdapter(createWebLogger());
-  const savedProjectsAdapter = new CachedSavedProjectsAdapter(
-    localSavedProjects,
-    new HttpSavedProjectsAdapter(),
+  // Projects shared with the user are added on top and never reach the cache.
+  const savedProjectsAdapter = new SharedProjectsAdapter(
+    new CachedSavedProjectsAdapter(
+      localSavedProjects,
+      new HttpSavedProjectsAdapter(),
+    ),
+    new HttpOrgsAdapter(),
+    (ownerId) => new HttpSavedProjectsAdapter(undefined, () => ownerId),
   );
   registry.set(
     PORT_NAMES.SAVED_PROJECTS_PERSISTENCE,
