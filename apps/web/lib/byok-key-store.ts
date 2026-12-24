@@ -135,20 +135,20 @@ export function createKeyStoreOn(db: PlatformDb): KeyStorePort {
       });
     },
 
-    markUsed(keyId) {
+    markUsed(userId, keyId) {
       return attempt("Failed to record the use of the key", async () => {
         await db.run(
-          "UPDATE byok_keys SET last_used_at = ? WHERE key_id = ? AND revoked_at IS NULL",
-          [new Date().toISOString(), keyId],
+          "UPDATE byok_keys SET last_used_at = ? WHERE key_id = ? AND user_id = ? AND revoked_at IS NULL",
+          [new Date().toISOString(), keyId, userId],
         );
       });
     },
 
-    replaceEncryptedValue(keyId, value) {
+    replaceEncryptedValue(userId, keyId, value) {
       return attempt("Failed to update the key", async () => {
         const { changes } = await db.run(
-          "UPDATE byok_keys SET ciphertext = ?, secret_version = ? WHERE key_id = ? AND revoked_at IS NULL",
-          [value.ciphertext, value.secretVersion, keyId],
+          "UPDATE byok_keys SET ciphertext = ?, secret_version = ? WHERE key_id = ? AND user_id = ? AND revoked_at IS NULL",
+          [value.ciphertext, value.secretVersion, keyId, userId],
         );
         return changes === 1;
       });

@@ -54,10 +54,11 @@ export interface KeyStorePort {
   listLiveKeys(userId: string): Promise<Result<KeySummary[], ByokError>>;
   /** Live and revoked, oldest first. */
   listKeys(userId: string): Promise<Result<KeyRecord[], ByokError>>;
-  /** Does nothing to a revoked key. */
-  markUsed(keyId: string): Promise<Result<void, ByokError>>;
-  /** Writes only while the key is live. False when nothing was written. */
+  /** Does nothing to a revoked key, or to one that is not this user's. */
+  markUsed(userId: string, keyId: string): Promise<Result<void, ByokError>>;
+  /** Writes only while this user's key is live. False when nothing was written. */
   replaceEncryptedValue(
+    userId: string,
     keyId: string,
     value: EncryptedValue,
   ): Promise<Result<boolean, ByokError>>;
