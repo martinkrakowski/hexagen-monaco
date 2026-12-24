@@ -18,6 +18,10 @@ Web app: In an organisation, a project can be deleted by its creator, a workspac
 
 **Ontology output: foreign keys include the tenant.** In the generated Drizzle schema and in ontology migrations, every entity table has a named unique constraint on `(tenant_id, id)`, and each foreign key references it with `tenant_id` and the link column.
 
+**Ontology output: `rls.sql` can run any number of times.** It is one transaction that drops and recreates the policies it creates. Run it after every push or migration, before the application uses the database; `hexagen ontology generate` prints this after writing.
+
+**Ontology migrations: identity keys get a unique index.** A table created by a new migration has the index `schema.ts` declares, with the same name and columns, in place of a unique constraint; an existing table keeps its constraint. `ON CONFLICT (columns)` works with both. `ON CONFLICT ON CONSTRAINT <name>` does not work on a new table.
+
 Web app: a project can be saved as a copy.
 
 Web app: Generate now updates the open project. Errors are shown, and the view changes only after a successful save.

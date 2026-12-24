@@ -12,7 +12,10 @@
 // input documents that differ only in key/array order emit byte-identical
 // files.
 
-import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
+import {
+  planPostgresRlsPolicies,
+  renderPostgresRlsScript,
+} from "./PostgresRlsPolicies.js";
 import { linkTableFor } from "./LinkTables.js";
 import {
   foreignKeyName,
@@ -587,6 +590,18 @@ function configParameter(referenced: readonly string[]): string {
   return name;
 }
 
+/** One `pgTable` declaration; entity and link tables are both written here. */
+function tableDeclaration(
+  tsName: string,
+  tableId: string,
+  columns: readonly string[],
+  param: string,
+  returns: string,
+  extras: readonly string[],
+): string {
+  return `export const ${tsName} = pgTable("${tableId}", {\n${columns.join("\n")}\n}, (${param})${returns} => [\n${extras.join("\n")}\n]);`;
+}
+
 /**
  * One foreign key over `tenant_id` and `column`, referencing the target's
  * `(tenant_id, id)`. `target` is the variable the key is read from.
@@ -746,7 +761,14 @@ function renderSchema(plans: readonly TablePlan[]): string {
       returns = ": PgTableExtraConfigValue[]";
     }
     tableBlocks.push(
-      `export const ${plan.tsName} = pgTable("${plan.tableId}", {\n${lines.join("\n")}\n}, (${param})${returns} => [\n${extraLines.join("\n")}\n]);`,
+      tableDeclaration(
+        plan.tsName,
+        plan.tableId,
+        lines,
+        param,
+        returns,
+        extraLines,
+      ),
     );
   }
 
@@ -761,18 +783,35 @@ function renderSchema(plans: readonly TablePlan[]): string {
       const toName = toTarget!.tsName;
       const param = configParameter([fromName, toName]);
       tableBlocks.push(
-        `export const ${junction.tsName} = pgTable("${junction.junctionId}", {\n` +
-          `  tenant_id: uuid("tenant_id").notNull(),\n` +
-          `  source_system: text("source_system").notNull(),\n` +
-          `  source_record_id: text("source_record_id").notNull(),\n` +
-          `  source_location: text("source_location").notNull(),\n` +
-          `  ${junction.fromColumn}: ${referencedIdColumn(fromTarget, junction.fromColumn, usedImports, localEnumRefs)}.notNull(),\n` +
-          `  ${junction.toColumn}: ${referencedIdColumn(toTarget, junction.toColumn, usedImports, localEnumRefs)}.notNull(),\n` +
-          `}, (${param}) => [\n` +
-          `  uniqueIndex("${junction.indexName}").on(${param}.tenant_id, ${param}.${junction.fromColumn}, ${param}.${junction.toColumn}),\n` +
-          `${foreignKeyLines(param, junction.junctionId, junction.fromColumn, fromName)}\n` +
-          `${foreignKeyLines(param, junction.junctionId, junction.toColumn, toName)}\n` +
-          `]);`,
+        tableDeclaration(
+          junction.tsName,
+          junction.junctionId,
+          [
+            `  tenant_id: uuid("tenant_id").notNull(),`,
+            `  source_system: text("source_system").notNull(),`,
+            `  source_record_id: text("source_record_id").notNull(),`,
+            `  source_location: text("source_location").notNull(),`,
+            `  ${junction.fromColumn}: ${referencedIdColumn(fromTarget, junction.fromColumn, usedImports, localEnumRefs)}.notNull(),`,
+            `  ${junction.toColumn}: ${referencedIdColumn(toTarget, junction.toColumn, usedImports, localEnumRefs)}.notNull(),`,
+          ],
+          param,
+          "",
+          [
+            `  uniqueIndex("${junction.indexName}").on(${param}.tenant_id, ${param}.${junction.fromColumn}, ${param}.${junction.toColumn}),`,
+            foreignKeyLines(
+              param,
+              junction.junctionId,
+              junction.fromColumn,
+              fromName,
+            ),
+            foreignKeyLines(
+              param,
+              junction.junctionId,
+              junction.toColumn,
+              toName,
+            ),
+          ],
+        ),
       );
     }
   }
@@ -1067,11 +1106,14 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
     }
 
     // 6. Row-level security script (fail closed on any refusal).
-    const rlsResult = compilePostgresRlsPolicies(normalized, {
+    const rlsResult = planPostgresRlsPolicies(normalized, {
       isProxy: this.isProxy,
     });
     if (!rlsResult.success) throw rlsResult.error;
-    const rlsFile: EmittedFile = { path: "rls.sql", content: rlsResult.value };
+    const rlsFile: EmittedFile = {
+      path: "rls.sql",
+      content: renderPostgresRlsScript(rlsResult.value),
+    };
 
     // 7. Identifier planning with collision + type + bound checks.
     const registry = new NameRegistry();

@@ -294,11 +294,7 @@ describe("column order", () => {
       'uniqueIndex("d_tenant_id_code_id_key").on(table.tenant_id, table.id, table.code),',
     );
     expect(sqlOf(doc([]), keyed)).toContain(
-      'CONSTRAINT "d_tenant_id_code_id_key" UNIQUE ("tenant_id", "id", "code"),',
-    );
-    // Only a changed order needs the name written out.
-    expect(sqlOf(doc([]), doc([entity("c", ["code"])]))).toContain(
-      '\n  UNIQUE ("tenant_id", "code"),',
+      'CREATE UNIQUE INDEX "d_tenant_id_code_id_key" ON "d" ("tenant_id", "id", "code");',
     );
   });
 });

@@ -34,7 +34,7 @@ const CONTRACTS_SNAPSHOT_URL = new URL(
   import.meta.url,
 );
 const RLS_SNAPSHOT_URL = new URL(
-  "./snapshots/customer-project.rls.sql.snap",
+  "./snapshots/customer-project.rls-file.sql.snap",
   import.meta.url,
 );
 

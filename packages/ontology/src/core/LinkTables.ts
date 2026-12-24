@@ -54,15 +54,15 @@ export function listLinkTables(links: readonly OntologyLink[]): LinkTable[] {
 }
 
 /**
- * The statements of a compiled `rls.sql` that switch row-level security on
- * for one table (one statement per line, as the compiler emits them).
+ * The statements of `compilePostgresRlsPolicies` that switch row-level
+ * security on for one table (one statement per line, as it emits them).
  */
 export function rowSecurityStatements(sql: string, tableId: string): string[] {
   const prefix = `ALTER TABLE "${tableId}" `;
   return sql.split("\n").filter((line) => line.startsWith(prefix));
 }
 
-/** The `CREATE POLICY` statements of a compiled `rls.sql` for one table. */
+/** The `CREATE POLICY` statements of `compilePostgresRlsPolicies` for one table. */
 export function policyStatements(sql: string, tableId: string): string[] {
   return sql
     .split("\n")

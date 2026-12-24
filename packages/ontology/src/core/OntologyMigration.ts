@@ -436,9 +436,10 @@ class SqlNameRegistry {
   }
 
   /**
-   * Hold the name of an unnamed constraint's index: a later `claim` of it is
-   * refused. A name already taken is no error, as PostgreSQL then picks
-   * another one for the constraint.
+   * Hold the identity name of a table the `from` document already has: a later
+   * `claim` of it is refused. A name already taken is no error: an older
+   * migration left that constraint unnamed, and PostgreSQL then picked another
+   * name for it.
    */
   reserve(id: string, kind: string): void {
     if (!this.sqlNames.has(id)) this.sqlNames.set(id, kind);
@@ -1317,24 +1318,6 @@ function emitCreateTable(
       `  "${key}" ${columnSqlType(prop, tableId, key, `entities[${safeEcho(entity.name)}].properties.${safeEcho(key)}`)} NOT NULL`,
     );
   }
-  // Identity keys of exactly `id` are covered by the named constraint below.
-  const hasIdentityIndex =
-    entity.identity_keys.length > 0 && !isTenantKey(entity.identity_keys);
-  if (hasIdentityIndex) {
-    const columns = inColumnOrder(entity.identity_keys);
-    // PostgreSQL names an unnamed constraint after its columns in order. Where
-    // that order differs from the keys', name it as `schema.ts` does.
-    const constraint = columns.every(
-      (key, i) => key === entity.identity_keys[i],
-    )
-      ? ""
-      : `CONSTRAINT "${uniqueIndexName(tableId, entity.identity_keys)}" `;
-    lines.push(
-      `  ${constraint}UNIQUE ("tenant_id", ${columns
-        .map((key) => `"${key}"`)
-        .join(", ")})`,
-    );
-  }
   const keyName = tenantKeyName(tableId);
   registry.claim(
     keyName,
@@ -1342,13 +1325,24 @@ function emitCreateTable(
     "unique constraint",
   );
   lines.push(`  CONSTRAINT "${keyName}" UNIQUE ("tenant_id", "id")`);
-  if (hasIdentityIndex) {
-    registry.reserve(
-      uniqueIndexName(tableId, entity.identity_keys),
+  statements.push(`CREATE TABLE "${tableId}" (\n${lines.join(",\n")}\n);`);
+  // Identity keys of exactly `id` are covered by the constraint above. Others
+  // get the index `schema.ts` declares: drizzle-kit push would replace a
+  // constraint of the same name by it.
+  if (entity.identity_keys.length > 0 && !isTenantKey(entity.identity_keys)) {
+    const indexName = uniqueIndexName(tableId, entity.identity_keys);
+    registry.claim(
+      indexName,
+      `entities[${safeEcho(entity.name)}]`,
       "unique index",
     );
+    const columns = inColumnOrder(entity.identity_keys)
+      .map((key) => `"${key}"`)
+      .join(", ");
+    statements.push(
+      `CREATE UNIQUE INDEX "${indexName}" ON "${tableId}" ("tenant_id", ${columns});`,
+    );
   }
-  statements.push(`CREATE TABLE "${tableId}" (\n${lines.join(",\n")}\n);`);
   changes.push({
     kind: "add_entity",
     entity: entity.name,

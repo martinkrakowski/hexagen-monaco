@@ -128,9 +128,17 @@ describe("runOntologyGenerate", () => {
     expect(outcome.exitCode).toBe(0);
     expect(outcome.files).toHaveLength(3);
     expect(await list("packages")).toBeNull();
-    expect(renderOntologyGenerate(outcome, true).out[0]).toBe(
-      `would create ${OUT}/contracts.ts`,
+    expect(renderOntologyGenerate(outcome, true).out).toEqual(
+      NAMES.map((name) => `would create ${OUT}/${name}`),
     );
+  });
+
+  it("says when rls.sql has to run, after the files it wrote", async () => {
+    const outcome = await runOntologyGenerate({ root });
+    expect(renderOntologyGenerate(outcome, false).out).toEqual([
+      ...NAMES.map((name) => `created ${OUT}/${name}`),
+      "Run rls.sql after every push or migration, before the application uses the database.",
+    ]);
   });
 
   it("updates a generated file that was changed and keeps files it does not own", async () => {
@@ -163,6 +171,8 @@ describe("runOntologyGenerate", () => {
     expect(renderOntologyGenerate(outcome, false).err).toContain(
       "Nothing was written.",
     );
+    // Nothing was written, so there is no rls.sql to run.
+    expect(renderOntologyGenerate(outcome, false).out).toEqual([]);
   });
 
   it("--force replaces that file", async () => {
