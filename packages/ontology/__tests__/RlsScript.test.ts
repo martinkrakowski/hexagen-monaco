@@ -77,10 +77,18 @@ describe("planned policies", () => {
   it("gives every entity and link table the two policies", () => {
     expect(planOf(MIXED)).toEqual(
       [
-        ["a", "current_setting('app.role', true) IN ('auditor', 'viewer')"],
-        ["a_b", "false"],
-        ["b", "current_setting('app.role', true) IN ('keeper')"],
-      ].map(([tableId, readers]) => ({
+        [
+          "a",
+          "current_setting('app.role', true) IN ('auditor', 'viewer')",
+          "(current_setting('app.role'::text, true) = ANY (ARRAY['auditor'::text, 'viewer'::text]))",
+        ],
+        ["a_b", "false", "false"],
+        [
+          "b",
+          "current_setting('app.role', true) IN ('keeper')",
+          "(current_setting('app.role'::text, true) = 'keeper'::text)",
+        ],
+      ].map(([tableId, readers, printed]) => ({
         tableId,
         policies: [
           {
@@ -89,12 +97,15 @@ describe("planned policies", () => {
             for: "all",
             using: TENANT,
             withCheck: TENANT,
+            printed:
+              "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
           },
           {
             name: `${tableId}_role_read`,
             as: "permissive",
             for: "select",
             using: readers,
+            printed,
           },
         ],
       })),

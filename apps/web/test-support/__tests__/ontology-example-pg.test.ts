@@ -20,7 +20,7 @@ import { createTestPgDb } from "../pg-test-db";
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const EXAMPLE = join(REPO_ROOT, "packages/ontology/__tests__/fixtures/example");
 const CLI = join(REPO_ROOT, "packages/sync/dist/cli.js");
-const GENERATED = ["contracts.ts", "rls.sql", "schema.ts"];
+const GENERATED = ["contracts.ts", "rls.sql", "schema.ts", "verify.ts"];
 
 const TENANT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const TENANT_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";

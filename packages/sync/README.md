@@ -86,7 +86,7 @@ ontology:
 
 ```bash
 npx hexagen ontology generate --dry-run   # list what would be written
-npx hexagen ontology generate             # write schema.ts, contracts.ts and rls.sql
+npx hexagen ontology generate             # write schema.ts, contracts.ts, rls.sql, verify.ts
 ```
 
 - Every `bounded_context` the ontology names must be declared in the manifest.
@@ -158,6 +158,40 @@ Applying the policies:
   as they were.
 - `FORCE ROW LEVEL SECURITY` makes the policies hold for the table's owner too.
   A superuser and a role with `BYPASSRLS` are never held by policies.
+
+Checking the database before the application starts:
+
+`generate` also writes `verify.ts`. Call it before the application answers
+requests, and do not start when it throws. hexagen cannot add the call to your
+code, and none of its templates uses a generated schema.
+
+```ts
+import { assertDatabaseReady } from "./generated/verify";
+
+await assertDatabaseReady(async (sql) => (await pool.query(sql)).rows);
+```
+
+- It reads the system catalogs in one statement and changes no object. The error
+  names each table and object, and says what to run.
+- It requires: every table, with row level security enabled and forced; both
+  policies, with their kind, command, roles and conditions; no other permissive
+  policy (accept one of yours with
+  `allowPermissivePolicies: ["table.policy"]`); the types of `tenant_id`, `id`
+  and the link columns, all `NOT NULL`; the reference columns and their
+  expressions; the unique constraint on `tenant_ref` and both foreign keys of
+  each link, validated, not deferrable and in force.
+- It refuses a connection as a superuser or with `BYPASSRLS`, which no policy
+  holds. `allowRoleThatBypassesRowSecurity` is for a migration tool, never for
+  the application.
+- Database rights (`GRANT`) are not checked, because the generator does not
+  know the database roles. Nor are roles that the connected role can switch to,
+  indexes, other columns, or objects the schema does not describe, such as
+  views, functions and tables that left the ontology.
+- It knows the conditions as PostgreSQL 16, 17 and 18 print them. It sets
+  `search_path` and `quote_all_identifiers` for the transaction of its
+  statement, so do not call it inside a transaction of your own.
+- Ship `verify.ts` from the same generation as `rls.sql`: a role that left the
+  ontology shows only in the text of a condition.
 
 Exit codes: `0` done, `1` an existing file was refused, `2` could not run (no
 `ontology` key, a refused path, a file over its limit, a file that failed the

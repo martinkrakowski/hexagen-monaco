@@ -42,7 +42,7 @@ vi.mock("../../../src/commands/shared/sidecar-write.js", async (original) => {
 
 const COMMANDS = fileURLToPath(new URL("../../../src/", import.meta.url));
 const OUT = "packages/db/src/generated";
-const NAMES = ["contracts.ts", "rls.sql", "schema.ts"];
+const NAMES = ["contracts.ts", "rls.sql", "schema.ts", "verify.ts"];
 const SOURCE = `schema_version: "1.0"
 access:
   roles:
@@ -117,17 +117,15 @@ describe("runOntologyGenerate", () => {
     expect(await read(`${OUT}/schema.ts`)).toContain('pgTable("customer"');
 
     const second = await runOntologyGenerate({ root });
-    expect(second.files.map((file) => file.action)).toEqual([
-      "unchanged",
-      "unchanged",
-      "unchanged",
-    ]);
+    expect(second.files.map((file) => file.action)).toEqual(
+      NAMES.map(() => "unchanged"),
+    );
   });
 
   it("--dry-run lists the files and writes nothing", async () => {
     const outcome = await runOntologyGenerate({ root, dryRun: true });
     expect(outcome.exitCode).toBe(0);
-    expect(outcome.files).toHaveLength(3);
+    expect(outcome.files).toHaveLength(NAMES.length);
     expect(await list("packages")).toBeNull();
     expect(renderOntologyGenerate(outcome, true).out).toEqual(
       NAMES.map((name) => `would create ${OUT}/${name}`),
