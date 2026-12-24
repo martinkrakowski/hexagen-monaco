@@ -12,6 +12,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Web app: daily limits now count per account, also for chat, decision extraction and governance suggestions, with a limit for all accounts together. Per account and UTC day: 3 generations, 30 chat messages, 5 scans. Each number is a setting (`QUOTA_USER_*`, `QUOTA_GLOBAL_*`).
+
 Web app: In an organisation, a project can be deleted by its creator, a workspace admin or an organisation admin, and shared by its creator.
 
 Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5,000 files, paths of up to 512 characters, and 20 pushes per minute per user.

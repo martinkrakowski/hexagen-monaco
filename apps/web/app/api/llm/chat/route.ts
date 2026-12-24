@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
   // shared bucket, letting a single such caller exhaust the window for all of
   // them. Handing the limiter `undefined` instead lets it derive its own
   // per-caller key (client IP, else a User-Agent/Accept-Language fingerprint).
-  // The durable free-tier daily cap (the real abuse backstop) is enforced below.
+  // The durable daily limit is enforced below.
   if (
     !checkRateLimit(request, 10, 60 * 1000, session?.user?.sub, "chat").allowed
   ) {
@@ -152,14 +152,10 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // Free-tier (unauthenticated) chat: enforce the daily chat quota per anonymous
-  // session. Signed-in users aren't on the free tier; BYOK returned above.
-  let quotaHeaders: Record<string, string> = {};
-  if (!session?.user?.sub) {
-    const quota = enforceDailyQuota(request, "chat");
-    if (!quota.ok) return quota.response;
-    quotaHeaders = quota.headers;
-  }
+  // Every server-key message counts against the account's daily limit and the
+  // total; BYOK returned above.
+  const quota = await enforceDailyQuota(request, "chat");
+  if (!quota.ok) return quota.response;
 
   try {
     const port = new HandleServerChatUseCase(
@@ -171,17 +167,12 @@ export async function POST(request: NextRequest) {
       { id: userId },
     );
 
-    return new Response(stream, {
-      headers: { ...SSE_HEADERS, ...quotaHeaders },
-    });
+    return new Response(stream, { headers: SSE_HEADERS });
   } catch (error) {
     const errorMessage =
       error instanceof Error ? error.message : "An unexpected error occurred.";
     // eslint-disable-next-line no-console -- intentional: route-level fallback diagnostic before returning 500
     console.error("[Server Chat] Error handling request:", error);
-    return NextResponse.json(
-      { error: errorMessage },
-      { status: 500, headers: quotaHeaders },
-    );
+    return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
 }

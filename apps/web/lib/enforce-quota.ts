@@ -1,98 +1,141 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { resolveAnonSession } from "./anon-session";
+import { getToken } from "next-auth/jwt";
 import {
   getQuotaStore,
+  userSubject,
   type LlmQuotaKind,
+  type QuotaKind,
   type QuotaResult,
   type QuotaStore,
 } from "./quota-store";
 import { logger } from "./structured-logger";
 
-/**
- * Result of a daily-quota check.
- *
- * When `ok`, spread `headers` into the route's response (carries the
- * `Set-Cookie` for a freshly-minted session, or is empty). When not `ok`,
- * either return the ready JSON `response` (JSON routes) or format your own
- * error from `message` / `retryAfterSeconds` / `result` (the streaming routes,
- * whose error channel is ndjson) — remembering to spread `headers` there too.
- */
-export type QuotaGate =
-  | { ok: true; headers: Record<string, string> }
-  | {
-      ok: false;
-      headers: Record<string, string>;
-      /** Ready-to-return JSON 429 (already includes `headers` + `Retry-After`). */
-      response: NextResponse;
-      /** User-facing exhaustion message. */
-      message: string;
-      retryAfterSeconds: number;
-      result: QuotaResult;
-    };
+/** A request that may not go on to a model call or a scan. */
+export interface QuotaRefusal {
+  /** 401 no signed-in account, 429 a limit is reached, 503 no counter. */
+  status: 401 | 429 | 503;
+  /** User-facing message. */
+  message: string;
+  /** `Retry-After` for a 429, otherwise empty. */
+  headers: Record<string, string>;
+  /** Ready-to-return JSON response (already includes `headers`). */
+  response: NextResponse;
+}
 
 /**
- * Count one free-tier request of `kind` against the caller's anonymous-session
- * daily quota. Call this ONLY on the unauthenticated free-tier path — signed-in
- * and BYOK users aren't on the free tier. The per-IP limiter remains the burst
- * backstop; this adds the durable per-session daily cap.
- *
- * Fails OPEN: if the quota store can't be opened or read (e.g. the volume isn't
- * mounted yet), the request is allowed rather than 500'd — blocking the whole
- * product on a quota-store outage is the worse failure, and the per-IP limiter
- * still guards against burst abuse. `store` is injectable for tests.
+ * When not `ok`, return the ready JSON `response` (JSON routes) or format an
+ * error from `status`, `message` and `headers` (the streaming routes).
  */
-export function enforceDailyQuota(
+export type QuotaGate = { ok: true } | ({ ok: false } & QuotaRefusal);
+
+/** The account id from the verified session token, never from the request's
+ * body or a plain header. */
+export async function resolveQuotaUser(
   request: NextRequest,
-  // Narrowed from QuotaKind: "scan" must not reach this helper's copy.
-  // See LlmQuotaKind in quota-store.ts. Type-only -- no metering behaviour
-  // changes, so ADR-0063's freeze on metering edits is not reversed.
-  kind: LlmQuotaKind,
-  store?: QuotaStore,
-): QuotaGate {
-  const { sessionId, setCookie } = resolveAnonSession(request);
-  const headers: Record<string, string> = setCookie
-    ? { "Set-Cookie": setCookie }
-    : {};
+): Promise<string | null> {
+  const token = await getToken({
+    req: request,
+    secret: process.env.NEXTAUTH_SECRET,
+  }).catch(() => null);
+  return token?.sub || null;
+}
 
-  let result: QuotaResult;
-  try {
-    result = (store ?? getQuotaStore()).consume(sessionId, kind);
-  } catch (error) {
-    logger.warn("[quota] store unavailable — allowing request (fail-open)", {
-      error,
-      kind,
-    });
-    return { ok: true, headers };
-  }
+function refusal(
+  status: QuotaRefusal["status"],
+  message: string,
+  body: Record<string, unknown> = {},
+  headers: Record<string, string> = {},
+): QuotaRefusal {
+  return {
+    status,
+    message,
+    headers,
+    // `success: false` keeps this body assignable to the JSON generate routes'
+    // response type.
+    response: NextResponse.json(
+      { success: false, error: message, ...body },
+      { status, headers },
+    ),
+  };
+}
 
-  if (result.allowed) {
-    return { ok: true, headers };
-  }
+export function signInRefusal(): QuotaRefusal {
+  return refusal(401, "Sign in required");
+}
 
+export function unavailableRefusal(
+  error: unknown,
+  kind: QuotaKind,
+): QuotaRefusal {
+  logger.error("[quota] ALERT: counter unavailable, request refused", {
+    error,
+    kind,
+  });
+  return refusal(
+    503,
+    "The daily limit can't be checked right now, so this request was not run. Please try again later.",
+  );
+}
+
+const NOUNS: Record<QuotaKind, string> = {
+  generation: "generations",
+  chat: "chat messages",
+  scan: "project scans",
+};
+
+/**
+ * The 429 for a reached limit. `kind` in the body is what a client uses to tell
+ * it apart from the per-IP rate-limit 429. The total's numbers are never sent.
+ */
+export function limitRefusal(
+  kind: QuotaKind,
+  result: QuotaResult,
+  hint = "",
+): QuotaRefusal {
   const retryAfterSeconds = Math.max(
     1,
     Math.ceil((result.resetAt - Date.now()) / 1000),
   );
-  const noun = kind === "chat" ? "chat messages" : "generations";
-  const message = `You've reached the free-tier daily limit of ${result.limit} ${noun}. It resets at midnight UTC — add your own API key (BYOK) or run a local model to keep going now.`;
-
-  // `success: false` keeps this body assignable to the JSON generate routes'
-  // response type; `kind` is the field a client uses to tell a quota-429 apart
-  // from the per-IP rate-limit 429.
-  const response = NextResponse.json(
+  const own = result.limitedBy !== "total";
+  const reached = own
+    ? `You've reached the free-tier daily limit of ${result.limit} ${NOUNS[kind]}.`
+    : "The free service has reached its limit for today.";
+  return refusal(
+    429,
+    `${reached} It resets at midnight UTC.${hint}`,
     {
-      success: false,
-      error: message,
       kind,
-      limit: result.limit,
-      remaining: 0,
+      ...(own ? { limit: result.limit, remaining: 0 } : {}),
       resetAt: result.resetAt,
       retryAfterSeconds,
     },
-    {
-      status: 429,
-      headers: { ...headers, "Retry-After": String(retryAfterSeconds) },
-    },
+    { "Retry-After": String(retryAfterSeconds) },
   );
-  return { ok: false, headers, response, message, retryAfterSeconds, result };
+}
+
+/**
+ * Count one request of `kind` against the signed-in account's daily limit and
+ * the total for all accounts. Call it before the model call. BYOK calls are not
+ * counted. Refuses when the counter cannot be read or written.
+ *
+ * `store` is injectable for tests.
+ */
+export async function enforceDailyQuota(
+  request: NextRequest,
+  // Narrowed from QuotaKind: scans go through `openScanQuota`.
+  kind: LlmQuotaKind,
+  store?: QuotaStore,
+): Promise<QuotaGate> {
+  const userId = await resolveQuotaUser(request);
+  if (!userId) return { ok: false, ...signInRefusal() };
+
+  let result: QuotaResult;
+  try {
+    result = (store ?? getQuotaStore()).consume(userSubject(userId), kind);
+  } catch (error) {
+    return { ok: false, ...unavailableRefusal(error, kind) };
+  }
+
+  if (result.allowed) return { ok: true };
+  return { ok: false, ...limitRefusal(kind, result) };
 }

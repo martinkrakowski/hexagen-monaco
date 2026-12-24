@@ -36,7 +36,7 @@ const SYSTEM_PROMPT = [
  *
  * Deliberately mirrors /api/llm/chat's server-key (ENV) path: same model
  * config (LLM_MODEL), same provider wiring (createLLMProvider), same
- * per-user rate limiter, same anonymous free-tier daily quota gate
+ * per-user rate limiter, same daily limit
  * (kind "chat" — an extraction is one chat-sized completion), same error
  * mapping. The BYOK branch is intentionally absent: extraction is a
  * single server-key completion, not a user-keyed streaming chat.
@@ -82,7 +82,7 @@ export async function POST(request: NextRequest) {
   // Accept-Language fingerprint) instead of a single shared "anon" bucket that
   // would let one caller exhaust the window for everyone. Unlike the chat route,
   // extraction has no downstream per-user accounting, so no `userId` is derived
-  // here. The durable free-tier daily cap is enforced separately below.
+  // here. The durable daily limit is enforced separately below.
   if (
     !checkRateLimit(request, 10, 60 * 1000, session?.user?.sub, "extract")
       .allowed
@@ -116,14 +116,9 @@ export async function POST(request: NextRequest) {
       ? body.title.trim()
       : "Planning session";
 
-  // Free-tier (unauthenticated) extraction: counts against the same daily chat
-  // quota as the governance chat. Signed-in users aren't on the free tier.
-  let quotaHeaders: Record<string, string> = {};
-  if (!session?.user?.sub) {
-    const quota = enforceDailyQuota(request, "chat");
-    if (!quota.ok) return quota.response;
-    quotaHeaders = quota.headers;
-  }
+  // An extraction counts as one chat message against the account's daily limit.
+  const quota = await enforceDailyQuota(request, "chat");
+  if (!quota.ok) return quota.response;
 
   try {
     const provider = createLLMProvider();
@@ -148,10 +143,7 @@ export async function POST(request: NextRequest) {
           ? result.error.message
           : String(result.error);
       // Upstream provider failure → 502 (the provider, not this route, failed).
-      return NextResponse.json(
-        { error: message },
-        { status: 502, headers: quotaHeaders },
-      );
+      return NextResponse.json({ error: message }, { status: 502 });
     }
 
     const choice = result.value.choices[0];
@@ -159,7 +151,7 @@ export async function POST(request: NextRequest) {
     if (!decisions.trim()) {
       return NextResponse.json(
         { error: "The model returned an empty response. Please try again." },
-        { status: 502, headers: quotaHeaders },
+        { status: 502 },
       );
     }
     // The output budget was exhausted mid-summary: don't fail (the partial is
@@ -170,15 +162,12 @@ export async function POST(request: NextRequest) {
         "\n\n> ⚠️ This summary was truncated by the model's output limit and may be incomplete.";
     }
 
-    return NextResponse.json({ decisions }, { headers: quotaHeaders });
+    return NextResponse.json({ decisions });
   } catch (error) {
     const errorMessage =
       error instanceof Error ? error.message : "An unexpected error occurred.";
     // eslint-disable-next-line no-console -- intentional: route-level fallback diagnostic before returning 500 (mirrors /api/llm/chat)
     console.error("[Extract Decisions] Error handling request:", error);
-    return NextResponse.json(
-      { error: errorMessage },
-      { status: 500, headers: quotaHeaders },
-    );
+    return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
 }

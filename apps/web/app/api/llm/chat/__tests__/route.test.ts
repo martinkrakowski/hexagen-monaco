@@ -2,6 +2,11 @@ import { describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 
+vi.mock(
+  "next-auth/jwt",
+  async () =>
+    (await import("../../../../../test-support/signed-in")).signedInJwt,
+);
 // Mock the route's boundaries: an anonymous session, server-key resolution +
 // provider wiring, the BYOK use case (whose module transitively imports SQLite),
 // and the server-chat use case (its stream is irrelevant to the rate-limit path

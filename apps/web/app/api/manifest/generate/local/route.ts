@@ -127,7 +127,7 @@ export async function POST(
   // Free-tier daily quota (per anonymous session). preferLocal can't run WebLLM
   // server-side, so this route falls back to the cloud chain — i.e. it consumes
   // the free-tier model and counts like any other generation.
-  const quota = enforceDailyQuota(request, "generation");
+  const quota = await enforceDailyQuota(request, "generation");
   if (!quota.ok)
     return quota.response as NextResponse<GenerateManifestResponse>;
 
@@ -194,7 +194,7 @@ export async function POST(
           details:
             "The LLM was unable to generate a valid manifest from the description",
         },
-        { status: 500, headers: quota.headers },
+        { status: 500 },
       );
     }
 
@@ -220,7 +220,7 @@ export async function POST(
           provider: result.manifest.metadata.provider || "unknown",
         },
       },
-      { status: 200, headers: quota.headers },
+      { status: 200 },
     );
   } catch (error) {
     // Error logging (not for production)
@@ -237,7 +237,7 @@ export async function POST(
             ? error.message
             : "An unexpected error occurred",
       },
-      { status: 500, headers: quota.headers },
+      { status: 500 },
     );
   }
 }

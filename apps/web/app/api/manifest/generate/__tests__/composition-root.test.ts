@@ -18,6 +18,11 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+vi.mock(
+  "next-auth/jwt",
+  async () =>
+    (await import("../../../../../test-support/signed-in")).signedInJwt,
+);
 const wire = vi.hoisted(() => {
   // Distinct object identities so an assertion can only pass by the route
   // actually threading THESE through to the use case.

@@ -13,8 +13,11 @@ import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import JSZip from "jszip";
-import { ANON_SESSION_COOKIE } from "../../../../lib/anon-session";
-import { getQuotaStore, QUOTA_LIMITS } from "../../../../lib/quota-store";
+import { TEST_SUB_COOKIE } from "../../../../test-support/signed-in";
+import {
+  getQuotaStore,
+  DEFAULT_USER_LIMITS,
+} from "../../../../lib/quota-store";
 import {
   MAX_HANDOFF_REQUEST_BYTES,
   MAX_HANDOFF_UPLOAD_BYTES,
@@ -22,6 +25,10 @@ import {
 } from "../artifact-parse";
 import { MAX_PROJECT_NAME_CHARS, TIER_A_MAX_ZIP_ENTRIES } from "../limits";
 
+vi.mock(
+  "next-auth/jwt",
+  async () => (await import("../../../../test-support/signed-in")).signedInJwt,
+);
 vi.mock("../../../../lib/rate-limiter", () => ({
   checkRateLimit: () => ({ allowed: true }),
 }));
@@ -56,7 +63,7 @@ interface PostOptions {
   loose?: Array<[string, File]>;
   origin?: string;
   contentLength?: string;
-  /** Anonymous-session cookie value; omit to arrive as a fresh visitor. */
+  /** Signed-in account; omit for a new one. */
   sid?: string;
   onFormData?: () => void;
 }
@@ -78,7 +85,7 @@ async function postForm(options: PostOptions): Promise<Response> {
   const headers = new Headers();
   if (options.origin) headers.set("origin", options.origin);
   if (options.sid) {
-    headers.set("cookie", `${ANON_SESSION_COOKIE}=${options.sid}`);
+    headers.set("cookie", `${TEST_SUB_COOKIE}=${options.sid}`);
   }
   if (options.contentLength !== undefined) {
     headers.set("content-length", options.contentLength);
@@ -316,16 +323,10 @@ describe("POST /api/projects/scan/artifacts — free-tier scan quota", () => {
     );
   }
 
-  it("mints the anon-session cookie the daily cap is keyed on", async () => {
-    const res = await postForm({ name: "Demo", zip: await handoffZip() });
-    assert.equal(res.status, 200);
-    assert.ok(res.headers.get("set-cookie")?.includes(ANON_SESSION_COOKIE));
-  });
-
   it("charges exactly one scan for a zip handoff", async () => {
     const sid = "55555555-5555-4555-8555-555555555555";
     await postForm({ name: "Demo", zip: await handoffZip(), sid });
-    assert.equal(getQuotaStore().peek(sid, "scan").used, 1);
+    assert.equal(getQuotaStore().peek(`user:${sid}`, "scan").used, 1);
   });
 
   it("charges exactly one scan for a loose-file handoff", async () => {
@@ -344,20 +345,21 @@ describe("POST /api/projects/scan/artifacts — free-tier scan quota", () => {
         ],
       ],
     });
-    assert.equal(getQuotaStore().peek(sid, "scan").used, 1);
+    assert.equal(getQuotaStore().peek(`user:${sid}`, "scan").used, 1);
   });
 
   it("does not charge an upload that carried no artifacts at all", async () => {
     const sid = "77777777-7777-4777-8777-777777777777";
     const res = await postForm({ name: "Demo", sid });
     assert.equal(res.status, 400);
-    assert.equal(getQuotaStore().peek(sid, "scan").used, 0);
+    assert.equal(getQuotaStore().peek(`user:${sid}`, "scan").used, 0);
   });
 
   it("429s once the daily cap is spent, without parsing the upload", async () => {
     const sid = "88888888-8888-4888-8888-888888888888";
     const store = getQuotaStore();
-    for (let i = 0; i < QUOTA_LIMITS.scan; i++) store.consume(sid, "scan");
+    for (let i = 0; i < DEFAULT_USER_LIMITS.scan; i++)
+      store.consume(`user:${sid}`, "scan");
 
     let parsed = false;
     const res = await postForm({
@@ -375,7 +377,10 @@ describe("POST /api/projects/scan/artifacts — free-tier scan quota", () => {
     const body = (await res.json()) as { error: string; kind: string };
     assert.equal(body.kind, "scan");
     assert.match(body.error, /daily limit/i);
-    assert.equal(store.peek(sid, "scan").used, QUOTA_LIMITS.scan);
+    assert.equal(
+      store.peek(`user:${sid}`, "scan").used,
+      DEFAULT_USER_LIMITS.scan,
+    );
   });
 });
 
