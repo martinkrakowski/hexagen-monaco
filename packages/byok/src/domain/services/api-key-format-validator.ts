@@ -28,6 +28,10 @@ export function validateApiKeyFormat(
   if (provider === "openai" && apiKey.startsWith("sk-ant-")) {
     return refuse("This looks like an Anthropic key, not an OpenAI key");
   }
+  // OpenRouter keys start with "sk-or-v1-", which the OpenAI pattern allows.
+  if (provider === "openai" && apiKey.startsWith("sk-or-")) {
+    return refuse("This looks like an OpenRouter key, not an OpenAI key");
+  }
   if (
     apiKey.length < MIN_LENGTH ||
     apiKey.length > MAX_LENGTH ||
