@@ -34,6 +34,7 @@ const validBody = {
 describe("POST /api/export/github", () => {
   beforeEach(() => {
     vi.mocked(getToken).mockResolvedValue({
+      sub: "user-1",
       accessToken: "gho_test",
       login: "octocat",
     } as never);
@@ -155,6 +156,7 @@ describe("POST /api/export/github", () => {
 
   it("refuses with publish_access_required, before any export, when the grant is identity only", async () => {
     vi.mocked(getToken).mockResolvedValue({
+      sub: "user-1",
       accessToken: "gho_test",
       login: "octocat",
       githubScope: "read:user,user:email",

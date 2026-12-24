@@ -16,15 +16,19 @@ import { dirname } from "node:path";
 
 /**
  * Every metered kind. "scan" is metered by `openScanQuota`
- * (app/lib/project-scan/scan-quota.ts), the others by `enforceDailyQuota` --
- * see {@link LlmQuotaKind}, which is what stops the two being confused.
+ * (app/lib/project-scan/scan-quota.ts), {@link BuildQuotaKind} by
+ * `runCountedBuild` (build-quota.ts) and the others by `enforceDailyQuota` --
+ * see {@link LlmQuotaKind}, which is what stops them being confused.
  */
-export type QuotaKind = "generation" | "chat" | "scan";
+export type QuotaKind = "generation" | "chat" | "scan" | BuildQuotaKind;
+
+/** Projects built on the server with no metered model call: files or export. */
+export type BuildQuotaKind = "project" | "export";
 
 /**
  * The kinds `enforceDailyQuota` may meter.
  *
- * Deliberately excludes "scan". That helper's exhaustion copy is
+ * Deliberately excludes "scan" and the build kinds. That helper's exhaustion copy is
  * `kind === "chat" ? "chat messages" : "generations"` and it tells the user to
  * add a BYOK key or run a local model -- advice with no meaning for scanning,
  * which has no LLM and no BYOK path. Before this type existed, widening
@@ -35,13 +39,15 @@ export type QuotaKind = "generation" | "chat" | "scan";
  * Scan metering goes through `openScanQuota` in
  * app/lib/project-scan/scan-quota.ts, which is the same gate with scan's copy.
  */
-export type LlmQuotaKind = Exclude<QuotaKind, "scan">;
+export type LlmQuotaKind = Exclude<QuotaKind, "scan" | BuildQuotaKind>;
 
 /** Limits per account and UTC day (ADR-0063, amendment). */
 export const DEFAULT_USER_LIMITS: Record<QuotaKind, number> = {
   generation: 3,
   chat: 30,
   scan: 5,
+  project: 50,
+  export: 10,
 };
 
 /** Limits for all accounts together, per UTC day (ADR-0063, amendment). */
@@ -49,6 +55,8 @@ export const DEFAULT_TOTAL_LIMITS: Record<QuotaKind, number> = {
   generation: 30,
   chat: 500,
   scan: 50,
+  project: 1000,
+  export: 200,
 };
 
 /** A setting that is missing or not a whole number never means "no limit". */
@@ -113,8 +121,8 @@ export interface QuotaStore {
   consume(subject: string, kind: QuotaKind, now?: number): QuotaResult;
   /** Give back one counted request of `subject`, and of the total when no model
    * call was made for it. When model calls were made (`includeTotal: false`)
-   * an account gets one request back a day. `now` names the day it was counted
-   * on. */
+   * an account gets one request back a day. Of a build kind it gets back at most
+   * as many a day as its limit. `now` names the day it was counted on. */
   refund(
     subject: string,
     kind: QuotaKind,
@@ -169,7 +177,7 @@ function utcDay(now: number): string {
 }
 
 /** Epoch ms of the next UTC midnight strictly after `now`. */
-function nextUtcMidnight(now: number): number {
+export function nextUtcMidnight(now: number): number {
   const d = new Date(now);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
 }
@@ -239,7 +247,7 @@ export function createQuotaStore(dbPath: string): QuotaStore {
   function currentCount(
     sessionId: string,
     day: string,
-    kind: QuotaKind,
+    kind: QuotaKind | `given-back:${BuildQuotaKind}`,
   ): number {
     const row = selectStmt.get(sessionId, day, kind) as
       | { count: number }
@@ -274,6 +282,11 @@ export function createQuotaStore(dbPath: string): QuotaStore {
     (subject: string, day: string, kind: QuotaKind, includeTotal: boolean) => {
       if (!includeTotal && markRefundStmt.run(subject, day).changes === 0) {
         return;
+      }
+      if (kind === "project" || kind === "export") {
+        const givenBack = `given-back:${kind}` as const;
+        if (currentCount(subject, day, givenBack) >= userLimit(kind)) return;
+        incrementStmt.run(subject, day, givenBack);
       }
       decrementStmt.run(subject, day, kind);
       if (includeTotal) decrementStmt.run(TOTAL_SUBJECT, day, kind);

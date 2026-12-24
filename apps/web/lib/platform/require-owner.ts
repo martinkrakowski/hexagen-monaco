@@ -38,8 +38,8 @@ export type OwnerResolution =
   | { ok: false; response: NextResponse };
 
 /**
- * Persistence APIs require a JWT `sub`. Generate routes stay ungated
- * (quota-D2). Unsigned browsers keep origin-private IDB via the cache adapter.
+ * Persistence APIs require a JWT `sub`. The routes that build a project check
+ * the account themselves (lib/build-quota.ts). Unsigned browsers keep origin-private IDB via the cache adapter.
  */
 export async function requirePersistenceOwner(
   request: NextRequest,

@@ -93,6 +93,9 @@ vi.mock("@/contexts/ProjectExportRecordContext", () => ({
 vi.mock("../../project-wizard/steps/summary-step/AddOnsSummary", () => ({
   AddOnsSummary: () => null,
 }));
+vi.mock("next-auth/jwt", () => ({
+  getToken: vi.fn(async () => ({ sub: "user-1" })),
+}));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ step: "6" }),
   usePathname: () => "/wizard/6",
@@ -325,6 +328,21 @@ afterEach(() => {
 });
 
 describe("generating from the summary step", () => {
+  it("shows the server's message when the daily limit is reached", async () => {
+    const message = "You've reached the free-tier daily limit of 50.";
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ error: message }), { status: 429 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await mount(formValues("new"));
+    clickGenerate();
+    await waitFor(() =>
+      assert.strictEqual(screen.getByRole("alert").textContent, message),
+    );
+    assert.strictEqual(fetchMock.mock.calls.length, 1);
+  });
+
   it("generating an open project keeps its id, link and layers, and the list has the same length", async () => {
     store.state.projects = [record("a"), record("b")];
     const server = heldFetch();

@@ -10,7 +10,9 @@ import { readAddOnAnswers } from "@/lib/add-on-answers";
 import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import { getToken } from "next-auth/jwt";
 import { guardBrownfieldProject } from "../../../lib/platform/brownfield-guard";
-import { readGenerationBody } from "@/lib/generation-body";
+import { readGenerationBody, zipAttachment } from "@/lib/generation-body";
+import { describeInvalidTarget } from "@hexagen/external-integration";
+import { admitBuild, runCountedBuild } from "../../../lib/build-quota";
 
 interface GenerateRequestBody {
   /** Optional stored-project id; a brownfield workbook is refused (BW-D7). */
@@ -34,9 +36,12 @@ export async function POST(request: NextRequest) {
     const { wizardData, manifest, outputFormat = "json", githubConfig } = body;
 
     // BW-D7: a stored brownfield workbook never reaches this route. Without a
-    // projectId the greenfield behaviour is unchanged (quota-D2: ungated).
+    // projectId the greenfield behaviour is unchanged.
     const brownfield = await guardBrownfieldProject(request, body.projectId);
     if (brownfield) return brownfield;
+
+    const admitted = await admitBuild(request);
+    if (!admitted.ok) return admitted.response;
 
     // Use outputFormat to determine what to return
     // outputFormat: "json" returns file map, "zip" returns binary
@@ -92,6 +97,15 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // Before the count: the exporter only looks once the project is built.
+      const problem = describeInvalidTarget({
+        owner,
+        repo: githubConfig.repoName,
+      });
+      if (problem) {
+        return NextResponse.json({ error: problem }, { status: 400 });
+      }
+
       exportConfig.github = {
         token: accessToken,
         owner,
@@ -112,11 +126,19 @@ export async function POST(request: NextRequest) {
     }
 
     const useCase = getGenerateProject(destination);
-    const result = await useCase.execute({
-      manifest: finalManifest,
-      exportConfig,
-      addOnsAnswers,
-    });
+    const run = await runCountedBuild(
+      admitted.userId,
+      destination === "github" || outputFormat === "zip" ? "export" : "project",
+      destination === "github" ? "github" : "files",
+      () =>
+        useCase.execute({
+          manifest: finalManifest,
+          exportConfig,
+          addOnsAnswers,
+        }),
+    );
+    if (!run.ok) return run.response;
+    const { result } = run;
 
     if (!result.success) {
       return NextResponse.json(
@@ -163,7 +185,9 @@ export async function POST(request: NextRequest) {
         status: 200,
         headers: {
           "Content-Type": "application/zip",
-          "Content-Disposition": `attachment; filename="${project.name}-${Date.now()}.zip"`,
+          "Content-Disposition": zipAttachment(
+            `${project.name}-${Date.now()}.zip`,
+          ),
         },
       });
     }
