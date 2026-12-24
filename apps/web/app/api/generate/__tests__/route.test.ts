@@ -35,6 +35,7 @@ describe("POST /api/generate", () => {
     });
     vi.mocked(getGenerateProject).mockReturnValue({ execute } as never);
     vi.mocked(getToken).mockResolvedValue({
+      sub: "user-1",
       accessToken: "gho_test",
       login: "octocat",
       githubScope: "read:user,user:email",

@@ -110,6 +110,8 @@ interface RouteCase {
   lenient?: boolean;
   /** push only: a `projectId` that is not a string is a malformed request. */
   checksIdShape?: boolean;
+  /** The route builds a project, which needs a signed-in account. */
+  needsAccount?: boolean;
 }
 
 const cases: RouteCase[] = [
@@ -155,6 +157,7 @@ const cases: RouteCase[] = [
       ),
     reached: () => downstream.initiateExport.mock.calls.length > 0,
     lenient: true,
+    needsAccount: true,
   },
   {
     name: "/api/generate",
@@ -164,12 +167,19 @@ const cases: RouteCase[] = [
         post(`/api/generate${qs}`, { manifest: { system: "s" }, ...extra }),
       ),
     reached: () => downstream.generate.mock.calls.length > 0,
+    needsAccount: true,
   },
 ];
 
 describe("brownfield route guards (BW-D7)", () => {
-  afterEach(() => vi.restoreAllMocks());
+  let clock = Date.now();
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
   beforeEach(async () => {
+    // A minute per test keeps the builds under the per-minute limit.
+    vi.useFakeTimers({ toFake: ["Date"], now: (clock += 61_000) });
     store = createPlatformStore(":memory:");
     const mine = store.projectsFor("owner-a");
     await mine.createProjectRecord(project(GREEN));
@@ -282,12 +292,17 @@ describe("brownfield route guards (BW-D7)", () => {
         assert.equal(c.reached(), true);
       });
 
-      it("is unchanged without an id, even with no session sub", async () => {
+      it("without an id and a session sub the guard does not refuse", async () => {
         noSub();
         const res = await c.call({});
         assert.notEqual(res.status, 409);
         assert.notEqual(res.status, 403);
-        assert.equal(c.reached(), true);
+        assert.equal(res.status === 401, c.needsAccount === true);
+        // The account check's words; the guard sends "unauthorized".
+        if (c.needsAccount) {
+          assert.equal((await res.json()).error, "Sign in required");
+        }
+        assert.equal(c.reached(), c.needsAccount !== true);
       });
 
       it("trims a whitespace-padded id before resolving it (409)", async () => {
@@ -373,12 +388,15 @@ describe("brownfield route guards (BW-D7)", () => {
           assert.equal(c.reached(), true);
         });
 
-        it("no session sub with an id: unchanged, not 401", async () => {
+        it("no session sub with an id: the guard does not refuse", async () => {
           noSub();
           const res = await c.call({ projectId: BROWN });
-          assert.notEqual(res.status, 401);
           assert.notEqual(res.status, 409);
-          assert.equal(c.reached(), true);
+          assert.equal(res.status === 401, c.needsAccount === true);
+          if (c.needsAccount) {
+            assert.equal((await res.json()).error, "Sign in required");
+          }
+          assert.equal(c.reached(), c.needsAccount !== true);
         });
 
         it("non-string id: push answers 400, export is unchanged", async () => {

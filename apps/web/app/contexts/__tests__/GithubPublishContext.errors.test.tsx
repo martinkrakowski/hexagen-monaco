@@ -16,6 +16,7 @@ import {
   useGithubPublish,
   type GithubPublishContextValue,
 } from "../GithubPublishContext";
+import { useZipExport, type ZipExportContextValue } from "../ZipExportContext";
 
 const harness = vi.hoisted(() => {
   const state = {
@@ -56,11 +57,12 @@ const harness = vi.hoisted(() => {
     errorWithException: () => {},
   };
   const postJson = vi.fn();
+  const postForBlob = vi.fn();
   // Held in the harness (not created inside the mock factory) so every render
   // sees the SAME spy — reconnectGithub assertions need a stable reference.
   const signIn = vi.fn();
   const grant = { canPublish: true };
-  return { state, port, logger, postJson, signIn, grant };
+  return { state, port, logger, postJson, postForBlob, signIn, grant };
 });
 
 // Full factories: the provider reads exactly these named exports, and no
@@ -77,7 +79,7 @@ vi.mock("@/lib/wire.client", () => ({
 }));
 vi.mock("@/lib/fetch-json", () => ({
   postJson: harness.postJson,
-  postForBlob: vi.fn(),
+  postForBlob: harness.postForBlob,
 }));
 vi.mock("@/contexts/ActiveWorkspaceContext", () => ({
   useActiveWorkspace: () => ({
@@ -122,7 +124,9 @@ function seedProjects(options: { linked: boolean }) {
 
 let ctx: GithubPublishContextValue;
 let connectedRepo: { owner: string; repo: string } | null = null;
+let zip: ZipExportContextValue;
 function Capture() {
+  zip = useZipExport();
   ctx = useGithubPublish();
   connectedRepo = useProjectExportRecord().connectedRepo;
   return null;
@@ -172,6 +176,37 @@ describe("GithubPublishContext — GitHub publish/push error codes + degraded-pu
     harness.grant.canPublish = true;
   });
   afterEach(cleanup);
+
+  it("shows the server's message when the daily export limit refuses, and asks once", async () => {
+    const message = "You've reached the free-tier daily limit of 10.";
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: message }), { status: 429 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    // The real helpers, so the message is read from the response itself.
+    const real =
+      await vi.importActual<typeof import("@/lib/fetch-json")>(
+        "@/lib/fetch-json",
+      );
+    harness.postJson.mockImplementation(real.postJson);
+    harness.postForBlob.mockImplementation(real.postForBlob);
+    await renderProvider();
+
+    await act(() => zip.exportZip());
+    assert.deepEqual(zip.state, { kind: "error", message });
+    await act(() =>
+      ctx.submitGithubExport({
+        repoName: "r",
+        isPrivate: false,
+        commitMessage: "init",
+      }),
+    );
+    assert.ok(ctx.state.kind === "error");
+    assert.equal(ctx.state.message, message);
+    assert.equal(fetchMock.mock.calls.length, 2);
+    vi.unstubAllGlobals();
+  });
 
   it("scaffold publish 403 workflow_scope_required → error state carries the code and the server's message verbatim", async () => {
     const serverMessage =

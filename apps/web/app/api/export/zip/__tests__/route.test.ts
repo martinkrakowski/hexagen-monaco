@@ -2,6 +2,9 @@ import { beforeEach, describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 
+vi.mock("next-auth/jwt", () => ({
+  getToken: vi.fn(async () => ({ sub: "user-1" })),
+}));
 vi.mock("@/lib/wire.server", () => ({ getGenerateProject: vi.fn() }));
 
 import { POST } from "../route";

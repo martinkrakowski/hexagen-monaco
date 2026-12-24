@@ -74,5 +74,17 @@ The product now requires an account (ADR-0070), so limits count per account. The
 5. **In place of the do-not-touch list.** A change to who is counted, how much, or what is exempt needs an amendment here.
 6. **Sign-in.** GitHub sign-in is still not a paid entitlement. Plans and payment are a later decision.
 7. **Exemption: add-on template suggestions.** The optional suggestion switched on by `JEV_TEMPLATE_SUGGEST` (off by default) is not counted by these limits. It uses its own key and is bounded by `JEV_DAILY_COST_CEILING_USD` and `JEV_MAX_CALLS_PER_GENERATION`.
-8. **Bounded contexts.** A free account generates at most 12 bounded contexts at a time (setting `QUOTA_USER_CONTEXTS`; a missing or invalid value means 12, and it cannot exceed the pipeline's own limit of 64). This applies to manifest generation and spec conversion, the routes that call a paid model. Export, project generation from a manifest and bootstrap make no such call and keep their earlier limits.
+8. **Bounded contexts.** A free account generates at most 12 bounded contexts at a time (setting `QUOTA_USER_CONTEXTS`; a missing or invalid value means 12, and it cannot exceed the pipeline's own limit of 64). This applies to manifest generation and spec conversion, the routes that call a paid model. Export, project generation from a manifest and bootstrap make no such call. Bootstrap keeps its earlier limit; the other two are limited by point 10.
 9. **What a refusal costs.** A request that stops before any model call is not counted. A generation or conversion refused for having too many contexts is given back to the account once per account per day; when model calls were already made, it still counts toward the total for all accounts.
+10. **Projects built without a metered call.** `POST /api/generate` and `POST /api/export/*` are limited per account and UTC day. The kind follows from the request: the ZIP and GitHub forms are exports, everything else on `/api/generate` is a project generation.
+
+    | Kind               | Per account | All accounts together | Settings                                     |
+    | ------------------ | ----------- | --------------------- | -------------------------------------------- |
+    | Project generation | 50          | 1,000                 | `QUOTA_USER_PROJECT`, `QUOTA_GLOBAL_PROJECT` |
+    | Export             | 10          | 200                   | `QUOTA_USER_EXPORT`, `QUOTA_GLOBAL_EXPORT`   |
+
+    A missing or invalid value uses the number in the table. 0 closes the kind: every request of it is refused. There is no upper bound. The three routes also share a limit of 10 requests a minute per account. A request refused by a check before the build is not counted.
+
+    A failed build is given back to the account and the total. For GitHub only when nothing can have been written (`manifest-invalid`, `invalid-target`, `repository-not-found`). An account gets back at most as many builds a day, per kind, as its limit; after that a failed build stays counted.
+
+    **Unlike point 3, a counter that cannot be read or written lets these requests through**, with the limit per minute and an alert in the log. They spend no metered money (the suggestion of point 7 has its own ceiling), and export is how people take their work out.

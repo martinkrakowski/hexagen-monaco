@@ -42,3 +42,11 @@ export async function readGenerationBody<T extends object>(
   }
   return { ok: true, body: body as T };
 }
+
+/**
+ * `Content-Disposition` of a ZIP answer. A header holds Latin-1 only and no
+ * line break, and a project name may have either.
+ */
+export function zipAttachment(filename: string): string {
+  return `attachment; filename="${filename.replace(/[^\w.-]+/g, "_")}"`;
+}

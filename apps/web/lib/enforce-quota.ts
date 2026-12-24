@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
 import {
   getQuotaStore,
+  totalLimit,
+  userLimit,
   userSubject,
   type LlmQuotaKind,
   type QuotaKind,
@@ -87,6 +89,8 @@ const NOUNS: Record<QuotaKind, string> = {
   generation: "generations",
   chat: "chat messages",
   scan: "project scans",
+  project: "project generations",
+  export: "project exports",
 };
 
 /**
@@ -105,10 +109,18 @@ export function limitRefusal(
   const own = result.limitedBy !== "total";
   const reached = own
     ? `You've reached the free-tier daily limit of ${result.limit} ${NOUNS[kind]}.`
-    : "The free service has reached its limit for today.";
+    : kind === "project" || kind === "export"
+      ? `The free service has reached its limit of ${NOUNS[kind]} for today.`
+      : "The free service has reached its limit for today.";
+  // A build kind set to 0 is closed: tomorrow will not open it.
+  const closed =
+    (kind === "project" || kind === "export") &&
+    (userLimit(kind) === 0 || totalLimit(kind) === 0);
   return refusal(
     429,
-    `${reached} It resets at midnight UTC.${hint}`,
+    closed
+      ? `The free service is not accepting ${NOUNS[kind]} at the moment.${hint}`
+      : `${reached} It resets at midnight UTC.${hint}`,
     {
       kind,
       ...(own ? { limit: result.limit, remaining: 0 } : {}),

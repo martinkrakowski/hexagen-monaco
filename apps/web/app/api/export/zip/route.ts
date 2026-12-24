@@ -7,7 +7,8 @@ import { getGenerateProject } from "@/lib/wire.server";
 import { wizardToManifest } from "@hexagen/wizard-orchestration";
 import { readAddOnAnswers } from "@/lib/add-on-answers";
 import type { Manifest } from "@hexagen/sync";
-import { readGenerationBody } from "@/lib/generation-body";
+import { readGenerationBody, zipAttachment } from "@/lib/generation-body";
+import { admitBuild, runCountedBuild } from "../../../../lib/build-quota";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +24,9 @@ export async function POST(request: NextRequest) {
     const read = await readGenerationBody<ZipExportRequest>(request);
     if (!read.ok) return read.response;
     const body = read.body;
+
+    const admitted = await admitBuild(request);
+    if (!admitted.ok) return admitted.response;
 
     const manifest =
       body.manifest ??
@@ -50,14 +54,18 @@ export async function POST(request: NextRequest) {
     }
 
     const useCase = new InitiateExportUseCase(getGenerateProject);
-    const result = await useCase.initiateExport({
-      target: "zip",
-      workspaceRef: {
-        projectId: body.projectId,
-        manifest,
-      },
-      addOnsAnswers,
-    });
+    const run = await runCountedBuild(admitted.userId, "export", "files", () =>
+      useCase.initiateExport({
+        target: "zip",
+        workspaceRef: {
+          projectId: body.projectId,
+          manifest,
+        },
+        addOnsAnswers,
+      }),
+    );
+    if (!run.ok) return run.response;
+    const { result } = run;
 
     if (!result.success) {
       return NextResponse.json(
@@ -75,7 +83,7 @@ export async function POST(request: NextRequest) {
     if ("zip" in result.value) {
       const headers: Record<string, string> = {
         "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${result.value.filename}"`,
+        "Content-Disposition": zipAttachment(result.value.filename),
       };
       // The binary body can't carry a notices payload, so surface the COUNTS as
       // sideband headers — the full detail lives in the project's

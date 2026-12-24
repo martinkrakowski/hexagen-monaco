@@ -11,6 +11,8 @@ import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import type { Manifest } from "@hexagen/sync";
 import { guardBrownfieldProject } from "../../../../lib/platform/brownfield-guard";
 import { readGenerationBody } from "@/lib/generation-body";
+import { describeInvalidTarget } from "@hexagen/external-integration";
+import { admitBuild, runCountedBuild } from "../../../../lib/build-quota";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,6 +42,9 @@ export async function POST(request: NextRequest) {
       "refuse-brownfield-only",
     );
     if (brownfield) return brownfield;
+
+    const admitted = await admitBuild(request);
+    if (!admitted.ok) return admitted.response;
 
     const token = await getToken({
       req: request,
@@ -71,6 +76,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Before the count: the exporter only looks once the project is built.
+    const problem = describeInvalidTarget({ owner, repo: body.repoName });
+    if (problem) {
+      return NextResponse.json({ error: problem }, { status: 400 });
+    }
+
     const manifest =
       body.manifest ??
       (body.wizardData
@@ -97,29 +108,33 @@ export async function POST(request: NextRequest) {
     }
 
     const useCase = new InitiateExportUseCase(getGenerateProject);
-    const result = await useCase.initiateExport({
-      target: "github",
-      workspaceRef: {
-        projectId: body.projectId,
-        manifest,
-      },
-      addOnsAnswers,
-      repoConfig: {
-        token: accessToken,
-        owner,
-        repoName: body.repoName,
-        isPrivate: body.isPrivate,
-        // A request that names an owner is a republish into a linked
-        // repository, which must never create one.
-        existingRepository: body.owner != null,
-        // Defensive: ignore non-string commitMessage from untrusted bodies so a
-        // malformed payload can't reach `.trim()` in the exporter.
-        commitMessage:
-          typeof body.commitMessage === "string"
-            ? body.commitMessage
-            : undefined,
-      },
-    });
+    const run = await runCountedBuild(admitted.userId, "export", "github", () =>
+      useCase.initiateExport({
+        target: "github",
+        workspaceRef: {
+          projectId: body.projectId,
+          manifest,
+        },
+        addOnsAnswers,
+        repoConfig: {
+          token: accessToken,
+          owner,
+          repoName: body.repoName,
+          isPrivate: body.isPrivate,
+          // A request that names an owner is a republish into a linked
+          // repository, which must never create one.
+          existingRepository: body.owner != null,
+          // Defensive: ignore non-string commitMessage from untrusted bodies so a
+          // malformed payload can't reach `.trim()` in the exporter.
+          commitMessage:
+            typeof body.commitMessage === "string"
+              ? body.commitMessage
+              : undefined,
+        },
+      }),
+    );
+    if (!run.ok) return run.response;
+    const { result } = run;
 
     if (!result.success) {
       const message = result.error.message;

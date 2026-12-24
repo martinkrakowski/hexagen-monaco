@@ -144,12 +144,17 @@ export const CodeExplorer: React.FC<CodeExplorerProps> = ({
           </ExplorerToolbar.Actions>
         </ExplorerToolbar.Root>
 
+        {/* A failed request leaves the files that are already shown. */}
         {error ? (
-          <div className="p-4 text-destructive text-sm flex items-start gap-2">
+          <div
+            role="alert"
+            className="p-4 text-destructive text-sm flex items-start gap-2"
+          >
             <AlertCircle size={16} className="shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
-        ) : loading && files.size === 0 ? (
+        ) : null}
+        {error && files.size === 0 ? null : loading && files.size === 0 ? (
           <div className="p-8 flex justify-center text-muted-foreground">
             <Loader2 className="animate-spin h-6 w-6" />
           </div>

@@ -7,7 +7,6 @@ import { resolveImportedManifestPayload } from "../../../app/lib/imported-manife
 import type { GenerationNotices } from "../types";
 
 import { fetchWithCsrf } from "@/lib/csrf-fetch";
-const MAX_RETRIES = 3;
 
 /**
  * `savedManifestYaml` is the loaded project's stored manifest. It is consulted
@@ -33,7 +32,6 @@ export function useProjectGeneration(
 
   const lastGeneratedRef = useRef<string | null>(null);
   const hasAttemptedRef = useRef(false);
-  const retryCountRef = useRef(0);
 
   // Shared by generate() and downloadZip(): the optional `manifest` request
   // field for imported projects, or a blocking error (fail closed — never fall
@@ -82,7 +80,10 @@ export function useProjectGeneration(
         });
 
         if (!response.ok) {
-          throw new Error(`Server error: ${response.statusText}`);
+          const errorData = await response.json().catch(() => null);
+          throw new Error(
+            errorData?.error || `Server error: ${response.statusText}`,
+          );
         }
 
         const data = await response.json();
@@ -95,7 +96,6 @@ export function useProjectGeneration(
         setFiles(fileMap);
         lastGeneratedRef.current = currentDataStr;
         setIsStale(false);
-        retryCountRef.current = 0;
         // Add-on materialization notices (warnings = overrides; errors = a bad
         // selection whose add-ons were omitted — detail in HEXAGEN-ADDON-NOTICES.md).
         setNotices({
@@ -117,7 +117,6 @@ export function useProjectGeneration(
           // Persistence failure is non-fatal — generation still succeeded
         }
       } catch (err: unknown) {
-        retryCountRef.current += 1;
         const message =
           err instanceof Error
             ? err.message
@@ -207,11 +206,9 @@ export function useProjectGeneration(
     isDownloading,
     error,
     isStale,
-    canRetry: retryCountRef.current < MAX_RETRIES,
+    // Always the user's own click; nothing here tries again by itself.
     refresh: () => {
-      if (retryCountRef.current < MAX_RETRIES) {
-        generate(true);
-      }
+      generate(true);
     },
     downloadZip,
   };
