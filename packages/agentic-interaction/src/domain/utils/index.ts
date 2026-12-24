@@ -2,3 +2,4 @@
 
 export * from "./manifest-dialect.js";
 export * from "./sanitize-pseudo-yaml.js";
+export * from "./zod-to-json-schema.js";
