@@ -290,12 +290,18 @@ export type {
 export {
   MAX_DISCOVERY_FILES,
   MAX_DISCOVERY_SOURCE_BYTES,
+  parseSqlDdl,
   parseSqlDdlToSchemaSnapshot,
   readParseSqlDdlOptions,
+  SQL_DDL_OMISSION_KINDS,
   utf8ByteLengthBounded,
   type ParseSqlDdlOptions,
+  type SqlDdlOmission,
+  type SqlDdlOmissionKind,
+  type SqlDdlReading,
 } from "./core/SqlDdlReader.js";
 export {
+  readSqlDdlFromNode,
   readSqlDdlSnapshotFromNode,
   type ReadSqlDdlSnapshotOptions,
 } from "./adapters/node/index.js";
