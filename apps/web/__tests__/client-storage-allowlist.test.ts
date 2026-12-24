@@ -281,6 +281,7 @@ export const PREFERENCE_KEYS = [
   "import_spec_content", // sessionStorage: spec text in transit between pages (ImportProjectSpecPage.tsx)
   "import_spec_original_content", // sessionStorage: original spec text in transit (ImportProjectSpecPage.tsx)
   "hexagen:local-llm:hardware-profile", // sessionStorage: hardware detection cache (useHardwareDetection.ts)
+  "hexagen:architecture-undo", // sessionStorage: id and expiry of the last accepted change per project (useArchitectureChange.ts)
 ] as const;
 
 describe("client storage allow-list", () => {

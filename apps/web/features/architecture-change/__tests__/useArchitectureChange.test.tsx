@@ -1,0 +1,375 @@
+import assert from "node:assert/strict";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import {
+  composeAnswerIntent,
+  INTENT_LIMIT,
+  useArchitectureChange,
+  type ArchitectureChangeProject,
+} from "../useArchitectureChange";
+
+const signal = vi.hoisted(() => ({
+  read: (): Promise<unknown> => Promise.resolve({}),
+}));
+vi.mock("../../../app/lib/manifest-generation/capability-cache", () => ({
+  getCapabilities: () => signal.read(),
+  onCapabilityCacheInvalidated: () => () => {},
+}));
+
+const UNDO_KEY = "hexagen:architecture-undo";
+
+const json = (status: number, body: unknown, headers?: HeadersInit) =>
+  new Response(JSON.stringify(body), { status, headers });
+const event = (name: string, data: unknown) =>
+  new Response(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+const proposal = (extra: Record<string, unknown> = {}) =>
+  event("proposal", {
+    changeId: "c1",
+    explanation: "Adds billing.",
+    changes: [],
+    removesManyContexts: false,
+    expiresAt: Date.now() + 60_000,
+    ...extra,
+  });
+const accepted = () =>
+  json(200, { project: { id: "p1" } }, { ETag: '"rev:2"' });
+const refused = (error: string, status = 409) => json(status, { error });
+
+/** A request that is answered when the test says so. */
+function later() {
+  let send!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => (send = resolve));
+  return { response, send };
+}
+
+let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+const reply = (...responses: Array<Response | Promise<Response>>) => {
+  for (const response of responses) {
+    fetchMock.mockImplementationOnce(async () => response);
+  }
+};
+const sent = () => fetchMock.mock.calls.map(([url]) => String(url));
+
+function page(extra: Partial<ArchitectureChangeProject> = {}) {
+  const writes = { apply: vi.fn(), release: vi.fn() };
+  const props: ArchitectureChangeProject = {
+    projectId: "p1",
+    tenantId: null,
+    onServer: true,
+    canWrite: true,
+    editKey: 0,
+    flush: vi.fn(async () => true),
+    hold: vi.fn(async () => writes),
+    ...extra,
+  };
+  return { props, writes };
+}
+
+async function mount(extra: Partial<ArchitectureChangeProject> = {}) {
+  const { props, writes } = page(extra);
+  const view = renderHook((p) => useArchitectureChange(p), {
+    initialProps: props,
+  });
+  await waitFor(() => assert.equal(view.result.current.available, true));
+  const hook = () => view.result.current;
+  const change = (next: Partial<ArchitectureChangeProject>) =>
+    act(() => view.rerender(Object.assign(props, next) && { ...props }));
+  return { ...view, hook, change, props, writes };
+}
+
+async function proposed(extra: Record<string, unknown> = {}) {
+  const view = await mount();
+  reply(proposal(extra));
+  await act(() => view.hook().ask("add billing"));
+  assert.equal(view.hook().state.status, "proposal");
+  return view;
+}
+
+beforeEach(() => {
+  signal.read = () => Promise.resolve({ architectureChanges: true });
+  fetchMock = vi.fn<typeof fetch>();
+  vi.stubGlobal("fetch", fetchMock);
+  window.sessionStorage.clear();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("useArchitectureChange", () => {
+  it.each([
+    ["off", () => Promise.resolve({ architectureChanges: false })],
+    ["missing", () => Promise.resolve({ canGenerate: true })],
+    ["not readable", () => Promise.reject(new Error("down"))],
+  ])("sends nothing while the server signal is %s", async (_, read) => {
+    signal.read = read;
+    window.sessionStorage.setItem(
+      UNDO_KEY,
+      JSON.stringify({
+        '[null,"p1"]': { changeId: "c1", undoUntil: Date.now() + 60_000 },
+      }),
+    );
+    const { props } = page();
+    const { result } = renderHook(() => useArchitectureChange(props));
+    await act(async () => {});
+    await act(async () => {
+      await result.current.ask("add billing");
+      await result.current.accept();
+      await result.current.reject();
+      await result.current.undo();
+    });
+    assert.equal(result.current.available, false);
+    assert.equal(fetchMock.mock.calls.length, 0);
+    assert.equal(vi.mocked(props.hold).mock.calls.length, 0);
+  });
+
+  it.each([
+    ["not_saved", { onServer: false }],
+    ["forbidden", { canWrite: false }],
+    ["save_failed", { flush: async () => false }],
+  ])("refuses with %s before any request", async (code, extra) => {
+    const { hook } = await mount(extra);
+    await act(() => hook().ask("add billing"));
+    assert.deepEqual(hook().state, { status: "failed", code, during: "ask" });
+    assert.equal(fetchMock.mock.calls.length, 0);
+  });
+
+  it("saves before asking, and a proposal changes and stores nothing", async () => {
+    const order: string[] = [];
+    const view = await mount({
+      flush: async () => (order.push("flush"), true),
+    });
+    fetchMock.mockImplementationOnce(async () => {
+      order.push("request");
+      return proposal();
+    });
+    await act(() => view.hook().ask("add billing"));
+    assert.deepEqual(order, ["flush", "request"]);
+    assert.equal(vi.mocked(view.props.hold).mock.calls.length, 0);
+    assert.equal(window.sessionStorage.length, 0);
+  });
+
+  it.each([
+    ["project", { projectId: "p2" }],
+    ["organisation", { tenantId: "org1" }],
+  ])("switching %s while it works drops the answer", async (_, next) => {
+    const view = await mount();
+    const slow = later();
+    reply(slow.response);
+    let asking!: Promise<void>;
+    await act(async () => {
+      asking = view.hook().ask("add billing");
+    });
+    assert.equal(view.hook().state.status, "working");
+    await view.change(next);
+    assert.equal(fetchMock.mock.calls[0]![1]!.signal!.aborted, true);
+    await act(async () => {
+      slow.send(proposal());
+      await asking;
+    });
+    assert.equal(view.hook().state.status, "idle");
+  });
+
+  it("leaving the page stops the request", async () => {
+    const view = await mount();
+    reply(later().response);
+    await act(async () => {
+      void view.hook().ask("add billing");
+    });
+    view.unmount();
+    assert.equal(fetchMock.mock.calls[0]![1]!.signal!.aborted, true);
+  });
+
+  it("sends the answer to a question as one request within the limit", async () => {
+    const view = await mount();
+    reply(event("question", { question: "Which one?" }), proposal());
+    await act(() => view.hook().ask("a".repeat(INTENT_LIMIT)));
+    assert.deepEqual(view.hook().state, {
+      status: "question",
+      question: "Which one?",
+    });
+    await act(() => view.hook().answer("the billing one"));
+    const { intent } = JSON.parse(
+      String(fetchMock.mock.calls[1]![1]!.body),
+    ) as { intent: string };
+    assert.equal(intent.length, INTENT_LIMIT);
+    assert.ok(intent.startsWith("aaa"));
+    assert.ok(intent.endsWith("\nthe billing one"));
+    assert.equal(composeAnswerIntent("add", "billing"), "add\nbilling");
+  });
+
+  it("an edit while a proposal is open switches accept off", async () => {
+    const view = await proposed();
+    await view.change({ editKey: 1 });
+    const state = view.hook().state;
+    assert.ok(state.status === "proposal" && state.stale);
+    await act(() => view.hook().accept());
+    assert.equal(sent().length, 1);
+    assert.equal(vi.mocked(view.props.hold).mock.calls.length, 0);
+  });
+
+  it("an edit while it works makes the proposal out of date", async () => {
+    const view = await mount();
+    const slow = later();
+    reply(slow.response);
+    let asking!: Promise<void>;
+    await act(async () => {
+      asking = view.hook().ask("add billing");
+    });
+    await view.change({ editKey: 1 });
+    await act(async () => {
+      slow.send(proposal());
+      await asking;
+    });
+    const state = view.hook().state;
+    assert.ok(state.status === "proposal" && state.stale);
+  });
+
+  it("an edit while saving stops for accept keeps the request back", async () => {
+    const gate = later();
+    const writes = { apply: vi.fn(), release: vi.fn() };
+    const view = await proposed();
+    await view.change({
+      hold: async () => (await gate.response, writes),
+    });
+    let accepting!: Promise<void>;
+    await act(async () => {
+      accepting = view.hook().accept();
+    });
+    await view.change({ editKey: 1 });
+    await act(async () => {
+      gate.send(json(200, {}));
+      await accepting;
+    });
+    assert.equal(sent().length, 1);
+    assert.deepEqual(writes.release.mock.calls, [[{ uncertain: false }]]);
+  });
+
+  it("marks a proposal expired without asking the server", async () => {
+    const view = await mount();
+    vi.useFakeTimers();
+    reply(proposal({ expiresAt: Date.now() + 1_000 }));
+    await act(() => view.hook().ask("add billing"));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    const state = view.hook().state;
+    assert.ok(state.status === "proposal" && state.expired);
+    await act(() => view.hook().accept());
+    assert.equal(sent().length, 1);
+  });
+
+  it("needs a second yes when many contexts are removed", async () => {
+    const view = await proposed({ removesManyContexts: true });
+    await act(() => view.hook().accept());
+    assert.equal(sent().length, 1);
+    reply(accepted());
+    await act(() => view.hook().accept({ confirmedRemovals: true }));
+    assert.equal(view.hook().state.status, "accepted");
+  });
+
+  it("holds saving, accepts once, then shows the returned project", async () => {
+    const view = await proposed();
+    reply(accepted());
+    await act(async () => {
+      await Promise.all([view.hook().accept(), view.hook().accept()]);
+    });
+    assert.deepEqual(sent().slice(1), ["/api/projects/p1/changes/c1/accept"]);
+    assert.equal(vi.mocked(view.props.hold).mock.calls.length, 1);
+    assert.deepEqual(view.writes.apply.mock.calls, [
+      [{ project: { id: "p1" }, rev: "rev:2", onScreen: true }],
+    ]);
+    assert.equal(view.writes.release.mock.calls.length, 0);
+    assert.equal(view.hook().state.status, "accepted");
+    assert.equal(view.hook().lastAccepted!.changeId, "c1");
+    const stored = window.sessionStorage.getItem(UNDO_KEY)!;
+    assert.deepEqual(Object.keys(JSON.parse(stored)['[null,"p1"]']), [
+      "changeId",
+      "undoUntil",
+    ]);
+  });
+
+  it.each([
+    ["project_changed", refused("project_changed"), false],
+    ["change_closed", refused("change_closed"), false],
+    ["persistence", refused("persistence", 500), true],
+  ])("after %s nothing is applied", async (code, response, uncertain) => {
+    const view = await proposed();
+    reply(response);
+    await act(() => view.hook().accept());
+    assert.deepEqual(view.hook().state, {
+      status: "failed",
+      code,
+      during: "accept",
+    });
+    assert.equal(view.writes.apply.mock.calls.length, 0);
+    assert.deepEqual(view.writes.release.mock.calls, [[{ uncertain }]]);
+    assert.equal(window.sessionStorage.length, 0);
+  });
+
+  it("keeps the proposal after too many requests", async () => {
+    const view = await proposed();
+    reply(refused("rate_limited", 429));
+    await act(() => view.hook().accept());
+    const state = view.hook().state;
+    assert.ok(state.status === "proposal" && state.problem === "rate_limited");
+  });
+
+  it("a late accept answer updates only the earlier project's record", async () => {
+    const view = await proposed();
+    const slow = later();
+    reply(slow.response);
+    let accepting!: Promise<void>;
+    await act(async () => {
+      accepting = view.hook().accept();
+    });
+    await view.change({ projectId: "p2" });
+    await act(async () => {
+      slow.send(accepted());
+      await accepting;
+    });
+    assert.equal(view.writes.apply.mock.calls[0]![0].onScreen, false);
+    assert.equal(view.hook().state.status, "idle");
+    assert.equal(view.hook().lastAccepted, null);
+    await view.change({ projectId: "p1" });
+    assert.equal(view.hook().lastAccepted!.changeId, "c1");
+  });
+
+  it("rejecting changes nothing, and nothing else is sent meanwhile", async () => {
+    const view = await proposed();
+    reply(json(200, { status: "rejected" }));
+    await act(async () => {
+      await Promise.all([view.hook().reject(), view.hook().accept()]);
+    });
+    assert.equal(sent().length, 2);
+    assert.equal(sent()[1], "/api/projects/p1/changes/c1/reject");
+    assert.equal(view.hook().state.status, "idle");
+    assert.equal(vi.mocked(view.props.hold).mock.calls.length, 0);
+  });
+
+  it("offers undo again after a reload, and undo applies the earlier project", async () => {
+    const first = await proposed();
+    reply(accepted());
+    await act(() => first.hook().accept());
+    first.unmount();
+
+    const view = await mount();
+    assert.equal(view.hook().lastAccepted!.changeId, "c1");
+    reply(accepted());
+    await act(() => view.hook().undo());
+    assert.equal(sent().at(-1), "/api/projects/p1/changes/c1/undo");
+    assert.equal(view.writes.apply.mock.calls.length, 1);
+    assert.equal(view.hook().lastAccepted, null);
+    assert.equal(window.sessionStorage.getItem(UNDO_KEY), "{}");
+  });
+
+  it("stops offering undo once the project was edited", async () => {
+    const view = await proposed();
+    reply(accepted(), refused("project_changed"));
+    await act(() => view.hook().accept());
+    await act(() => view.hook().undo());
+    assert.equal(view.hook().lastAccepted!.canUndo, false);
+    assert.equal(view.hook().lastAccepted!.problem, "project_changed");
+    assert.deepEqual(view.writes.release.mock.calls, [[{ uncertain: false }]]);
+    await act(() => view.hook().undo());
+    assert.equal(sent().length, 3);
+  });
+});

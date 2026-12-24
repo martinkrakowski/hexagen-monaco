@@ -158,3 +158,25 @@ test("metadata-store error messages are not returned to the client", async () =>
   expect(body).not.toContain("SQLITE_ERROR");
   expect(body).not.toContain("/var/db/byok.sqlite");
 });
+
+test.each([
+  ["signed out", null],
+  ["signed in", { user: { sub: "test-user-1" } }],
+])("says whether architecture changes are on, %s", async (_, session) => {
+  mocks.getServerSession.mockResolvedValue(session);
+  mocks.findByUserAndProvider.mockResolvedValue({
+    success: true,
+    value: null,
+  });
+  const { GET } = await import("../route");
+
+  for (const [setting, expected] of [
+    ["on", true],
+    ["", false],
+    ["true", false],
+  ] as const) {
+    process.env.ARCHITECTURE_CHANGES = setting;
+    const payload = await (await GET()).json();
+    expect(payload.architectureChanges).toBe(expected);
+  }
+});
