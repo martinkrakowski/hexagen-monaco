@@ -270,7 +270,7 @@ function stripCommentsAndSplit(sql: string): Result<Statement[]> {
       continue;
     }
     if (c === "-" && sql[i + 1] === "-") {
-      while (i < len && sql[i] !== "\n") i++;
+      while (i < len && sql[i] !== "\n" && sql[i] !== "\r") i++;
       current += " ";
       continue;
     }
@@ -281,6 +281,14 @@ function stripCommentsAndSplit(sql: string): Result<Statement[]> {
           "MALFORMED_ONTOLOGY",
           "sql",
           "unterminated block comment in SQL input",
+        );
+      }
+      // PostgreSQL nests block comments, so this one would end elsewhere there.
+      if (sql.slice(i + 2, end + 1).includes("/*")) {
+        return fail(
+          "UNSUPPORTED_TYPE",
+          "sql",
+          "nested block comments are outside the supported DDL subset",
         );
       }
       i = end + 2;
