@@ -54,6 +54,18 @@ function compileOnce(): Promise<CompiledGraph> {
   return g[COMPILED_KEY];
 }
 
+// Threads with a resume under way, on `globalThis` for the same reason as the
+// compiled graph. It holds within one process only.
+const RESUMING_KEY = Symbol.for("hexagen.langgraph.resumingThreads");
+
+type GlobalResumingCache = typeof globalThis & {
+  [RESUMING_KEY]?: Set<string>;
+};
+
+function resumingThreads(): Set<string> {
+  return ((globalThis as GlobalResumingCache)[RESUMING_KEY] ??= new Set());
+}
+
 export class LangGraphAdapter implements AgentGraphPort {
   async invoke(
     input: GraphInput,
@@ -103,6 +115,19 @@ export class LangGraphAdapter implements AgentGraphPort {
     humanInput: string,
     config?: GraphConfig,
   ): Promise<GraphInvokeResult> {
+    // Claimed before the first await, so that of two resumes arriving together
+    // only one reads the pause.
+    const resuming = resumingThreads();
+    if (resuming.has(threadId)) {
+      return {
+        ok: false,
+        error: {
+          kind: "invalid-input",
+          message: `Thread "${threadId}" is already being resumed`,
+        },
+      };
+    }
+    resuming.add(threadId);
     try {
       const graph = await compileOnce();
       const paused = await graph.getState({
@@ -148,6 +173,8 @@ export class LangGraphAdapter implements AgentGraphPort {
           cause: err,
         },
       };
+    } finally {
+      resuming.delete(threadId);
     }
   }
 
