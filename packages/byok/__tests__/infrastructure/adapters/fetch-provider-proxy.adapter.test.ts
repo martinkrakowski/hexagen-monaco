@@ -90,8 +90,9 @@ describe.each(["proxy", "streamProxy"] as const)(
   },
 );
 
-const FIXED_FRAME =
-  'data: {"error":{"message":"The model provider reported an error","type":"provider_error"}}\n\n';
+const FIXED_LINE =
+  'data: {"type":"error","message":"The model provider reported an error","error":{"message":"The model provider reported an error","type":"provider_error"}}';
+const FIXED_FRAME = `${FIXED_LINE}\n\n`;
 const CHUNK = 'data: {"choices":[{"delta":{"content":"an error: é"}}]}\n\n';
 
 /** Streams `parts` through the adapter and returns what the caller reads. */
@@ -142,6 +143,13 @@ describe("FetchProviderProxyAdapter.streamProxy frames", () => {
     expect(await streamed('data: {"err', `or":"${MARKER}"}\n\n`, CHUNK)).toBe(
       FIXED_FRAME + CHUNK,
     );
+  });
+
+  it("keeps the frame's other lines", async () => {
+    const chunk = CHUNK.trimEnd();
+    expect(
+      await streamed(`${chunk}\ndata: {"error":"${MARKER}"}\ndata: [DONE]\n\n`),
+    ).toBe(`${chunk}\n${FIXED_LINE}\ndata: [DONE]\n\n`);
   });
 
   it("fails with a fixed message when reading fails", async () => {

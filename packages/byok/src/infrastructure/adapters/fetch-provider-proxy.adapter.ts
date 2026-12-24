@@ -71,12 +71,15 @@ function thrownError(error: unknown): ByokError {
 
 const MAX_FRAME_CHARS = 1_000_000;
 const FRAME_END = /\r\n\r\n|\n\n|\r\r/;
-const ERROR_FRAME = `data: ${JSON.stringify({
-  error: {
-    message: "The model provider reported an error",
-    type: "provider_error",
-  },
-})}\n\n`;
+const REPORTED = "The model provider reported an error";
+// The web chat reads the top-level `type` and `message`; `error` is the shape
+// of the provider APIs.
+const ERROR_LINE = `data: ${JSON.stringify({
+  type: "error",
+  message: REPORTED,
+  error: { message: REPORTED, type: "provider_error" },
+})}`;
+const ERROR_FRAME = `${ERROR_LINE}\n\n`;
 
 function isErrorJson(text: string): boolean {
   try {
@@ -90,15 +93,35 @@ function isErrorJson(text: string): boolean {
   }
 }
 
-function isErrorFrame(frame: string): boolean {
-  const lines = frame.split(/\r\n|\n|\r/);
-  if (lines.some((line) => /^event: ?error$/.test(line))) return true;
-  const data = lines
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5))
+// Readers take the stream line by line and trim each line, which also drops a
+// byte order mark, so the lines are checked the same way.
+function dataOf(line: string): string | undefined {
+  const trimmed = line.trim();
+  return trimmed.startsWith("data:") ? trimmed.slice(5).trim() : undefined;
+}
+
+/** The frame as it may be passed on, its end included. */
+function checkedFrame(frame: string, end: string): string {
+  // Lines at even places, their endings at odd ones.
+  const parts = frame.split(/(\r\n|\n|\r)/);
+  if (parts.some((part) => /^event: ?error$/.test(part.trim()))) {
+    return ERROR_FRAME;
+  }
+  let replaced = false;
+  const kept = parts.map((part) => {
+    const data = dataOf(part);
+    if (data === undefined || !isErrorJson(data)) return part;
+    replaced = true;
+    return ERROR_LINE;
+  });
+  // A reader may drop a line that nothing ends, so the frame is always closed.
+  if (replaced) return `${kept.join("")}\n\n`;
+  // One value over several data lines, or a bare JSON body in place of events.
+  const data = parts
+    .map(dataOf)
+    .filter((value) => value !== undefined && value !== "[DONE]")
     .join("\n");
-  // A provider may also answer with a bare JSON body in place of events.
-  return isErrorJson(data || frame);
+  return isErrorJson(data || frame.trim()) ? ERROR_FRAME : frame + end;
 }
 
 // A successful status does not end the provider's chance to report a failure:
@@ -112,14 +135,11 @@ function withFixedErrorFrames(
   const encoder = new TextEncoder();
   let pending = "";
 
-  const checked = (frame: string, end: string) =>
-    isErrorFrame(frame) ? ERROR_FRAME : frame + end;
-
   function takeWholeFrames(): string {
     let out = "";
     let match: RegExpExecArray | null;
     while ((match = FRAME_END.exec(pending))) {
-      out += checked(pending.slice(0, match.index), match[0]);
+      out += checkedFrame(pending.slice(0, match.index), match[0]);
       pending = pending.slice(match.index + match[0].length);
     }
     return out;
@@ -134,7 +154,7 @@ function withFixedErrorFrames(
           if (done) {
             pending += decoder.decode();
             if (pending)
-              controller.enqueue(encoder.encode(checked(pending, "")));
+              controller.enqueue(encoder.encode(checkedFrame(pending, "")));
             controller.close();
             return;
           }
