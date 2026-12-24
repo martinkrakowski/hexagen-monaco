@@ -24,9 +24,9 @@ export interface ArchValidateOutcome {
 }
 
 /**
- * A base ref reaches the linter through a shell command line, so only the
- * characters of an ordinary branch, tag or hash are accepted, and no leading
- * dash.
+ * A base ref is passed to the linter as one argument; only the characters of
+ * an ordinary branch, tag or hash are accepted, and no leading dash (so it
+ * cannot read as an option).
  */
 export function isPlainGitRef(ref: string): boolean {
   return /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(ref);

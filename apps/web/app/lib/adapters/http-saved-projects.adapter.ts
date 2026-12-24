@@ -51,6 +51,34 @@ export function isOwnerInitializedPort(
   );
 }
 
+/** What the server said the caller may do with each project of the last list. */
+export interface ProjectPermissionPort {
+  canDeleteProject(id: string): boolean;
+}
+
+export function isProjectPermissionPort(
+  port: SavedProjectsPersistencePort,
+): port is SavedProjectsPersistencePort & ProjectPermissionPort {
+  return (
+    "canDeleteProject" in port &&
+    typeof (port as ProjectPermissionPort).canDeleteProject === "function"
+  );
+}
+
+function asCanDelete(value: unknown): Record<string, boolean> | null {
+  if (!value || typeof value !== "object" || !("can" in value)) return null;
+  const can = (value as { can: unknown }).can;
+  if (!can || typeof can !== "object") return null;
+  const out: Record<string, boolean> = {};
+  for (const [id, entry] of Object.entries(can)) {
+    out[id] =
+      !!entry &&
+      typeof entry === "object" &&
+      (entry as { delete?: unknown }).delete === true;
+  }
+  return out;
+}
+
 export interface RemoteOwnerPort {
   currentOwnerId(): string | null;
 }
@@ -131,8 +159,14 @@ interface HttpBody {
 }
 
 export class HttpSavedProjectsAdapter
-  implements SavedProjectsPersistencePort, OwnerInitializedPort, RemoteOwnerPort
+  implements
+    SavedProjectsPersistencePort,
+    OwnerInitializedPort,
+    RemoteOwnerPort,
+    ProjectPermissionPort
 {
+  private deletable: Record<string, boolean> | null = null;
+
   private ownerInitialized = false;
   private ownerId: string | null = null;
   /** Last canonical `rev:<n>` seen per project (GET or PUT ETag). */
@@ -175,6 +209,11 @@ export class HttpSavedProjectsAdapter
 
   currentOwnerId(): string | null {
     return this.ownerId;
+  }
+
+  /** The server stays the judge; this only decides what a screen shows. */
+  canDeleteProject(id: string): boolean {
+    return this.deletable === null ? true : this.deletable[id] !== false;
   }
 
   private async request(
@@ -242,6 +281,7 @@ export class HttpSavedProjectsAdapter
     const projects = asProjects(result.value.body);
     this.ownerInitialized = asInitialized(result.value.body, projects);
     this.ownerId = asOwnerId(result.value.body);
+    this.deletable = asCanDelete(result.value.body);
     return { success: true, value: projects };
   }
 
@@ -397,6 +437,12 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
    */
   private orgTenantActive(): boolean {
     return this.tenantIdSource() !== null;
+  }
+
+  canDeleteProject(id: string): boolean {
+    return isProjectPermissionPort(this.remote)
+      ? this.remote.canDeleteProject(id)
+      : true;
   }
 
   async loadProjects(): Promise<Result<SavedProject[], PersistenceError>> {

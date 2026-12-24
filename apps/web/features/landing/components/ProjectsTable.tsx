@@ -26,6 +26,7 @@ interface ProjectsTableProps {
   onLoadProject: (id: string) => void;
   onRequestRename: (id: string) => void;
   onRequestDelete: (id: string) => void;
+  canDelete?: (id: string) => boolean;
   relativeTime: (ts: number) => string;
   shortDate: (ts: number) => string;
   renameOverlay: RenameOverlay | null;
@@ -45,6 +46,7 @@ export function ProjectsTable({
   onLoadProject,
   onRequestRename,
   onRequestDelete,
+  canDelete,
   relativeTime,
   shortDate,
   renameOverlay,
@@ -117,6 +119,7 @@ export function ProjectsTable({
               onLoadProject={onLoadProject}
               onRequestRename={onRequestRename}
               onRequestDelete={onRequestDelete}
+              canDelete={canDelete ? canDelete(item.id) : true}
               relativeTime={relativeTime}
               shortDate={shortDate}
               isRenaming={renameOverlay?.id === item.id}

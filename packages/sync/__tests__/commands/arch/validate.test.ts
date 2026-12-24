@@ -15,25 +15,36 @@ import { validateCommand } from "../../../src/commands/arch/validate.js";
 const FAKE_LINT_LINE =
   '{"schemaVersion":1,"fresh":[],"baselined":[],"stale":[],"expired":[],"introduced":[],"baselineGrowth":[],"filesScanned":1}';
 
+/**
+ * Install a fake arch-linter package whose `bin` is a plain `.js` file, so the
+ * production resolver runs it through `process.execPath` on every platform
+ * (a shim or `.cmd` cannot start without a shell). The stub records its
+ * arguments in `linter-args` in its working directory.
+ */
 async function installFakeLinter(
   dir: string,
   exitCode = 0,
   jsonLine: string | false = FAKE_LINT_LINE,
 ): Promise<void> {
-  const isWin = process.platform === "win32";
-  const binName = isWin ? "hexagen-lint.cmd" : "hexagen-lint";
-  const binPath = path.join(dir, "node_modules", ".bin", binName);
-  await fs.mkdir(path.dirname(binPath), { recursive: true });
-
+  const pkgDir = path.join(dir, "node_modules", "@hexagen", "arch-linter");
+  await fs.mkdir(pkgDir, { recursive: true });
+  await fs.writeFile(
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({
+      name: "@hexagen/arch-linter",
+      bin: { "hexagen-lint": "bin.js" },
+    }),
+  );
   const payload = jsonLine === false ? "" : jsonLine;
-  const body = isWin
-    ? `@echo off\r\n${payload ? `echo ${payload}\r\n` : ""}exit /b ${exitCode}\r\n`
-    : `#!/bin/sh\necho "$@" > linter-args\n${payload ? `echo '${payload}'\n` : ""}exit ${exitCode}\n`;
-
-  await fs.writeFile(binPath, body);
-  if (!isWin) {
-    await fs.chmod(binPath, 0o755);
-  }
+  await fs.writeFile(
+    path.join(pkgDir, "bin.js"),
+    [
+      'require("node:fs").writeFileSync("linter-args", process.argv.slice(2).join(" "));',
+      payload ? `console.log(${JSON.stringify(payload)});` : "",
+      `process.exit(${exitCode});`,
+      "",
+    ].join("\n"),
+  );
 }
 
 const validManifestYaml = `
@@ -192,13 +203,11 @@ describe("validateCommand", () => {
           warnings.join("\n"),
           /Rule loosened: \[edge-permitted\] billing: depends_on permits orders/,
         );
-        if (process.platform !== "win32") {
-          const args = await fs.readFile(
-            path.join(process.cwd(), "linter-args"),
-            "utf8",
-          );
-          assert.equal(args.trim(), "--json --pr-diff --base-ref origin/main");
-        }
+        const args = await fs.readFile(
+          path.join(process.cwd(), "linter-args"),
+          "utf8",
+        );
+        assert.equal(args.trim(), "--json --pr-diff --base-ref origin/main");
       },
       line,
     );

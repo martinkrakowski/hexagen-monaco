@@ -11,8 +11,8 @@ import {
   requirePersistenceOwner,
   requireTenant,
   resolveProjectAccess,
-  type ProjectRole,
 } from "../../lib/platform/require-owner";
+import { projectCan, type ProjectCan } from "../../lib/platform/project-access";
 import type { ProjectPrecondition } from "../../lib/platform/saved-projects-store";
 
 /**
@@ -138,8 +138,17 @@ function parseIfMatch(
   return { ok: true, expected: { updatedAt: legacy } };
 }
 
-/** Roles that may write one project. A write grant is per-project (D-A2). */
-const CAN_WRITE: readonly ProjectRole[] = ["owner", "write"];
+function cannotDelete(): NextResponse {
+  return NextResponse.json(
+    {
+      error: "forbidden",
+      message:
+        "Only the project's creator, a workspace admin or an organisation admin may delete it",
+      statusCode: 403,
+    },
+    { status: 403 },
+  );
+}
 
 function insufficientRole(): NextResponse {
   return NextResponse.json(
@@ -242,14 +251,34 @@ export async function handleProjectList(
   if (!tenant.ok) return tenant.response;
 
   const store = getPlatformStore();
-  const loaded = await store.projectsFor(tenant.tenantId).loadProjects();
+  const port = store.projectsFor(tenant.tenantId);
+  const loaded = await port.loadProjects();
   if (!loaded.success) {
     return persistenceError("persistence", loaded.error.message);
+  }
+  // What this caller may do with each project, from the same rule the item
+  // routes apply. The server stays the judge; this only lets a screen hide
+  // what would be refused.
+  const can: Record<string, ProjectCan> = {};
+  if (tenant.access === "self") {
+    for (const p of loaded.value)
+      can[p.id] = projectCan({ kind: "personal-owner" });
+  } else {
+    const creators = await port.listCreators();
+    for (const p of loaded.value) {
+      can[p.id] = projectCan({
+        kind: "org-member",
+        orgRole: tenant.access,
+        actorId: tenant.userId,
+        creatorId: creators.get(p.id) ?? null,
+      });
+    }
   }
   return NextResponse.json({
     projects: loaded.value,
     initialized: await store.isProjectsInitialized(tenant.tenantId),
     ownerId: tenant.tenantId,
+    can,
   });
 }
 
@@ -291,7 +320,7 @@ export async function handleProjectPut(
 
   const access = await resolveProjectAccess(request, ownerId, parsedId.data);
   if (!access.ok) return access.response;
-  if (!CAN_WRITE.includes(access.role)) return insufficientRole();
+  if (!access.can.write) return insufficientRole();
 
   const parsedBody = await readJsonBody(request);
   if (!parsedBody.ok) return parsedBody.response;
@@ -342,7 +371,7 @@ export async function handleProjectPut(
     // shared project; letting it mint new rows in the owner's tenant would
     // turn "can edit one project" into "can insert projects as the owner"
     // (review flag on #652). A grantee whose target vanished gets 404.
-    if (access.role !== "owner") {
+    if (!access.can.create) {
       return NextResponse.json(
         { error: "not_found", message: "No such project", statusCode: 404 },
         { status: 404 },
@@ -374,17 +403,25 @@ export async function handleProjectDelete(
 
   const access = await resolveProjectAccess(request, ownerId, parsed.data);
   if (!access.ok) return access.response;
-  // Owner only. A write grant is per-project and must not be able to delete
-  // the row it was lent; a grantee leaves by having their grant revoked.
-  if (access.role !== "owner") return insufficientRole();
+  // A write grant is per-project and must not be able to delete the row it
+  // was lent; a grantee leaves by having their grant revoked.
+  if (!access.can.delete) return cannotDelete();
 
   const store = getPlatformStore();
-  const deleted = await store
-    .projectsFor(access.ownerId)
-    .deleteProjectRecord(parsed.data);
-  if (!deleted.success) {
-    return persistenceError(deleted.error.kind, deleted.error.message);
+  // The store decides again from the role and creator it reads in the delete's
+  // own transaction, so a role removed a moment ago does not count.
+  let outcome;
+  try {
+    outcome = await store
+      .projectsFor(access.ownerId)
+      .deleteProjectAs(parsed.data, access.actorUserId);
+  } catch (error) {
+    return persistenceError(
+      "SerializationFailed",
+      error instanceof Error ? error.message : "Failed to delete saved project",
+    );
   }
+  if (outcome.kind === "refused") return cannotDelete();
   await store.markProjectsInitialized(access.ownerId);
   return NextResponse.json({ ok: true });
 }

@@ -1,10 +1,13 @@
 import { describe, it } from "vitest";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  archLinterCommand,
+  archLinterExecFromBin,
+  resolveArchLinterExec,
   resolveArchLinterBin,
   resolveToolLinterBin,
 } from "../src/arch-linter-bin.js";
@@ -142,35 +145,117 @@ describe("resolveArchLinterBin", () => {
   });
 });
 
-describe("archLinterCommand", () => {
-  it("execs a .bin shim directly", () => {
-    assert.equal(
-      archLinterCommand("/w/node_modules/.bin/hexagen-lint", "/usr/bin/node"),
-      '"/w/node_modules/.bin/hexagen-lint"',
-    );
-  });
-
-  it("launches a raw .js bin target through the current interpreter", () => {
-    // A .js module is not directly executable on Windows, and on posix only if
-    // the shebang + exec bit survived; going through node works either way.
-    assert.equal(
-      archLinterCommand(
-        "/w/node_modules/@hexagen/arch-linter/dist/index.js",
+describe("archLinterExecFromBin", () => {
+  it("runs a .bin shim directly with the extra arguments", () => {
+    assert.deepEqual(
+      archLinterExecFromBin(
+        "/w/node_modules/.bin/hexagen-lint",
+        ["--json"],
         "/usr/bin/node",
+        "linux",
       ),
-      '"/usr/bin/node" "/w/node_modules/@hexagen/arch-linter/dist/index.js"',
+      { file: "/w/node_modules/.bin/hexagen-lint", args: ["--json"] },
     );
   });
 
-  it("quotes paths containing spaces on both branches", () => {
-    assert.equal(
-      archLinterCommand("/my dir/.bin/hexagen-lint.cmd", "/usr/bin/node"),
-      '"/my dir/.bin/hexagen-lint.cmd"',
+  it("launches a raw .js bin target through the given interpreter", () => {
+    assert.deepEqual(
+      archLinterExecFromBin(
+        "/w/node_modules/@hexagen/arch-linter/dist/index.js",
+        ["--json"],
+        "/usr/bin/node",
+        "linux",
+      ),
+      {
+        file: "/usr/bin/node",
+        args: ["/w/node_modules/@hexagen/arch-linter/dist/index.js", "--json"],
+      },
     );
+  });
+
+  it("keeps spaces, quotes, $() and backticks inside one argument", () => {
+    for (const odd of [
+      "/my dir/dist/index.mjs",
+      '/my"dir/dist/index.js',
+      "/my$(x)dir/dist/index.js",
+      "/my`x`dir/dist/index.cjs",
+    ]) {
+      assert.deepEqual(
+        archLinterExecFromBin(
+          odd,
+          ["--base-ref", "a b"],
+          "/my node/node",
+          "linux",
+        ),
+        { file: "/my node/node", args: [odd, "--base-ref", "a b"] },
+      );
+    }
+  });
+
+  it("refuses a non-.js shim on win32, where it cannot start without a shell", () => {
     assert.equal(
-      archLinterCommand("/my dir/dist/index.mjs", "/my node/node"),
-      '"/my node/node" "/my dir/dist/index.mjs"',
+      archLinterExecFromBin("/w/.bin/hexagen-lint.cmd", [], "node", "win32"),
+      null,
     );
+  });
+});
+
+describe("resolveArchLinterExec", () => {
+  it("resolves a package .js entry through the interpreter as the win32 resolver does", () => {
+    // The resolver for a package entry is platform-independent: a .js file is
+    // always started through the interpreter, never a shim or a shell.
+    assert.deepEqual(
+      archLinterExecFromBin(
+        "C:\\p\\arch-linter\\bin.js",
+        ["--json"],
+        "C:\\node.exe",
+        "win32",
+      ),
+      { file: "C:\\node.exe", args: ["C:\\p\\arch-linter\\bin.js", "--json"] },
+    );
+  });
+
+  it("prefers the package .js entry over a .bin shim at the same level", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-exec-"));
+    try {
+      const binDir = path.join(root, "node_modules", ".bin");
+      await fs.mkdir(binDir, { recursive: true });
+      await fs.writeFile(path.join(binDir, BIN), "");
+      const entry = await installPackage(root, "@hexagen/arch-linter", {
+        built: true,
+      });
+      assert.deepEqual(resolveArchLinterExec(root, ["--json"]), {
+        file: process.execPath,
+        args: [entry, "--json"],
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("runs a lone posix .bin shim directly", async () => {
+    if (process.platform === "win32") return;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-exec-"));
+    try {
+      const binDir = path.join(root, "node_modules", ".bin");
+      await fs.mkdir(binDir, { recursive: true });
+      await fs.writeFile(path.join(binDir, BIN), "");
+      assert.deepEqual(resolveArchLinterExec(root, ["x y"]), {
+        file: path.join(binDir, BIN),
+        args: ["x y"],
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("returns null when nothing is installed", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-exec-"));
+    try {
+      assert.equal(resolveArchLinterExec(root), null);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -187,6 +272,38 @@ describe("resolveToolLinterBin", () => {
       const toolDir = path.join(root, "node_modules", "tool", "dist");
 
       assert.equal(resolveToolLinterBin(toolDir), entry);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("starting a real child process without a shell", () => {
+  it("delivers every argument byte-for-byte, including a stub path with spaces, quotes, $() and backticks", async () => {
+    // Works on every platform: the stub is a .js file started through the
+    // current Node, so no shell or shim is involved.
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "arch-bin-"));
+    try {
+      const odd =
+        process.platform === "win32"
+          ? "a b $(x) `y` #"
+          : 'a b "q" $(touch pwned) `touch pwned2` ; &';
+      const dir = path.join(root, odd);
+      await fs.mkdir(dir, { recursive: true });
+      const stub = path.join(dir, "stub.js");
+      await fs.writeFile(
+        stub,
+        "process.stdout.write(JSON.stringify(process.argv.slice(2)));",
+      );
+      const wanted = [odd, "--base-ref", 'x "y" $(z) `w`'];
+      const found = archLinterExecFromBin(stub, wanted);
+      assert.notEqual(found, null);
+      const { stdout } = await promisify(execFile)(found!.file, found!.args, {
+        cwd: root,
+      });
+      assert.deepEqual(JSON.parse(stdout), wanted);
+      await assert.rejects(fs.access(path.join(root, "pwned")));
+      await assert.rejects(fs.access(path.join(root, "pwned2")));
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

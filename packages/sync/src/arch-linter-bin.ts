@@ -76,15 +76,18 @@ function resolveFromPackage(dir: string): string | null {
  * Windows, extensionless symlink on posix.
  *
  * Returns an absolute path, or **`null`** if no installed bin is found while
- * walking up. Callers must handle `null` explicitly — running a non-existent
- * path through a shell yields a generic "command not found" (exit 127), which is
+ * walking up. Callers must handle `null` explicitly — starting a
+ * non-existent path yields a generic "command not found" (exit 127), which is
  * indistinguishable from a real lint failure, so the missing-bin case is
  * reported separately ("arch-linter not installed", not "architecture invalid").
  *
- * The returned path may be a shell-executable shim OR a plain `.js` entrypoint;
- * build the command with {@link archLinterCommand} rather than quoting it
- * directly.
+ * The returned path may be an executable shim OR a plain `.js` entrypoint. To
+ * start it, use {@link resolveArchLinterExec}, which yields a file and an
+ * argument list for `execFile`.
  */
+// Kept for apps/web (project-scan workspace-root test) and the exec resolver's
+// "installed" semantics; the sync package itself starts the linter through
+// resolveArchLinterExec.
 export function resolveArchLinterBin(startDir: string): string | null {
   let dir = path.resolve(startDir);
   for (;;) {
@@ -117,18 +120,52 @@ export function resolveToolLinterBin(
 }
 
 /**
- * Build the shell command that runs a resolved arch-linter bin.
+ * The file and argument list that start a resolved arch-linter bin, for
+ * `execFile` (no shell, so no quoting is needed or done).
  *
- * A `node_modules/.bin/` shim is directly executable (posix symlink with a
- * shebang, or a `.cmd` batch file on Windows), but the package-level fallback
- * resolves to a raw `.js` module — which only runs by file association, if at
- * all, on Windows. Launching those through the current interpreter keeps both
- * resolution paths behaving identically on every platform. Quoted so an
- * absolute path containing spaces survives the shell.
+ * A raw `.js`/`.mjs`/`.cjs` entry runs through `execPath` (the current Node),
+ * which behaves the same on every platform. Anything else is a `node_modules/.bin/`
+ * shim: a posix symlink with a shebang starts directly, but a Windows `.cmd`
+ * batch file cannot start without a shell, so it yields `null`.
  */
-export function archLinterCommand(
+export function archLinterExecFromBin(
   bin: string,
+  extraArgs: readonly string[] = [],
   execPath: string = process.execPath,
-): string {
-  return /\.[cm]?js$/i.test(bin) ? `"${execPath}" "${bin}"` : `"${bin}"`;
+  platform: NodeJS.Platform = process.platform,
+): { file: string; args: string[] } | null {
+  if (/\.[cm]?js$/i.test(bin)) {
+    return { file: execPath, args: [bin, ...extraArgs] };
+  }
+  if (platform === "win32") return null;
+  return { file: bin, args: [...extraArgs] };
+}
+
+/**
+ * Resolve the installed `hexagen-lint` to a `{ file, args }` pair for
+ * `execFile`, walking up from `startDir` like {@link resolveArchLinterBin}.
+ * At each level the package's own `.js` entry is preferred over a `.bin` shim,
+ * because a Windows `.cmd` shim cannot start without a shell. `extraArgs` are
+ * appended, each as one argument. Returns `null` when no startable linter is
+ * installed.
+ */
+export function resolveArchLinterExec(
+  startDir: string,
+  extraArgs: readonly string[] = [],
+): { file: string; args: string[] } | null {
+  let dir = path.resolve(startDir);
+  for (;;) {
+    const fromPackage = resolveFromPackage(dir);
+    if (fromPackage !== null) {
+      return archLinterExecFromBin(fromPackage, extraArgs);
+    }
+    const candidate = path.join(dir, "node_modules", ".bin", BIN_NAME);
+    if (fs.existsSync(candidate)) {
+      const found = archLinterExecFromBin(candidate, extraArgs);
+      if (found !== null) return found;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
 }
