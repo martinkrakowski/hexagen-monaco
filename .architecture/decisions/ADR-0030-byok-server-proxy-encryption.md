@@ -259,3 +259,5 @@ The text above is unchanged. The repository owner decided on 2026-12-23 to finis
 **Revocation (INV-4).** Revoking is final for that stored key, not for the provider. The user may store a new key for the same provider.
 
 **Limits.** Calls made with a user's own key are not counted against the operator quota (ADR-0063). They have their own rate limit and size limit.
+
+**Routes.** The separate proxy route (`/api/byok/proxy`) named above is removed. A call with the user's own key goes through `/api/llm/chat`.
