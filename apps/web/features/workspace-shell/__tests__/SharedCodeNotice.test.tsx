@@ -9,6 +9,8 @@ import { ProjectWorkspace } from "../ProjectWorkspace";
 const state = vi.hoisted(() => ({
   access: new Map<string, string>(),
   activeProjectId: null as string | null,
+  unconfirmed: false,
+  notSaving: false,
   nothing: () => null,
   through: ({ children }: { children?: unknown }) => children,
 }));
@@ -24,8 +26,8 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {} }) }));
 vi.mock("../hooks/useEditorSession", () => ({
   useEditorSession: () => ({
     activeWorkspace: { projectId: state.activeProjectId },
-    unconfirmed: false,
-    notSaving: false,
+    unconfirmed: state.unconfirmed,
+    notSaving: state.notSaving,
     editedFiles: {},
   }),
 }));
@@ -88,6 +90,8 @@ const give = (id: string, access: SharedAccess) => state.access.set(id, access);
 beforeEach(() => {
   state.access.clear();
   state.activeProjectId = null;
+  state.unconfirmed = false;
+  state.notSaving = false;
 });
 afterEach(cleanup);
 
@@ -96,7 +100,7 @@ describe("SharedCodeNotice", () => {
     give("p1", "write");
     render(<SharedCodeNotice projectId="p1" />);
     assert.ok(notice());
-    assert.equal(screen.queryByRole("button"), null);
+    assert.ok(screen.queryByRole("button") === null);
   });
 
   it.each([
@@ -112,7 +116,7 @@ describe("SharedCodeNotice", () => {
 
   it("appears on the render after the access becomes known", () => {
     const view = render(<SharedCodeNotice projectId="p1" />);
-    assert.equal(notice(), null);
+    assert.ok(notice() === null);
     give("p1", "write");
     view.rerender(<SharedCodeNotice projectId="p1" />);
     assert.ok(notice());
@@ -123,10 +127,10 @@ describe("SharedCodeNotice", () => {
     const view = render(<SharedCodeNotice projectId="p1" />);
     assert.ok(notice());
     view.rerender(<SharedCodeNotice projectId="p2" />);
-    assert.equal(notice(), null);
+    assert.ok(notice() === null);
   });
 
-  it("is mounted in the workspace for the active project", () => {
+  const openWorkspace = () => {
     give("p1", "write");
     state.activeProjectId = "p1";
     render(
@@ -141,6 +145,24 @@ describe("SharedCodeNotice", () => {
         onGoToStep={() => {}}
       />,
     );
+  };
+
+  it("is mounted in the workspace for the active project", () => {
+    openWorkspace();
     assert.ok(notice());
+  });
+
+  it.each([
+    [
+      "changes are not being saved",
+      "notSaving",
+      "Your changes are not being saved",
+    ],
+    ["the sign-in is being checked", "unconfirmed", "Checking your sign-in"],
+  ] as const)("is hidden in the workspace while %s", (_, flag, other) => {
+    state[flag] = true;
+    openWorkspace();
+    assert.ok(screen.getByText(other));
+    assert.ok(notice() === null);
   });
 });

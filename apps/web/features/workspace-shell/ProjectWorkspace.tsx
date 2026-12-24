@@ -214,6 +214,8 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
         />
         <SharedCodeNotice
           projectId={editor.activeWorkspace?.projectId ?? null}
+          unconfirmed={editor.unconfirmed}
+          notSaving={editor.notSaving}
         />
         <main className="flex-1 flex flex-col overflow-hidden">
           {planPhaseActive ? (
