@@ -53,6 +53,7 @@
     "src/domain/ports/out/agent-graph.port.ts",
     "src/infrastructure/langgraph/state/graph-state.ts",
     "src/infrastructure/langgraph/edges/routing.ts",
+    "src/infrastructure/langgraph/nodes/human-review.name.ts",
     "src/infrastructure/langgraph/checkpointers/memory-checkpointer.ts",
     "src/infrastructure/langgraph/checkpointers/index.ts",
     "src/infrastructure/langgraph/adapters/langgraph.adapter.ts",
@@ -172,7 +173,7 @@
     "Swap LANGGRAPH_CHECKPOINTER=memory → supabase/redis/postgres for cross-request persistence (each option auto-installs the matching checkpointer file)",
     "Customise the graph in src/infrastructure/langgraph/graphs/<graph_type>.graph.ts; nodes live alongside in nodes/",
     "If you picked streaming=true: POST /api/agent/stream returns SSE chunks for the running graph",
-    "If you picked human_in_loop=true: human-review.node.ts and /api/agent/resume are emitted as scaffolding — wire human-review into your graph with `interruptBefore: [\"human-review\"]` in compile(), then POST /api/agent/resume with { threadId, humanInput } to continue"
+    "If you picked human_in_loop=true: the pause is already wired into both graphs. Switch it on with LANGGRAPH_HITL_ENABLED=true, then POST /api/agent/resume with { threadId, humanInput } to continue. The in-memory checkpointer resumes only within one process"
   ],
   "branch": "feature/generator-template-langgraph"
 }
