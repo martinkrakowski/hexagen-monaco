@@ -121,4 +121,29 @@ describe("validateApiKeyFormat", () => {
       [false, true, true, false],
     );
   });
+
+  it("refuses an OpenRouter key offered as OpenAI", () => {
+    const key = ["sk-or-", "v1-", "0123456789abcdef".repeat(4)].join("");
+    const result = validateApiKeyFormat(key, "openai");
+    assert.strictEqual(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.message, /looks like an OpenRouter key/);
+    }
+  });
+
+  it("refuses an OpenRouter key offered as Anthropic or Cohere", () => {
+    const key = ["sk-or-", "v1-", "0123456789abcdef".repeat(4)].join("");
+    for (const provider of ["anthropic", "cohere"] as const) {
+      assert.strictEqual(validateApiKeyFormat(key, provider).success, false);
+    }
+  });
+
+  it("accepts an OpenAI key that only resembles another prefix", () => {
+    for (const key of [
+      `sk-or${"x".repeat(30)}`,
+      `sk-proj-or-${"x".repeat(30)}`,
+    ]) {
+      assert.strictEqual(validateApiKeyFormat(key, "openai").success, true);
+    }
+  });
 });
