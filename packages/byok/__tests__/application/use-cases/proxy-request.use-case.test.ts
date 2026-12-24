@@ -6,6 +6,9 @@ import { StubRevocationAdapter } from "../../doubles/stub-revocation.adapter.js"
 import { StubProviderProxyAdapter } from "../../doubles/stub-provider-proxy.adapter.js";
 import { StubAuditLogAdapter } from "../../doubles/stub-audit-log.adapter.js";
 import { StubKeyMetadataAdapter } from "../../doubles/stub-key-metadata.adapter.js";
+import { AesGcmEncryptionAdapter } from "../../../src/infrastructure/adapters/aes-gcm-encryption.adapter.js";
+import { constructAAD } from "../../../src/domain/value-objects/aad.vo.js";
+import type { ProviderProxyRequest } from "../../../src/application/ports/out/provider-proxy-port.port.js";
 
 async function setupProxyDeps(options?: {
   revocation?: StubRevocationAdapter;
@@ -376,5 +379,67 @@ describe("ProxyRequestUseCase", () => {
     if (!result.success) {
       assert.strictEqual(result.error.kind, "invalid_ciphertext");
     }
+  });
+
+  it("decrypts and forwards a key for a provider other than openai", async () => {
+    const encryption = new AesGcmEncryptionAdapter({
+      SERVER_ENCRYPTION_SECRET: Buffer.alloc(32, 7).toString("base64"),
+    });
+    const rawKey = "made-up-anthropic-key";
+    const encrypted = await encryption.encrypt({
+      rawKey,
+      aad: constructAAD({
+        userId: "user-1",
+        provider: "anthropic",
+        keyId: "key-a",
+      }),
+      version: 1,
+    });
+    assert.ok(encrypted.success);
+
+    const metadataStore = new StubKeyMetadataAdapter();
+    await metadataStore.store({
+      keyId: "key-a",
+      userId: "user-1",
+      provider: "anthropic",
+      keyVersion: 1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      revokedAt: null,
+      revokedBy: null,
+    });
+    const forwarded: ProviderProxyRequest[] = [];
+    class RecordingProxy extends StubProviderProxyAdapter {
+      override async proxy(request: ProviderProxyRequest) {
+        forwarded.push(request);
+        return super.proxy(request);
+      }
+      override async streamProxy(request: ProviderProxyRequest) {
+        forwarded.push(request);
+        return super.streamProxy(request);
+      }
+    }
+    const useCase = new ProxyRequestUseCase(
+      encryption,
+      new StubRevocationAdapter(),
+      new RecordingProxy(),
+      new StubAuditLogAdapter(),
+      metadataStore,
+    );
+    const input = {
+      ciphertext: encrypted.value.ciphertext,
+      provider: "anthropic" as const,
+      payload: {},
+      userId: "user-1",
+    };
+
+    assert.strictEqual((await useCase.execute(input)).success, true);
+    assert.strictEqual((await useCase.streamExecute(input)).success, true);
+    assert.deepStrictEqual(
+      forwarded.map((r) => [r.provider, r.rawKey]),
+      [
+        ["anthropic", rawKey],
+        ["anthropic", rawKey],
+      ],
+    );
   });
 });

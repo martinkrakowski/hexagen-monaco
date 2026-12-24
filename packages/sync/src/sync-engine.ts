@@ -104,6 +104,11 @@ export class SyncEngine {
     };
   }
 
+  /** Workspace root and merged manifest the last `run()` worked on. */
+  getWorkspace(): { root: string; manifest: Manifest } {
+    return { root: this.workspaceRoot, manifest: this.manifest };
+  }
+
   private getConfig(): SyncConfig {
     if (!this.fullConfig) {
       throw new Error("SyncEngine config not initialized. Call run() first.");

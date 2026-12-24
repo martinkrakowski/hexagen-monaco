@@ -4,6 +4,7 @@
  * `ontology` key in its manifest must not pay for it at start.
  */
 export {
+  checkOntologyDiskDrift,
   emitOntologyFromDisk,
   isGeneratedOntologyFile,
 } from "@hexagen/ontology";

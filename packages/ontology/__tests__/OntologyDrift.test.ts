@@ -6,6 +6,7 @@
 // closed: the check never throws and never reports "converged" on an error.
 
 import { describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { fstatSync } from "node:fs";
 import {
   mkdtemp,
@@ -202,6 +203,49 @@ describe("ontology drift check (HXO7)", () => {
       await dir.cleanup();
     }
   });
+
+  it("drift_check_reports_modified_when_a_generated_file_gains_a_byte_order_mark", async () => {
+    const dir = await tempdir("bom");
+    try {
+      await stageOutput(dir.path, (path, content) =>
+        path === "schema.ts" ? `\uFEFF${content}` : content,
+      );
+      const result = await checkOntologyDiskDrift(diskDriftOptions(dir.path));
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.value.status).toBe("drift");
+        expect(result.value.entries).toMatchObject([
+          { path: "schema.ts", kind: "modified" },
+        ]);
+      }
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "drift_check_refuses_a_fifo_without_waiting_for_a_writer",
+    async () => {
+      const dir = await tempdir("fifo");
+      try {
+        await stageOutput(dir.path);
+        const target = nodePath.join(dir.path, "schema.ts");
+        await rm(target);
+        execFileSync("mkfifo", [target]);
+        const asOutput = await checkOntologyDiskDrift(
+          diskDriftOptions(dir.path),
+        );
+        expectErr(asOutput, "HOSTILE_INPUT");
+        const asSource = await checkOntologyDiskDrift({
+          ...diskDriftOptions(dir.path),
+          ontologyPath: target,
+        });
+        expectErr(asSource, "HOSTILE_INPUT");
+      } finally {
+        await dir.cleanup();
+      }
+    },
+  );
 
   it("drift_check_fails_closed_on_empty_emitters_and_duplicate_paths", async () => {
     const doc = await decodeFixture();
