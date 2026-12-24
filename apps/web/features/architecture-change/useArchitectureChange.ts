@@ -430,7 +430,9 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
           const code = outcome.kind === "failed" ? outcome.code : "unknown";
           writes.release({ uncertain: UNCERTAIN.includes(code) });
           if (!isCurrent(projectKey)) return;
+          // Another project may have asked meanwhile: put the count back too.
           commit({
+            askedAtEdit,
             state: RETRYABLE.includes(code)
               ? {
                   ...state,
@@ -486,6 +488,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
         return;
       }
       commit({
+        askedAtEdit,
         state: RETRYABLE.includes(outcome.code)
           ? {
               ...state,

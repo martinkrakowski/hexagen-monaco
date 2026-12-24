@@ -644,3 +644,49 @@ describe("useArchitectureChange: a decision that may be tried again", () => {
     assert.equal(open(view).stale, true);
   });
 });
+
+describe("useArchitectureChange: a restored proposal after another project asked", () => {
+  /** p1's decision is refused after p2 was edited once and asked for a change. */
+  const restored = async (action: "accept" | "reject") => {
+    const view = await proposed();
+    const slow = later();
+    reply(slow.response, proposal({ changeId: "c2" }));
+    const finish = await start(() => view.hook()[action]());
+    await view.change({ projectId: "p2" });
+    await view.change({ editKey: 1 });
+    await act(() => view.hook().ask("add shipping"));
+    await view.change({ projectId: "p1", editKey: 0 });
+    await finish(() => slow.send(refused("rate_limited", 429)));
+    const { state } = view.hook();
+    assert.ok(state.status === "proposal" && !state.stale);
+    assert.equal(state.proposal.changeId, "c1");
+    return view;
+  };
+
+  it.each(["accept", "reject"] as const)(
+    "sends an accept of the unedited proposal after a refused %s",
+    async (action) => {
+      const view = await restored(action);
+      reply(accepted());
+      await act(() => view.hook().accept());
+      assert.equal(sent().at(-1), "/api/projects/p1/changes/c1/accept");
+      assert.equal(view.hook().state.status, "accepted");
+    },
+  );
+
+  it.each(["accept", "reject"] as const)(
+    "keeps the accept back for an edit made while holding, after a refused %s",
+    async (action) => {
+      const view = await restored(action);
+      const holding = later<typeof view.writes>();
+      await view.change({ hold: () => holding.response });
+      const before = sent().length;
+      const finish = await start(() => view.hook().accept());
+      await view.change({ editKey: 1 });
+      await finish(() => holding.send(view.writes));
+      assert.equal(sent().length, before);
+      const { state } = view.hook();
+      assert.ok(state.status === "proposal" && state.stale);
+    },
+  );
+});
