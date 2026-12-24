@@ -3,13 +3,13 @@
 Turns a domain ontology into a Drizzle `schema.ts`, Zod `contracts.ts` and
 Postgres row-level security policies (`rls.sql`).
 
-[`__fixtures__/example`](./__fixtures__/example) is a small workspace: a
+[`__tests__/fixtures/example`](./__tests__/fixtures/example) is a small workspace: a
 manifest with an `ontology` key, the ontology source and the generated files.
 After changing the source or a generator, rebuild and run from the repository
 root:
 
 ```sh
-node packages/sync/dist/cli.js ontology generate --root packages/ontology/__fixtures__/example
+node packages/sync/dist/cli.js ontology generate --root packages/ontology/__tests__/fixtures/example
 ```
 
 ## Using the policies
