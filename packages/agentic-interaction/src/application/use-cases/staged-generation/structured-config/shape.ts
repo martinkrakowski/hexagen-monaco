@@ -1,34 +1,21 @@
 import { normalizeContextName } from "../../../../domain/index";
 import { ctxHasPreDefinedPorts } from "./context-predicates";
+import {
+  StructuredConfigShapeError,
+  clip,
+  formatConfigPath,
+} from "./shape-error";
 import type {
   StructuredConfig,
   StructuredConfigContext,
   StructuredConfigUseCase,
 } from "./types";
 
-export class StructuredConfigShapeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "StructuredConfigShapeError";
-  }
-}
-
-/** Its own class, so a caller can refuse this case before it starts a run. */
-export class StructuredConfigContextLimitError extends StructuredConfigShapeError {}
-
-const MAX_SHOWN_CHARS = 200;
-
-function clip(text: string, max = MAX_SHOWN_CHARS): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text;
-}
-
-/** `["use_cases", "Orders", 0]` → `use_cases.Orders[0]`, for error messages. */
-export function formatConfigPath(path: ReadonlyArray<string | number>): string {
-  const text = path
-    .map((part) => (typeof part === "number" ? `[${part}]` : `.${part}`))
-    .join("");
-  return clip(text.replace(/^\./, "")) || "(root)";
-}
+export {
+  StructuredConfigContextLimitError,
+  StructuredConfigShapeError,
+  formatConfigPath,
+} from "./shape-error";
 
 export function validateStructuredConfigShape(
   parsed: unknown,
