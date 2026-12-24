@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { projectIdSchema } from "./schemas/project-id-schema";
 import { guardMutation, readJsonBody } from "./request-guards";
-import { resolveShareHandle, type ResolvedGrantee } from "./share-handles";
+import {
+  resolveShareHandle,
+  shareHandleFor,
+  type ResolvedGrantee,
+} from "./share-handles";
 import { getPlatformStore } from "../../lib/platform";
 import {
   PROJECT_MUTATION_GUARD,
@@ -289,5 +293,12 @@ export async function handleSharesList(
     access.ownerId,
     parsedId.data,
   );
-  return NextResponse.json({ shares });
+  return NextResponse.json({
+    shares: await Promise.all(
+      shares.map(async (share) => ({
+        ...share,
+        handle: await shareHandleFor(share.granteeType, share.granteeId),
+      })),
+    ),
+  });
 }

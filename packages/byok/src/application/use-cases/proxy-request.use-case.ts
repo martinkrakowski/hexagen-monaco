@@ -9,123 +9,123 @@ import type {
   ProxyStreamResult,
 } from "../ports/in/proxy-request-port.port.js";
 import type { ServerEncryptionPort } from "../ports/out/server-encryption-port.port.js";
-import type { RevocationStorePort } from "../ports/out/revocation-store-port.port.js";
 import type { ProviderProxyPort } from "../ports/out/provider-proxy-port.port.js";
 import type { AuditLogPort } from "../ports/out/audit-log-port.port.js";
-import type { KeyMetadataStorePort } from "../ports/out/key-metadata-store-port.port.js";
+import type { KeyStorePort } from "../ports/out/key-store-port.port.js";
+
+interface OpenedKey {
+  readonly keyId: string;
+  readonly rawKey: string;
+  readonly version: number;
+  readonly aad: AAD;
+}
 
 export class ProxyRequestUseCase implements ProxyRequestPort {
   constructor(
     private readonly encryption: ServerEncryptionPort,
-    private readonly revocationStore: RevocationStorePort,
+    private readonly keyStore: KeyStorePort,
     private readonly providerProxy: ProviderProxyPort,
     private readonly auditLog: AuditLogPort,
-    private readonly metadataStore: KeyMetadataStorePort,
   ) {}
 
-  private async checkRevocation(
+  /** Loads the live key for this user and provider and decrypts it. */
+  private async openKey(
     input: ProxyRequestInput,
-  ): Promise<Result<true, ByokError>> {
-    const revocationResult = await this.revocationStore.isRevoked(
-      input.userId,
-      input.provider,
-    );
-    if (!revocationResult.success) {
-      return revocationResult;
-    }
-    if (revocationResult.value) {
-      await this.auditLog.record({
-        eventType: "byok.key_revoked",
-        userId: input.userId,
-        provider: input.provider,
-        timestamp: new Date().toISOString(),
-        details: {},
-      });
-      return err({
-        kind: "key_revoked",
-        message: "Key has been revoked",
-        provider: input.provider,
-      });
-    }
-    return ok(true) as Result<true, ByokError>;
-  }
-
-  private async decryptKey(
-    input: ProxyRequestInput,
-  ): Promise<Result<{ rawKey: string; version: number; aad: AAD }, ByokError>> {
-    const found = await this.metadataStore.findByUserAndProvider(
-      input.userId,
-      input.provider,
-    );
+  ): Promise<Result<OpenedKey, ByokError>> {
+    const found = await this.keyStore.findLiveKey(input.userId, input.provider);
     if (!found.success) {
       return found;
     }
-
-    if (found.value) {
-      const aad = constructAAD({
+    if (!found.value) {
+      await this.auditLog.record({
+        eventType: "byok.use_refused",
         userId: input.userId,
         provider: input.provider,
-        keyId: found.value.keyId,
+        timestamp: new Date().toISOString(),
+        details: { reason: "no_live_key" },
       });
-      const decrypted = await this.encryption.decrypt({
-        ciphertext: input.ciphertext,
-        aad,
+      return err({
+        kind: "key_not_found",
+        message: "No key found for this user and provider",
+        provider: input.provider,
       });
-      if (decrypted.success) {
-        return ok({ ...decrypted.value, aad }) as Result<
-          { rawKey: string; version: number; aad: AAD },
-          ByokError
-        >;
-      }
     }
 
-    await this.auditLog.record({
-      eventType: "byok.decrypt_failure",
+    const { keyId, ciphertext } = found.value;
+    // Bound to what was asked for, not to what the row says about itself.
+    const aad = constructAAD({
       userId: input.userId,
       provider: input.provider,
-      timestamp: new Date().toISOString(),
-      details: { reason: "decrypt_failed" },
+      keyId,
     });
-    return err({ kind: "invalid_ciphertext", message: "Decryption failed" });
+    const decrypted = await this.encryption.decrypt({ ciphertext, aad });
+    if (!decrypted.success) {
+      await this.auditLog.record({
+        eventType: "byok.decrypt_failure",
+        userId: input.userId,
+        provider: input.provider,
+        timestamp: new Date().toISOString(),
+        details: { reason: "decrypt_failed" },
+      });
+      return err({ kind: "invalid_ciphertext", message: "Decryption failed" });
+    }
+
+    // A failure to note the use does not stop the request.
+    await this.keyStore.markUsed(input.userId, keyId);
+    return ok({ ...decrypted.value, keyId, aad }) as Result<
+      OpenedKey,
+      ByokError
+    >;
   }
 
+  /**
+   * Stores the key under the current secret when it was read under another.
+   * A row revoked or replaced since it was read is left as it is, and the
+   * request goes on either way.
+   */
   private async reencryptIfNotCurrent(
-    decrypted: { rawKey: string; version: number; aad: AAD },
+    opened: OpenedKey,
     input: ProxyRequestInput,
-  ): Promise<string | undefined> {
+  ): Promise<void> {
     const current = this.encryption.getActiveKeyVersion();
-    if (decrypted.version === current) {
-      return undefined;
+    if (opened.version === current) {
+      return;
     }
     const result = await this.encryption.encrypt({
-      rawKey: decrypted.rawKey,
-      aad: decrypted.aad,
+      rawKey: opened.rawKey,
+      aad: opened.aad,
       version: current,
     });
-
-    if (result.success) {
+    if (!result.success) {
+      return;
+    }
+    const written = await this.keyStore.replaceEncryptedValue(
+      input.userId,
+      opened.keyId,
+      {
+        ciphertext: result.value.ciphertext,
+        secretVersion: result.value.version,
+      },
+    );
+    if (written.success && written.value) {
       await this.auditLog.record({
         eventType: "byok.key_rotated",
         userId: input.userId,
         provider: input.provider,
+        keyId: opened.keyId,
         timestamp: new Date().toISOString(),
         details: { newVersion: result.value.version },
       });
-      return result.value.ciphertext;
     }
-    return undefined;
   }
 
   async execute(
     input: ProxyRequestInput,
   ): Promise<Result<ProxyRequestOutput, ByokError>> {
-    const revCheck = await this.checkRevocation(input);
-    if (!revCheck.success) return revCheck;
+    const opened = await this.openKey(input);
+    if (!opened.success) return opened;
 
-    const decryptCheck = await this.decryptKey(input);
-    if (!decryptCheck.success) return decryptCheck;
-
-    const { rawKey } = decryptCheck.value;
+    const { rawKey } = opened.value;
 
     const proxyResult = await this.providerProxy.proxy({
       rawKey,
@@ -144,10 +144,7 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
       return proxyResult;
     }
 
-    const rotatedCiphertext = await this.reencryptIfNotCurrent(
-      decryptCheck.value,
-      input,
-    );
+    await this.reencryptIfNotCurrent(opened.value, input);
 
     await this.auditLog.record({
       eventType: "byok.proxy_called",
@@ -159,20 +156,16 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
 
     return ok({
       data: proxyResult.value.data,
-      rotatedCiphertext,
     } satisfies ProxyRequestOutput) as Result<ProxyRequestOutput, ByokError>;
   }
 
   async streamExecute(
     input: ProxyRequestInput,
   ): Promise<Result<ProxyStreamResult, ByokError>> {
-    const revCheck = await this.checkRevocation(input);
-    if (!revCheck.success) return revCheck;
+    const opened = await this.openKey(input);
+    if (!opened.success) return opened;
 
-    const decryptCheck = await this.decryptKey(input);
-    if (!decryptCheck.success) return decryptCheck;
-
-    const { rawKey } = decryptCheck.value;
+    const { rawKey } = opened.value;
 
     const streamResult = await this.providerProxy.streamProxy({
       rawKey,
@@ -191,10 +184,7 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
       return streamResult;
     }
 
-    const rotatedCiphertext = await this.reencryptIfNotCurrent(
-      decryptCheck.value,
-      input,
-    );
+    await this.reencryptIfNotCurrent(opened.value, input);
 
     await this.auditLog.record({
       eventType: "byok.proxy_called",
@@ -206,7 +196,6 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
 
     return ok({
       stream: streamResult.value,
-      rotatedCiphertext,
     } satisfies ProxyStreamResult) as Result<ProxyStreamResult, ByokError>;
   }
 }

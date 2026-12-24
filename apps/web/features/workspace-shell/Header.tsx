@@ -5,6 +5,7 @@ import { Sun, Moon } from "lucide-react";
 import { HeaderMenu } from "./HeaderMenu";
 import { TenantMenu } from "./TenantMenu";
 import { ProjectMenu } from "./ProjectMenu";
+import { ShareProjectButton } from "../project-sharing/ShareProjectButton";
 import { ExportStatusStrip } from "./ExportStatusStrip";
 import { ExportDialog } from "../export/ExportDialog";
 import { PublishSettingsDialog } from "../export/PublishSettingsDialog";
@@ -27,6 +28,8 @@ interface HeaderProps {
    * lifecycle provider (apps/web/app/projects/layout.tsx).
    */
   phaseSlot?: React.ReactNode;
+  /** The open saved project, if any. */
+  projectId?: string;
 }
 
 export function Header({
@@ -36,6 +39,7 @@ export function Header({
   onNavigateToProjects,
   isEditing = false,
   phaseSlot,
+  projectId,
 }: HeaderProps) {
   const { theme, toggleTheme } = useTheme();
   const { activeWorkspace } = useActiveWorkspace();
@@ -105,6 +109,9 @@ export function Header({
         </div>
         <div className="flex items-center gap-2">
           {phaseSlot}
+          {projectId ? (
+            <ShareProjectButton key={projectId} projectId={projectId} />
+          ) : null}
           {isEditing && (
             <span className="text-xs font-medium text-muted-foreground px-2 py-1">
               Editing

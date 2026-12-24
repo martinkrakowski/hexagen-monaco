@@ -4,6 +4,7 @@ import {
   type ListDocumentsResult,
 } from "../../../../lib/platform";
 import { requirePersistenceOwner } from "../../../../lib/platform/require-owner";
+import { getKeyStore } from "@/lib/byok-wire.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,11 +26,8 @@ export const dynamic = "force-dynamic";
  * below is constructed from `owner.ownerId`, which is the JWT `sub`: the
  * scoping is structural, not a filter applied afterwards.
  *
- * BYOK never appears, and not because it is filtered out. `byok-store.ts`
- * lives in a SEPARATE database (`BYOK_DB_PATH`, `/data/byok.db`) that this
- * route does not open, and its schema has no ciphertext column at all — only
- * key metadata and revocations (ADR-0030: ciphertext is never persisted
- * server-side). Unreachable beats redacted.
+ * The user's own provider keys (BYOK store) are listed, live or revoked, by
+ * provider, last four characters and dates. `listKeys` reads no encrypted value.
  *
  * Documents are the exception and cross tenant boundaries: the export includes
  * every document the account authored, in every tenant (its personal one and
@@ -122,6 +120,22 @@ export async function GET(request: NextRequest) {
       { status: 500 },
     );
   }
+  // Opening the store can throw, so it is inside the handling too.
+  const keys = await (async () =>
+    getKeyStore().listKeys(owner.ownerId))().catch(() => undefined);
+  if (!keys?.success) {
+    const reason = keys?.error.kind ?? "the store could not be opened";
+    // eslint-disable-next-line no-console -- persistence diagnostics must not leave the process
+    console.error("[account/export] listKeys failed:", reason);
+    return NextResponse.json(
+      {
+        error: "persistence",
+        message: "Unable to load keys for export",
+        statusCode: 500,
+      },
+      { status: 500 },
+    );
+  }
   const entitlement = await store.billing.resolve(owner.ownerId);
   // With the feature off the bundle has no such key.
   let architectureChanges: Record<string, unknown>[] | undefined;
@@ -163,6 +177,14 @@ export async function GET(request: NextRequest) {
       truncatedBy: documents.truncatedBy,
       items: documents.items,
     },
+    // Named field by field, so a new column is not exported by accident.
+    byokKeys: keys.value.map((key) => ({
+      provider: key.provider,
+      lastFour: key.lastFour,
+      createdAt: key.createdAt,
+      lastUsedAt: key.lastUsedAt,
+      revokedAt: key.revokedAt,
+    })),
     entitlement,
     ...(architectureChanges && { architectureChanges }),
   };
