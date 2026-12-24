@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import type { UserSecretVaultPort } from "@hexagen/web-driver";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
+import { getServerSession } from "next-auth";
 
 vi.mock(
   "next-auth/jwt",
@@ -214,5 +215,37 @@ describe("POST /api/llm/chat — body and failures", () => {
       ["[Server Chat] Error handling request:", "TypeError"],
     ]);
     log.mockRestore();
+  });
+});
+
+describe("POST /api/llm/chat — limit and body order", () => {
+  it("answers 429 to a limited caller without reading the body", async () => {
+    for (let i = 0; i < 10; i++) await POST(headerlessPost("limited"));
+    const pull = vi.fn(
+      (controller: ReadableStreamDefaultController<Uint8Array>) => {
+        controller.close();
+      },
+    );
+    const request = new NextRequest("http://localhost/api/llm/chat", {
+      method: "POST",
+      headers: { "User-Agent": "limited" },
+      // No buffering, so `pull` runs only when the body is read.
+      body: new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 }),
+      duplex: "half",
+    });
+
+    const response = await POST(request);
+
+    assert.strictEqual(response.status, 429);
+    assert.strictEqual(pull.mock.calls.length, 0);
+    assert.strictEqual(request.bodyUsed, false);
+  });
+
+  it("serves a signed-in caller under the limit", async () => {
+    vi.mocked(getServerSession).mockResolvedValueOnce({
+      user: { sub: "signed-in-under-limit" },
+    });
+    const response = await POST(headerlessPost("signed-in"));
+    assert.strictEqual(response.status, 200);
   });
 });

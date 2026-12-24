@@ -1,4 +1,4 @@
-// --- Hoisted mock objects for the four collaborators resolved at mount ---
+// --- Hoisted mock objects for the three collaborators resolved at mount ---
 
 // 1. WebGPU detector (GraphicsCapabilityPort)
 const mockGpuDetector = vi.hoisted(() => ({
@@ -27,27 +27,7 @@ const mockHwProfiler = vi.hoisted(() => ({
   })),
 }));
 
-// 3. Key vault (UserSecretVaultPort)
-const mockSecretVault = vi.hoisted(() => ({
-  getStatus: vi.fn(async () => ({
-    success: true,
-    value: { state: "empty", hasStoredPayload: false },
-  })),
-  store: vi.fn(async () => ({ success: true })),
-  retrieve: vi.fn(async () => ({ success: false, error: new Error("no key") })),
-  destroy: vi.fn(async () => ({ success: true })),
-  unlock: vi.fn(async () => ({ success: true })),
-  lock: vi.fn(async () => ({ success: true })),
-}));
-
-// Mock ApiKeyManager returned by createApiKeyManager
-const mockApiKeyManager = vi.hoisted(() => ({
-  saveApiKey: vi.fn(async () => undefined),
-  getApiKey: vi.fn(async () => null),
-  clearApiKeys: vi.fn(async () => undefined),
-}));
-
-// 4. Preferences store
+// 3. Preferences store
 const mockPreferences = vi.hoisted(() => ({
   hasEnabledLocalModels: false,
   lastModelId: null,
@@ -61,14 +41,12 @@ const mockPreferences = vi.hoisted(() => ({
 // Hoisted factory mocks for wire module
 const mockGetWebGPUDetector = vi.hoisted(() => vi.fn(() => mockGpuDetector));
 const mockGetHardwareProfiler = vi.hoisted(() => vi.fn(() => mockHwProfiler));
-const mockGetSecretVault = vi.hoisted(() => vi.fn(() => mockSecretVault));
 const mockHasServerLLMAccessKey = vi.hoisted(() => vi.fn(() => false));
 
-// Seam: wire module — getWebGPUDetector, getHardwareProfiler, getSecretVault, hasServerLLMAccessKey
+// Seam: wire module — getWebGPUDetector, getHardwareProfiler, hasServerLLMAccessKey
 vi.mock("../../../app/lib/wire", () => ({
   getWebGPUDetector: mockGetWebGPUDetector,
   getHardwareProfiler: mockGetHardwareProfiler,
-  getSecretVault: mockGetSecretVault,
   hasServerLLMAccessKey: mockHasServerLLMAccessKey,
 }));
 
@@ -76,20 +54,16 @@ vi.mock("../../../app/lib/wire", () => ({
 const mockGetModelPreferences = vi.hoisted(() =>
   vi.fn(() => ({ ...mockPreferences })),
 );
-const mockCreateApiKeyManager = vi.hoisted(() =>
-  vi.fn(async () => mockApiKeyManager),
-);
 const mockSaveModelPreferences = vi.hoisted(() => vi.fn());
 const mockIsModelVerified = vi.hoisted(() => vi.fn(() => false));
 const mockUpdateModelCacheMetadata = vi.hoisted(() => vi.fn());
 const mockClearModelCacheMetadata = vi.hoisted(() => vi.fn());
 
 // Seam: modelPreferencesStorage — getModelPreferences, saveModelPreferences,
-// createApiKeyManager, isModelVerified, updateModelCacheMetadata, etc.
+// isModelVerified, updateModelCacheMetadata, etc.
 vi.mock("../ModelSelectionFlow/modelPreferencesStorage", () => ({
   getModelPreferences: mockGetModelPreferences,
   saveModelPreferences: mockSaveModelPreferences,
-  createApiKeyManager: mockCreateApiKeyManager,
   isModelVerified: mockIsModelVerified,
   updateModelCacheMetadata: mockUpdateModelCacheMetadata,
   clearModelCacheMetadata: mockClearModelCacheMetadata,
@@ -180,7 +154,6 @@ describe("useModelSelectionFlowState", () => {
     });
     mockGetWebGPUDetector.mockReturnValue(mockGpuDetector);
     mockGetHardwareProfiler.mockReturnValue(mockHwProfiler);
-    mockGetSecretVault.mockReturnValue(mockSecretVault);
     mockHasServerLLMAccessKey.mockReturnValue(false);
 
     mockPreferences.hasEnabledLocalModels = false;
@@ -191,7 +164,6 @@ describe("useModelSelectionFlowState", () => {
     mockPreferences.skipAiSetup = false;
     mockPreferences.rememberChoice = false;
     mockGetModelPreferences.mockImplementation(() => ({ ...mockPreferences }));
-    mockCreateApiKeyManager.mockResolvedValue(mockApiKeyManager);
     mockIsModelVerified.mockReturnValue(false);
 
     // Reset mock call history
@@ -205,12 +177,6 @@ describe("useModelSelectionFlowState", () => {
     mockHasAnyCachedModel.mockImplementation(async () => false);
     mockHasModelInCache.mockReset();
     mockHasModelInCache.mockImplementation(async () => false);
-    mockApiKeyManager.saveApiKey.mockClear();
-    mockApiKeyManager.getApiKey.mockClear();
-    mockApiKeyManager.clearApiKeys.mockClear();
-    mockSecretVault.store.mockClear();
-    mockSecretVault.retrieve.mockClear();
-    mockSecretVault.destroy.mockClear();
     mockGpuDetector.isSupported.mockReturnValue(false);
     mockGpuDetector.detect.mockClear();
     mockHwProfiler.profile.mockClear();
@@ -224,16 +190,14 @@ describe("useModelSelectionFlowState", () => {
   /**
    * Mount the hook and settle its asynchronous mount effects.
    *
-   * `useModelSelectionFlowEffects` starts two promises on mount that each end
-   * in a `setState`: `createApiKeyManager(getSecretVault()).then(setApiKeyManager)`
-   * and, via `useWebGPUDetection`, `Promise.all([detect(), profile()]).then(setResult)`
-   * — the latter then feeds a third `setFlowState` for `hardwareCapabilities`.
-   * Neither settles inside `renderHook`'s synchronous `act` window, so every
-   * test that mounted the hook and returned synchronously left React updating
-   * outside `act()` (two warnings per test, 40 across this file) and asserted
-   * against pre-flush state.
+   * Mounting the hook starts one promise that ends in a `setState`: via
+   * `useWebGPUDetection`, `Promise.all([detect(), profile()]).then(setResult)`,
+   * which then feeds a `setFlowState` for `hardwareCapabilities`. It does not
+   * settle inside `renderHook`'s synchronous `act` window, so a test that
+   * returned synchronously would leave React updating outside `act()` and
+   * assert against pre-flush state.
    *
-   * Draining a macrotask inside `await act(async …)` settles both chains — and
+   * Draining a macrotask inside `await act(async …)` settles the chain — and
    * every microtask they queue — before the assertions run, so `result.current`
    * is the state the component would actually render with.
    */
@@ -380,26 +344,6 @@ describe("useModelSelectionFlowState", () => {
   });
 
   describe("Actions", () => {
-    it("should validate API key with correct format", async () => {
-      const { result } = await renderFlowState();
-      const { validateApiKey } = result.current[1];
-
-      // Invalid format (missing sk- prefix) → false
-      const invalidResult = await validateApiKey("openai", "bad-key");
-      assert.strictEqual(invalidResult, false);
-
-      // Valid format → true (after 500ms async validation delay)
-      vi.useFakeTimers();
-      try {
-        const validPromise = validateApiKey("openai", "sk-valid-key-123");
-        await vi.advanceTimersByTimeAsync(500);
-        const validResult = await validPromise;
-        assert.strictEqual(validResult, true);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
     it("should cancel model download", async () => {
       const { result } = await renderFlowState();
       const { cancelModelDownload } = result.current[1];
@@ -493,20 +437,6 @@ describe("useModelSelectionFlowState", () => {
       assert.strictEqual(result.current[0].state, "error");
       assert.strictEqual(result.current[0].error, "Network error");
       assert.strictEqual(result.current[0].errorCode, "network_failure");
-    });
-
-    it("should set key_invalid_format error code when cloud key validation fails", async () => {
-      const { result } = await renderFlowState();
-      const { selectCloudProvider } = result.current[1];
-
-      await act(async () => {
-        await selectCloudProvider("openai", "bad-key", false);
-      });
-
-      assert.strictEqual(result.current[0].state, "error");
-      assert.strictEqual(result.current[0].errorCode, "key_invalid_format");
-      assert.strictEqual(result.current[0].cloudProvider, "openai");
-      assert.strictEqual(result.current[0].cloudApiKey, "bad-key");
     });
   });
 });

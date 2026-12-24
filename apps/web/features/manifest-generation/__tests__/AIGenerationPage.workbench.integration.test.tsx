@@ -334,28 +334,21 @@ const submitComposer = () => {
 /**
  * Settle the page's asynchronous MOUNT effects.
  *
- * Under this harness TWO mount promises reach a `setState`, and between them
- * they produce three un-acted updates per test:
+ * Under this harness one mount promise reaches a `setState`, and it produces
+ * two un-acted updates per test: `useWebGPUDetection`'s
+ * `Promise.all([detect(), profile()])` → `setResult`, whose `isLoading` flip
+ * then drives `useModelSelectionFlowEffects`'
+ * `setFlowState(hardwareCapabilities)`.
  *
- *   - the flow machine's `createApiKeyManager(getSecretVault())` →
- *     `setApiKeyManager` — one update;
- *   - `useWebGPUDetection`'s `Promise.all([detect(), profile()])` →
- *     `setResult`, whose `isLoading` flip then drives
- *     `useModelSelectionFlowEffects`' `setFlowState(hardwareCapabilities)` —
- *     two updates.
- *
- * The capability probe is NOT one of them here, despite also starting on
+ * The capability probe is NOT a second one here, despite also starting on
  * mount: `useCapabilityProbe` awaits `getCapabilities()`, which awaits the
  * `pendingForever` stub above — `new Promise(() => {})`, which never resolves
  * and never rejects — so neither the resolve nor the catch arm of the probe
- * ever calls `setCapabilities`. Measured by suppressing one source at a time
- * on this file: both live = 15 warnings; `setApiKeyManager` suppressed = 10;
- * `setResult` suppressed = 5.
+ * ever calls `setCapabilities`.
  *
- * Neither settling promise lands inside `render`'s synchronous `act` window,
+ * The settling promise does not land inside `render`'s synchronous `act` window,
  * so tests whose bodies returned without awaiting anything left React updating
- * outside `act()` — three warnings apiece, 15 across this file — and asserted
- * against pre-flush markup.
+ * outside `act()` and asserted against pre-flush markup.
  *
  * Tests that already `await waitFor(...)` never had the problem: RTL's async
  * wrapper owns the act environment for the duration of the wait.

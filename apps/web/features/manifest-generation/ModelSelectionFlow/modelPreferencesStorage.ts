@@ -1,4 +1,3 @@
-import type { Result } from "@hexagen/shared";
 import {
   MODEL_PREFERENCE_KEYS,
   getAutoLoadEnabled as _getAutoLoadEnabled,
@@ -251,48 +250,4 @@ export function clearModelPreferences(): void {
   storage.removeItem(STORAGE_KEYS.REMEMBER_API_KEY);
   storage.removeItem(STORAGE_KEYS.SKIP_AI_SETUP);
   storage.removeItem(STORAGE_KEYS.REMEMBER_CHOICE);
-}
-
-export interface ApiKeyManager {
-  saveApiKey: (
-    provider: string,
-    key: string,
-    remember: boolean,
-  ) => Promise<void>;
-  getApiKey: (provider: string) => Promise<string | null>;
-  clearApiKeys: () => Promise<void>;
-}
-
-export async function createApiKeyManager(secretVault: {
-  store: (
-    apiKey: string,
-    persistOrPassword?: boolean | string,
-  ) => Promise<Result<void, unknown>>;
-  retrieve: () => Promise<Result<string, unknown>>;
-  destroy: () => Promise<Result<void, unknown>>;
-}): Promise<ApiKeyManager> {
-  return {
-    saveApiKey: async (provider: string, key: string, remember: boolean) => {
-      if (remember && key) {
-        await secretVault.store(key, true);
-        saveModelPreferences({
-          cloudProvider: provider,
-          rememberApiKey: true,
-        });
-      }
-    },
-
-    getApiKey: async () => {
-      const prefs = getModelPreferences();
-      if (!prefs.rememberApiKey) return null;
-
-      const result = await secretVault.retrieve();
-      return result.success ? result.value : null;
-    },
-
-    clearApiKeys: async () => {
-      await secretVault.destroy().catch(() => {});
-      saveModelPreferences({ rememberApiKey: false });
-    },
-  };
 }

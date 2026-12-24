@@ -13,9 +13,12 @@ export class GenerateTopologyToolUseCase implements GenerateTopologyToolPort {
       throw new Error("description is required");
     }
 
-    return this.port.generateTopology({
-      description: input.description,
-      maxRetries: input.maxRetries,
-    });
+    return this.port.generateTopology(
+      {
+        description: input.description,
+        maxRetries: input.maxRetries,
+      },
+      input.signal,
+    );
   }
 }
