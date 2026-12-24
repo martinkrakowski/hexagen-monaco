@@ -12,7 +12,10 @@ import {
   type GenerateManifestFromDescriptionRequest,
   type GenerateManifestFromDescriptionResponse,
 } from "./generate-manifest-types";
-import { ExecuteFullStagedGenerationUseCase } from "./staged-generation/execute-full-staged-generation.use-case";
+import {
+  ExecuteFullStagedGenerationUseCase,
+  type FullStagedGenerationOptions,
+} from "./staged-generation/execute-full-staged-generation.use-case";
 import type { Stage6ReviewerConfig } from "./staged-generation/execute-validation-review.use-case";
 import type { PromptVariables } from "../../domain/prompts/generate-manifest.prompt";
 import type { TransactionManagerPort } from "@hexagen/transaction-system";
@@ -39,11 +42,15 @@ export class GenerateManifestFromDescriptionUseCase {
     // /local) isn't silently left on the main model when STAGE6_VALIDATOR_* is
     // set. Off ⇒ Stage 6 on the main pipeline model at 800, unchanged.
     stage6Reviewer?: Stage6ReviewerConfig,
+    contextOptions?: Pick<
+      FullStagedGenerationOptions,
+      "maxContexts" | "onContextLimit"
+    >,
   ) {
     this.stagedUseCase = new ExecuteFullStagedGenerationUseCase(
       llmPipeline,
       transactionManager,
-      stage6Reviewer ? { stage6Reviewer } : undefined,
+      { ...contextOptions, ...(stage6Reviewer ? { stage6Reviewer } : {}) },
     );
   }
 

@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
 import { checkRateLimit } from "../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../lib/enforce-quota";
+import { contextLimitMessage } from "../../../../../lib/quota-store";
 import { markDecisionCallRecorded } from "../../../../../lib/decision-advice/budgeted-decision-advice";
 import { getPlatformStore } from "../../../../../lib/platform";
 import {
@@ -195,7 +196,10 @@ export async function POST(request: NextRequest) {
   // the pipeline reports why: it costs no quota unit.
   let readable = true;
   try {
-    parseStructuredConfig(config);
+    const tooMany = contextLimitMessage(
+      parseStructuredConfig(config).bounded_contexts,
+    );
+    if (tooMany) return refuse(400, tooMany);
   } catch (error) {
     if (error instanceof StructuredConfigContextLimitError) {
       return refuse(400, error.message);

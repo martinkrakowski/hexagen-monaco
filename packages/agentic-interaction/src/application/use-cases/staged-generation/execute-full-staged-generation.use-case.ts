@@ -79,6 +79,10 @@ export interface FullStagedGenerationOptions {
    * from the main pipeline LLM (e.g. nemotron-3-ultra via OpenRouter). Off when
    * omitted ⇒ Stage 6 runs on the main pipeline model at 800, unchanged. */
   stage6Reviewer?: Stage6ReviewerConfig;
+  /** A lower limit on bounded contexts than MAX_GENERATION_CONTEXTS. */
+  maxContexts?: number;
+  /** Told when a run stops at the context limit. */
+  onContextLimit?: () => void;
 }
 
 export class ExecuteFullStagedGenerationUseCase {
@@ -90,11 +94,19 @@ export class ExecuteFullStagedGenerationUseCase {
   private readonly stage5: ExecuteManifestAssemblyUseCase;
   private readonly stage6: ExecuteValidationReviewUseCase;
 
+  private readonly maxContexts: number;
+  private readonly onContextLimit?: () => void;
+
   constructor(
     llmPort: SendStructuredRequestPort,
     private readonly transactionManager: TransactionManagerPort,
     options?: FullStagedGenerationOptions,
   ) {
+    this.maxContexts = Math.min(
+      options?.maxContexts ?? MAX_GENERATION_CONTEXTS,
+      MAX_GENERATION_CONTEXTS,
+    );
+    this.onContextLimit = options?.onContextLimit;
     // T2b: the architecture context is built ONCE here (it is pure/static),
     // then constructor-injected into Stage 0 — never rebuilt per execute().
     const architectureContext =
@@ -204,10 +216,11 @@ export class ExecuteFullStagedGenerationUseCase {
       };
     }
     // Refused rather than cut down, so nothing is dropped without a word.
-    if (s2.value.accepted.length > MAX_GENERATION_CONTEXTS) {
+    if (s2.value.accepted.length > this.maxContexts) {
+      this.onContextLimit?.();
       const message =
         `Too many bounded contexts: ${s2.value.accepted.length} ` +
-        `(limit: ${MAX_GENERATION_CONTEXTS}). Narrow the description.`;
+        `(limit: ${this.maxContexts}). Narrow the description.`;
       callbacks?.onError?.(2, message, s2Duration);
       return { success: false, error: new Error(message) };
     }

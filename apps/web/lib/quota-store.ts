@@ -112,7 +112,9 @@ export interface QuotaStore {
    * for tests. */
   consume(subject: string, kind: QuotaKind, now?: number): QuotaResult;
   /** Give back one counted request of `subject`, and of the total when no model
-   * call was made for it. `now` names the day it was counted on. */
+   * call was made for it. When model calls were made (`includeTotal: false`)
+   * an account gets one request back a day. `now` names the day it was counted
+   * on. */
   refund(
     subject: string,
     kind: QuotaKind,
@@ -125,6 +127,21 @@ export interface QuotaStore {
    * endpoint. The total is not part of it. */
   snapshot(subject: string, now?: number): Record<QuotaKind, QuotaResult>;
   close(): void;
+}
+
+/** Most bounded contexts a free account generates at a time (every account). */
+export const DEFAULT_CONTEXT_LIMIT = 12;
+
+export function contextLimit(): number {
+  return limitSetting("QUOTA_USER_CONTEXTS", DEFAULT_CONTEXT_LIMIT);
+}
+
+/** The refusal for too many bounded contexts, or null. */
+export function contextLimitMessage(contexts: unknown): string | null {
+  const count = Array.isArray(contexts) ? contexts.length : 0;
+  const limit = contextLimit();
+  if (count <= limit) return null;
+  return `A free account can use up to ${limit} bounded contexts at a time. This one has ${count}. Reduce the number of contexts and try again.`;
 }
 
 /** Longest optional text a generation request may carry into a prompt. */
@@ -202,6 +219,11 @@ export function createQuotaStore(dbPath: string): QuotaStore {
     `UPDATE quota_usage SET count = count - 1
        WHERE session_id = ? AND day = ? AND kind = ? AND count > 0`,
   );
+  const markRefundStmt = db.prepare(
+    `INSERT INTO quota_usage (session_id, day, kind, count)
+       VALUES (?, ?, 'over-limit-refund', 1)
+       ON CONFLICT(session_id, day, kind) DO NOTHING`,
+  );
   const pruneStmt = db.prepare("DELETE FROM quota_usage WHERE day < ?");
 
   // Drop stale buckets the first time any read or write sees a new day — bounds
@@ -250,6 +272,9 @@ export function createQuotaStore(dbPath: string): QuotaStore {
 
   const refundTxn = db.transaction(
     (subject: string, day: string, kind: QuotaKind, includeTotal: boolean) => {
+      if (!includeTotal && markRefundStmt.run(subject, day).changes === 0) {
+        return;
+      }
       decrementStmt.run(subject, day, kind);
       if (includeTotal) decrementStmt.run(TOTAL_SUBJECT, day, kind);
     },

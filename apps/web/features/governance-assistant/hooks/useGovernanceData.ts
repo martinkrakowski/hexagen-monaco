@@ -91,10 +91,15 @@ export function useGovernanceData(
           }),
         ]);
 
+        // A refused suggestion request (daily limit, or no counter) still leaves
+        // the violations and status, which call no model.
+        const refused =
+          suggestionsRes.status === 429 || suggestionsRes.status === 503;
+
         // Check for non-OK responses
         const responses = [
           { res: violationsRes, name: "violations" },
-          { res: suggestionsRes, name: "suggestions" },
+          ...(refused ? [] : [{ res: suggestionsRes, name: "suggestions" }]),
           { res: statusRes, name: "status" },
         ];
 
