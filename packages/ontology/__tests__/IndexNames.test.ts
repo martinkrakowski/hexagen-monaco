@@ -155,9 +155,22 @@ describe("long link index names", () => {
     const [bounded] = emittedIndexNames(doc([entity("a", [at64])]));
     expect(bounded).toHaveLength(63);
     expect(bounded).not.toBe(`a_tenant_id_${at64}_key`);
-    // The migration leaves the constraint unnamed.
-    expect(migrationSql(doc([]), doc([entity("a", [at64])]))).toContain(
-      `  UNIQUE ("tenant_id", "${at64}")`,
+    expect(
+      createdIndexNames(migrationSql(doc([]), doc([entity("a", [at64])]))),
+    ).toEqual([bounded]);
+  });
+
+  it("lists an entity index's columns in the same order on both routes", () => {
+    const keyed = doc([entity("a", ["code", "id"])]);
+    const schema = emit(keyed);
+    if (!schema.success) throw schema.error;
+    expect(
+      schema.value.find((file) => file.path === "schema.ts")!.content,
+    ).toContain(
+      'uniqueIndex("a_tenant_id_code_id_key").on(table.tenant_id, table.code, table.id),',
+    );
+    expect(migrationSql(doc([]), keyed)).toContain(
+      'CREATE UNIQUE INDEX "a_tenant_id_code_id_key" ON "a" ("tenant_id", "code", "id");',
     );
   });
 
@@ -278,9 +291,30 @@ describe("unique index name clashes", () => {
     ).toBe("DUPLICATE_NAME");
   });
 
-  it("the migration accepts two unnamed constraints that would share a name", () => {
-    // PostgreSQL picks a free name for an unnamed constraint.
-    expect(diff(doc([]), doc(twins)).success).toBe(true);
+  it("the migration refuses two new entity indexes with one name", () => {
+    expect(errorCode(diff(doc([]), doc(twins)))).toBe("DUPLICATE_NAME");
+  });
+
+  it("the migration refuses a new entity index named as an existing one", () => {
+    expect(errorCode(diff(doc([twins[0]!]), doc(twins)))).toBe(
+      "DUPLICATE_NAME",
+    );
+  });
+
+  it("the migration refuses a new entity index named as an existing table", () => {
+    expect(
+      errorCode(diff(doc([namedAsIndex]), doc([namedAsIndex, keyed]))),
+    ).toBe("DUPLICATE_NAME");
+  });
+
+  // An older migration left identity constraints unnamed, so PostgreSQL chose
+  // free names and such documents exist in databases.
+  it("the migration accepts names two existing entities already share", () => {
     expect(diff(doc(twins), doc(twins)).success).toBe(true);
+    expect(diff(doc(twins), doc([...twins, entity("z", ["x"])])).success).toBe(
+      true,
+    );
+    const both = [keyed, namedAsIndex];
+    expect(diff(doc(both), doc([...both, entity("z")])).success).toBe(true);
   });
 });

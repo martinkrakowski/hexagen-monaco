@@ -26,6 +26,10 @@ Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5
 
 **`hexagen sync --check` also covers the generated ontology files.** With the `ontology` key, a missing or changed file exits 1 and is listed, and an ontology that cannot be read or does not validate exits 1 with its reason. The JSON line gains the key `ontology` (`null` without the manifest key); these files are never counted in `pending` or `files`.
 
+**Ontology output: `rls.sql` can run any number of times.** It is one transaction that drops and recreates the policies it creates. Run it after every push or migration, before the application uses the database; `hexagen ontology generate` prints this after writing.
+
+**Ontology migrations: identity keys get a unique index.** A table created by a new migration has the index `schema.ts` declares, with the same name and columns, in place of a unique constraint; an existing table keeps its constraint. `ON CONFLICT (columns)` works with both. `ON CONFLICT ON CONSTRAINT <name>` does not work on a new table.
+
 Web app: a project can be saved as a copy.
 
 Sync no longer writes a port or adapter stub that exports the same name as a file it writes for a cross-context relation (`rest-controller`, `external-service-client`, `message-publisher`, `event-listener`). Before, the barrel of such a generated project did not compile. The relation's file, with its operations or events, is the one written. In a project generated earlier, sync deletes neither file: it warns and names both, and you remove the older one.

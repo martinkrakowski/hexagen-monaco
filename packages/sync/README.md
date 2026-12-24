@@ -104,6 +104,21 @@ npx hexagen ontology generate             # write schema.ts, contracts.ts and rl
 - `hexagen sync` does not generate these files; `hexagen sync --check` checks
   them (below).
 
+Applying the policies:
+
+- The policies are complete only after `rls.sql` has run. Run it directly after
+  every `drizzle-kit push` and every migration, in the same step and before the
+  application uses the database.
+- `rls.sql` can run any number of times. It is one transaction of its own, so
+  run it outside any other. It replaces the policies it creates and leaves other
+  policies in place. With psql, use `psql -v ON_ERROR_STOP=1 -f rls.sql`, so
+  that a script notices an error.
+- A push drops policies that `schema.ts` does not declare, your own too. For a
+  database with data in it, use `drizzle-kit generate` and `migrate`.
+- drizzle-kit does not set `FORCE ROW LEVEL SECURITY`; `rls.sql` does, which
+  makes the policies hold for the table's owner too. A superuser and a role with
+  `BYPASSRLS` are never held by policies.
+
 Exit codes: `0` done, `1` an existing file was refused, `2` could not run (no
 `ontology` key, a refused path, a file over its limit, a file that failed the
 check after its write, or an ontology that does not validate, whose message

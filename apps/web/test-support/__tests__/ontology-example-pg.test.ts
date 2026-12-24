@@ -233,4 +233,21 @@ describe("the example ontology applied to Postgres", () => {
       }
     },
   );
+
+  it("runs rls.sql again and keeps a policy of the user's own", async () => {
+    const script = readFileSync(join(EXAMPLE, "generated/rls.sql"), "utf8");
+    await database.pool.query(
+      "CREATE POLICY own_rule ON customer FOR SELECT USING (false)",
+    );
+    await database.pool.query(script);
+    await database.pool.query(script);
+    const listed = await database.pool.query<{ policyname: string }>(
+      "SELECT policyname FROM pg_policies WHERE tablename = 'customer' ORDER BY policyname",
+    );
+    expect(listed.rows.map((row) => row.policyname)).toEqual([
+      "customer_role_read",
+      "customer_tenant_isolation",
+      "own_rule",
+    ]);
+  });
 });
