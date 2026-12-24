@@ -104,6 +104,34 @@ npx hexagen ontology generate             # write schema.ts, contracts.ts and rl
 - `hexagen sync` does not generate these files; `hexagen sync --check` checks
   them (below).
 
+Links within one tenant:
+
+- Every entity table has `tenant_ref`, the row's `tenant_id` and `id` in one
+  value, under a unique constraint. Every link column `<column>` has
+  `<column>_ref`, built the same way, with a foreign key to `tenant_ref`.
+  PostgreSQL computes and stores both and refuses a link to another tenant's
+  row, also for the table's owner and before `rls.sql` has run. The foreign key
+  on the link column itself stays.
+- A declared `id` is of type uuid, string or boolean; without one it is a
+  generated uuid. A number or enum `id` is refused.
+- `tenant_ref` and every `<column>_ref` are reserved names.
+- Never write these columns. A select returns them as `string | null`, and
+  PostgreSQL refuses a whole selected row written back with `update().set(row)`
+  or `onConflictDoUpdate({ set: row })` (error 428C9), which the types do not
+  catch. Leave them out of what you write. `contracts.ts` does not list them.
+- On the key to `tenant_ref`, `SET NULL`, `SET DEFAULT` and every `ON UPDATE`
+  action are not possible.
+- The cost is one more stored value and foreign-key check for each link, and one
+  stored, uniquely indexed value for each entity row.
+- Writes are slower for the same reason. Adding a link to an existing table
+  rewrites that table under an `ACCESS EXCLUSIVE` lock: until the migration
+  commits, nothing can read or write it, and nothing can write the table the
+  link points to. Plan it for a quiet time on a large table.
+- No upgrade is written for a database made by an earlier state of the
+  generator: do not run `drizzle-kit push` on it. A new migration that adds or
+  removes a link fails with error 42703. A migration that adds an entity or a
+  field applies.
+
 Applying the policies:
 
 - The policies are complete only after `rls.sql` has run. Run it directly after
