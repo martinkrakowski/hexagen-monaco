@@ -15,6 +15,7 @@
 import {
   planPostgresRlsPolicies,
   renderPostgresRlsScript,
+  type PostgresRlsTable,
 } from "./PostgresRlsPolicies.js";
 import { linkTableFor } from "./LinkTables.js";
 import { uniqueIndexName } from "./UniqueIndexNames.js";
@@ -669,7 +670,10 @@ function referenceColumn(
   return `  ${column}: text("${column}")${constraint}.generatedAlwaysAs(${sqlTag}\`${referenceExpression(source)}\`),`;
 }
 
-function renderSchema(plans: readonly TablePlan[]): string {
+function renderSchema(
+  plans: readonly TablePlan[],
+  rlsTables: readonly PostgresRlsTable[],
+): string {
   const usedImports = new Set<string>(["pgTable", "text", "uuid"]);
   // An entity's table variable may have the name of an import, or of the
   // parameter of the table callback. camelCase never yields a `_`.
@@ -682,6 +686,29 @@ function renderSchema(plans: readonly TablePlan[]): string {
   const sqlTag = taken.has("sql") ? "sql_" : "sql";
   const foreignKeyName = taken.has("foreignKey") ? "foreignKey_" : "foreignKey";
   const self = taken.has("table") ? "self_" : "table";
+  const policyName = taken.has("pgPolicy") ? "pgPolicy_" : "pgPolicy";
+  // The policies of rls.sql, from the same plan. rls.sql is the source of the
+  // whole policy; run it after every push.
+  const policyLines = (tableId: string): string[] => {
+    const table = rlsTables.find((planned) => planned.tableId === tableId);
+    if (table === undefined) {
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "ontology",
+        `table "${tableId}" has no planned row-level policies`,
+      );
+    }
+    usedImports.add("pgPolicy");
+    const condition = (text: string) =>
+      `${sqlTag}.raw(${tsStringLiteral(text)})`;
+    return table.policies.map((policy) => {
+      const withCheck =
+        policy.withCheck === undefined
+          ? ""
+          : `, withCheck: ${condition(policy.withCheck)}`;
+      return `  ${policyName}(${tsStringLiteral(policy.name)}, { as: ${tsStringLiteral(policy.as)}, for: ${tsStringLiteral(policy.for)}, using: ${condition(policy.using)}${withCheck} }),`;
+    });
+  };
   const referenceKey = (
     tableId: string,
     column: string,
@@ -764,11 +791,12 @@ function renderSchema(plans: readonly TablePlan[]): string {
     if (indexLines.length > 0) usedImports.add("uniqueIndex");
     const head = `export const ${plan.tsName} = pgTable("${plan.tableId}", {`;
     const body = lines.join("\n");
-    const extras = [...indexLines, ...keyLines];
+    const columnExtras = [...indexLines, ...keyLines];
+    // No parameter where nothing reads it, for `noUnusedParameters`.
+    const parameter = columnExtras.length > 0 ? self : "";
+    const extras = [...columnExtras, ...policyLines(plan.tableId)];
     tableBlocks.push(
-      extras.length > 0
-        ? `${head}\n${body}\n}, (${self}) => [\n${extras.join("\n")}\n]);`
-        : `${head}\n${body}\n});`,
+      `${head}\n${body}\n}, (${parameter}) => [\n${extras.join("\n")}\n]);`,
     );
   }
 
@@ -792,6 +820,7 @@ function renderSchema(plans: readonly TablePlan[]): string {
           `  uniqueIndex("${junction.indexName}").on(${self}.tenant_id, ${self}.${junction.fromColumn}, ${self}.${junction.toColumn}),\n` +
           `${referenceKey(junction.junctionId, junction.fromColumn, fromTarget)}\n` +
           `${referenceKey(junction.junctionId, junction.toColumn, toTarget)}\n` +
+          `${policyLines(junction.junctionId).join("\n")}\n` +
           `]);`,
       );
     }
@@ -802,17 +831,22 @@ function renderSchema(plans: readonly TablePlan[]): string {
     "doublePrecision",
     "foreignKey",
     "pgEnum",
+    "pgPolicy",
     "pgTable",
     "text",
     "uniqueIndex",
     "uuid",
   ]
     .filter((name) => usedImports.has(name))
-    .map((name) =>
-      name === "foreignKey" && foreignKeyName !== name
-        ? `${name} as ${foreignKeyName}`
-        : name,
-    );
+    .map((name) => {
+      const alias =
+        name === "foreignKey"
+          ? foreignKeyName
+          : name === "pgPolicy"
+            ? policyName
+            : name;
+      return alias === name ? name : `${name} as ${alias}`;
+    });
   const sqlImport =
     plans.length === 0
       ? ""
@@ -1085,7 +1119,7 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
     // 8. Deterministic emission, sorted by path.
     const schemaFile: EmittedFile = {
       path: "schema.ts",
-      content: renderSchema(plans),
+      content: renderSchema(plans, rlsResult.value),
     };
     const contractsFile: EmittedFile = {
       path: "contracts.ts",

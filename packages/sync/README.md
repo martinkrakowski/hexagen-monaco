@@ -131,27 +131,33 @@ Links within one tenant:
   generator: do not run `drizzle-kit push` on it. A new migration that adds or
   removes a link fails with error 42703. A migration that adds an entity or a
   field applies.
+  On a schema of an earlier state plus `rls.sql`, the next migration from
+  `drizzle-kit generate` fails with error 42710, because the policy already
+  exists.
 
 Applying the policies:
 
 - The policies are complete only after `rls.sql` has run. Run it directly after
   every `drizzle-kit push` and every migration, in the same step and before the
   application uses the database.
+- Run it after every change of the ontology, also one that changes no table,
+  such as of a role.
+- Connect the application as a role that does not own the tables.
+- `schema.ts` declares the same policies. It is not a substitute for `rls.sql`,
+  which holds their conditions and sets `FORCE ROW LEVEL SECURITY`.
 - `rls.sql` can run any number of times. It is one transaction of its own, so
   run it outside any other. It replaces the policies it creates and leaves other
   policies in place. With psql, use `psql -v ON_ERROR_STOP=1 -f rls.sql`, so
   that a script notices an error.
-- A push drops policies that `schema.ts` does not declare and switches
-  row-level security off; `rls.sql` restores both for the generated policies.
-  Your own policies are dropped too.
+- Do not run `drizzle-kit push` on a database with policies of your own that
+  `schema.ts` does not declare.
 - For a database with data in it, use `drizzle-kit generate` and `migrate`.
 - When a driver sends `rls.sql` and it fails, the connection stays in the
   aborted transaction until `ROLLBACK`, which matters for a pooled client.
 - `rls.sql` does not touch tables that left the ontology; their policies stay
   as they were.
-- drizzle-kit does not set `FORCE ROW LEVEL SECURITY`; `rls.sql` does, which
-  makes the policies hold for the table's owner too. A superuser and a role with
-  `BYPASSRLS` are never held by policies.
+- `FORCE ROW LEVEL SECURITY` makes the policies hold for the table's owner too.
+  A superuser and a role with `BYPASSRLS` are never held by policies.
 
 Exit codes: `0` done, `1` an existing file was refused, `2` could not run (no
 `ontology` key, a refused path, a file over its limit, a file that failed the
