@@ -1,6 +1,10 @@
-import { describe, it } from "vitest";
+import { afterEach, describe, it, vi } from "vitest";
 import assert from "node:assert";
-import { createQuotaStore, DEFAULT_USER_LIMITS } from "../quota-store";
+import {
+  createQuotaStore,
+  DEFAULT_USER_LIMITS,
+  quotaDbPath,
+} from "../quota-store";
 
 describe("quota-store", () => {
   it("counts a request and reports remaining", () => {
@@ -117,6 +121,30 @@ describe("quota-store", () => {
     assert.strictEqual(snap.scan.used, 1);
     assert.strictEqual(snap.scan.limit, DEFAULT_USER_LIMITS.scan);
     assert.strictEqual(snap.scan.remaining, DEFAULT_USER_LIMITS.scan - 1);
+    store.close();
+  });
+});
+
+describe("quotaDbPath", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["", "  "])("treats QUOTA_DB_PATH=%j as unset", (value) => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("QUOTA_DB_PATH", value);
+    assert.strictEqual(quotaDbPath(), "/data/quota.db");
+  });
+});
+
+describe("refund", () => {
+  it("gives a counted request back, never below zero", () => {
+    const store = createQuotaStore(":memory:");
+    store.consume("a", "generation");
+    store.consume("b", "generation");
+    store.refund("a", "generation", { includeTotal: false });
+    store.refund("a", "generation", { includeTotal: true });
+    assert.strictEqual(store.peek("a", "generation").used, 0);
+    assert.strictEqual(store.peek("b", "generation").used, 1);
+    assert.strictEqual(store.peek("total", "generation").used, 1);
     store.close();
   });
 });
