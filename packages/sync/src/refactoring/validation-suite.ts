@@ -16,10 +16,28 @@ export interface ValidationResult {
   errors: string[];
 }
 
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+/** Per output stream. `yarn test` can print more than Node's 1 MiB default. */
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+function runYarn(
+  script: "build" | "typecheck" | "lint:arch" | "test",
+  cwd: string,
+  timeout: number,
+) {
+  // On Windows `yarn` is a `.cmd` shim, which only a shell can start. The
+  // command is then one of the constants above, so no outside value reaches it.
+  const shell = process.platform === "win32";
+  return execFileAsync(
+    shell ? `yarn ${script}` : "yarn",
+    shell ? [] : [script],
+    { cwd, timeout, maxBuffer: MAX_OUTPUT_BYTES, shell },
+  );
+}
 
 async function validate(
   workspaceRoot: string,
@@ -36,10 +54,7 @@ async function validate(
 
   if (config.runBuild) {
     try {
-      await execAsync("yarn build", {
-        cwd: workspaceRoot,
-        timeout: 120_000,
-      });
+      await runYarn("build", workspaceRoot, 120_000);
     } catch (error) {
       result.buildPassed = false;
       result.valid = false;
@@ -49,10 +64,7 @@ async function validate(
 
   if (config.runTypecheck) {
     try {
-      await execAsync("yarn typecheck", {
-        cwd: workspaceRoot,
-        timeout: 120_000,
-      });
+      await runYarn("typecheck", workspaceRoot, 120_000);
     } catch (error) {
       result.typecheckPassed = false;
       result.valid = false;
@@ -62,10 +74,7 @@ async function validate(
 
   if (config.runArchLint) {
     try {
-      await execAsync("yarn lint:arch", {
-        cwd: workspaceRoot,
-        timeout: 60_000,
-      });
+      await runYarn("lint:arch", workspaceRoot, 60_000);
     } catch (error) {
       result.archLintPassed = false;
       result.valid = false;
@@ -75,10 +84,7 @@ async function validate(
 
   if (config.runTests) {
     try {
-      await execAsync("yarn test", {
-        cwd: workspaceRoot,
-        timeout: 300_000,
-      });
+      await runYarn("test", workspaceRoot, 300_000);
     } catch (error) {
       result.testsPassed = false;
       result.valid = false;

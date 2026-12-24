@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ArchitectureGraph } from "@hexagen/visualization";
 import type { LinterReport } from "@hexagen/governance";
@@ -14,7 +14,10 @@ import type {
 } from "../../application/ports/out/scaffolding.port.js";
 import { readManifestDocument } from "./manifest-io.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+/** Per output stream. A workspace lint can print more than Node's 1 MiB default. */
+const MAX_LINT_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 function toKebabCase(input: string): string {
   return input
@@ -121,10 +124,20 @@ export class SyncEngineAdapter
       let errors: string[] = [];
 
       try {
-        await execAsync("yarn lint:arch", {
-          cwd: this.workspaceRoot,
-          timeout: 30_000,
-        });
+        // The workspace's own `lint:arch` script decides what runs. On Windows
+        // `yarn` is a `.cmd` shim, which only a shell can start; the command
+        // is then this constant, so no outside value reaches the shell.
+        const shell = process.platform === "win32";
+        await execFileAsync(
+          shell ? "yarn lint:arch" : "yarn",
+          shell ? [] : ["lint:arch"],
+          {
+            cwd: this.workspaceRoot,
+            timeout: 30_000,
+            maxBuffer: MAX_LINT_OUTPUT_BYTES,
+            shell,
+          },
+        );
       } catch (error) {
         valid = false;
         const err = error as Error & {
