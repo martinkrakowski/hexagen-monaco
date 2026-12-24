@@ -12,11 +12,27 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Templates: emitted projects build with the default answers. `LANGGRAPH_CHECKPOINTER` accepts `memory` or the backend chosen at install. Projects already generated keep their files.
+
+Templates: resuming a paused LangGraph agent now continues from the pause instead of starting a new run, and a thread that is not paused is refused. Projects already generated keep their files; to re-apply, run `hexagen add langgraph --force`.
+
+Web app: projects shared with you are listed under “Shared with me” on the projects page. Open one to edit it when you were given edit access; with view access it shows the name and manifest.
+
+Templates: the emitted LLM adapter resolves its imports and exports the `llmClient` that the LangGraph example nodes call. Projects already generated keep their files; to re-apply, run `hexagen add llm-adapter langgraph --force` (add `llm-adapter-bedrock` if installed).
+
+Web app: share a project from the project list or the project header. Give a person, an organisation or a team view or edit access by handle, and stop sharing again.
+
+Web app: at most two project scans run at the same time (`SCAN_MAX_CONCURRENT`). A scan that finds no free place is refused with a request to try again in a minute, and does not count against the daily limit.
+
+Web app: a project scan that is stopped at its time or output limit now ends with everything it started.
+
 Web app: a repository scan whose result cannot be read now ends in an error, as an upload scan does.
 
 Web app: building a project is now limited per account and UTC day: 50 generations and 10 exports (ZIP or GitHub), with a limit for all accounts together and 10 requests a minute. Each daily number is a setting (`QUOTA_USER_PROJECT`, `QUOTA_USER_EXPORT`, `QUOTA_GLOBAL_PROJECT`, `QUOTA_GLOBAL_EXPORT`; 0 closes the kind). These routes now check the signed-in account themselves. The file view keeps its files when a request fails and shows the server's message.
 
 The checks after `hexagen arch refactor rename-entity`, `rename-port` and `rename-use-case` (build, typecheck, `lint:arch`) now start `yarn` with an argument list, without a shell except on Windows. A check that prints more than 1 MiB is no longer reported as failed for that reason; the limit is now 16 MiB per output stream. On Linux and macOS, when `yarn` is not on `PATH`, the error now reads `spawn yarn ENOENT`.
+
+Web app: organisation settings, under Account. Create organisations, manage members and invitations, leave, and delete an empty organisation.
 
 Web app: architecture changes can be proposed, accepted and undone on a saved project. Off by default (`ARCHITECTURE_CHANGES=on` turns it on).
 
@@ -29,6 +45,20 @@ Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5
 **New: `hexagen ontology generate`, with an optional manifest key `ontology: { source, out_dir }`.** The command reads the domain ontology at `source` and writes the generated Drizzle schema, Zod contracts and row-level security policies into `out_dir`. `--dry-run` lists the files and writes nothing. A file in `out_dir` that does not carry the generated comment is never replaced without `--force`, and no file is deleted. `hexagen sync` does not generate these files. Without the key the generated files and exit codes are unchanged. A project that adds the key needs this version or later of both packages: older versions refuse a manifest with a key they do not know.
 
 **`hexagen sync --check` also covers the generated ontology files.** With the `ontology` key, a missing or changed file exits 1 and is listed, and an ontology that cannot be read or does not validate exits 1 with its reason. The JSON line gains the key `ontology` (`null` without the manifest key); these files are never counted in `pending` or `files`.
+
+**Ontology output: `rls.sql` can run any number of times.** It is one transaction that drops and recreates the policies it creates. Run it after every push or migration, before the application uses the database; `hexagen ontology generate` prints this after writing.
+
+**Ontology output: links stay within one tenant.** Every entity table gets `tenant_ref` with a unique constraint, and every link column gets `<column>_ref` with a foreign key to it. PostgreSQL computes these columns: never write them. A whole selected row written back with `update().set(row)` or `onConflictDoUpdate({ set: row })` is refused (error 428C9). A declared `id` of type number or enum is refused, and `tenant_ref` and `<column>_ref` are reserved names. `SET NULL` and `ON UPDATE` actions are not possible on the new key. Each row stores one more value per link, and each entity row one for itself. Adding a link to an existing table rewrites it under an `ACCESS EXCLUSIVE` lock, so plan that for a quiet time.
+
+**Ontology output: `schema.ts` declares the row-level policies.** `rls.sql` is still required after every change of the ontology. Run it after every push or migration, before the application uses the database.
+
+**Ontology output: names fit PostgreSQL.** A foreign key name over 63 bytes is shortened in `schema.ts` and in the migration, and an enum type name over 63 bytes in `schema.ts`, so that PostgreSQL stores each name as written. A database that holds a cut name needs a one-time rename; see the sync README.
+
+**New: `hexagen ontology push`.** It applies the generated schema and the policies of `rls.sql` to a database in one transaction and commits only when the check of the database passes. Without `--apply` it prints the plan and changes nothing. It refuses data loss, `TRUNCATE` and every statement of a kind it does not list, asks no question, and takes the database address from the environment only. It uses the `drizzle-kit`, `drizzle-orm` and `pg` of the project.
+
+**Ontology output: a check of the database.** `generate` also writes `verify.ts`. Its `assertDatabaseReady` compares a database with the generated schema and `rls.sql` through the system catalogs, and throws with the table and object that differ. An application has to call it before it answers requests.
+
+**Ontology migrations: identity keys get a unique index.** A table created by a new migration has the index `schema.ts` declares, with the same name and columns, in place of a unique constraint. A migration leaves the constraint of an existing table in place; a push replaces it with the index. `ON CONFLICT (columns)` works with both. `ON CONFLICT ON CONSTRAINT <name>` does not work on a new table.
 
 Web app: a project can be saved as a copy.
 
@@ -45,6 +75,8 @@ Exit codes and the keys of the JSON line are unchanged. A project that passes wi
 **New opt-in rule: `npm-package-in-application`.** With `application_packages.enforce: true` in `linter-config.yaml`, an npm package imported in an `application/` layer is a violation unless `application_package_allowlist` grants it to that context. The list has the shape of `domain_package_allowlist`. A wrong type or an unknown key inside the two new keys is a config error (exit 2). The rule is off by default, and while it is off every project's `Assumptions:` line counts one more opt-in rule off than before, also under `assumptions.rulesOff`.
 
 **New opt-in rule: `dom-global-in-domain`.** With `domain_globals.enforce: true`, a browser global such as `window`, `document` or `localStorage` used as a value in a `domain/` layer is a violation. A wrong type or an unknown key inside `domain_globals` is a config error (exit 2). It is off by default and adds one more to the count of opt-in rules off.
+
+**New opt-in rule: `source-outside-layers`.** With `source_outside_layers.enforce: true`, a source file directly under a context's `src/` is a violation unless it is `index.ts`, `server.ts`, `client.ts` or `cli.ts`, or `source_outside_layers_allowlist` names it. A wrong type, an unknown key or a value over its limit inside these two keys is a config error (exit 2). It is off by default and adds one more to the count of opt-in rules off.
 
 `hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings. `hexagen report` runs the same linter, so its "Drift vs baseline" section is filled in. The linter step of `hexagen report` now stops after 60 s (it was 120 s); `ARCH_LINTER_TIMEOUT_MS` changes it.
 

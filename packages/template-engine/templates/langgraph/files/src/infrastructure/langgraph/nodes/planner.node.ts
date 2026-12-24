@@ -26,7 +26,7 @@ export async function plannerNode(
   const response = await llmClient.call(state.input, {
     systemPrompt: PLANNER_SYSTEM_PROMPT,
   });
-  if (!response.ok) {
+  if (!response.success) {
     return {
       errorMessage: `planner failed: ${response.error.message}`,
       steps: [`planner:error:${response.error.kind}`],

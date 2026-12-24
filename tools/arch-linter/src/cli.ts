@@ -83,6 +83,7 @@ import {
 import type { BaselineEntry, ViolationRecord } from "./ratchet-baseline.js";
 import { checkDomGlobals } from "./dom-global-violation.js";
 import { checkInPortUnknown } from "./in-port-unknown-violation.js";
+import { checkSourceOutsideLayers } from "./source-outside-layers-violation.js";
 import {
   DEFAULT_BASELINE_RELATIVE_PATH,
   mergeSuppressionMetadata,
@@ -482,6 +483,10 @@ const ENFORCE_APPLICATION_PACKAGES =
 
 /** Opt-in, same shape: see `domain_globals` in LinterConfig. */
 const ENFORCE_DOMAIN_GLOBALS = linterConfig.domain_globals?.enforce === true;
+
+/** Opt-in, same shape: see `source_outside_layers` in LinterConfig. */
+const ENFORCE_SOURCE_LAYERS =
+  linterConfig.source_outside_layers?.enforce === true;
 
 const layoutLoad = await loadLayoutConfig(LAYOUT_PATH, readUtf8);
 let layout: LayoutConfig | undefined;
@@ -923,6 +928,28 @@ function checkArchitecturalIntegrity(): {
       if (isTestDbl) return;
 
       const ctxLayers = layout?.contexts?.[moduleName]?.layers;
+
+      // About where the file is, not what it imports.
+      const outside = ENFORCE_SOURCE_LAYERS
+        ? checkSourceOutsideLayers({
+            filePath,
+            contextRoot: modulePath,
+            contextName: moduleName,
+            allowlist: linterConfig.source_outside_layers_allowlist,
+            layerDirs: ctxLayers,
+          })
+        : null;
+      if (outside) {
+        errors.push(
+          record(
+            outside.rule,
+            filePath,
+            "",
+            `Layout Violation in [${moduleName}]:\n  File: ${path.relative(ROOT_DIR, filePath)}\n  ${outside.detail}`,
+          ),
+        );
+      }
+
       const fileLayer = ctxLayers
         ? resolveFileHexagonalLayer(filePath, {
             contextRootAbs: modulePath,
@@ -1775,6 +1802,7 @@ async function reportAndExit(
       (ENFORCE_APPLICATION_PACKAGES ? " and application" : "") +
       "), subpath conventions, server markers, required communication, in-port unknown check" +
       (ENFORCE_DOMAIN_GLOBALS ? ", browser globals in domain" : "") +
+      (ENFORCE_SOURCE_LAYERS ? ", source files outside the layers" : "") +
       (ENFORCE_CONTEXT_DECLARATIONS
         ? ", context-declaration accuracy (declared ports/adapters name an exported symbol)."
         : "."),

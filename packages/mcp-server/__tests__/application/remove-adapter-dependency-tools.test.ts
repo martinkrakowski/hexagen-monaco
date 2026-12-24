@@ -1233,34 +1233,41 @@ describe("removal dry-run against a real manifest", () => {
   it("dry-run refuses when manifest file cannot be read for all three removal tools", async () => {
     await withDryRunWorkspace(null, async (workspaceRoot) => {
       const adapter = new ManifestWriteAdapter(workspaceRoot);
+      // Makes the first check the last to answer, so that a case started
+      // before it is awaited would reject with nothing listening.
+      const validate = adapter.validateRemoveAdapter.bind(adapter);
+      adapter.validateRemoveAdapter = async (command) => {
+        await new Promise((done) => setTimeout(done, 50));
+        return validate(command);
+      };
       const tm = new InMemoryTransactionManager();
       const cases = [
-        new RemoveAdapterToolUseCase(tm, adapter).execute({
-          context_name: "billing",
-          adapter_name: "PaymentAdapter",
-          port_name: "PaymentPort",
-          dry_run: true,
-        }),
-        new RemoveDependencyToolUseCase(tm, adapter).execute({
-          source_module: "billing",
-          target_module: "shipping",
-          dry_run: true,
-        }),
-        new RemovePortToolUseCase(tm, adapter).execute({
-          context_name: "billing",
-          port_name: "PaymentPort",
-          direction: "outbound",
-          dry_run: true,
-        }),
+        () =>
+          new RemoveAdapterToolUseCase(tm, adapter).execute({
+            context_name: "billing",
+            adapter_name: "PaymentAdapter",
+            port_name: "PaymentPort",
+            dry_run: true,
+          }),
+        () =>
+          new RemoveDependencyToolUseCase(tm, adapter).execute({
+            source_module: "billing",
+            target_module: "shipping",
+            dry_run: true,
+          }),
+        () =>
+          new RemovePortToolUseCase(tm, adapter).execute({
+            context_name: "billing",
+            port_name: "PaymentPort",
+            direction: "outbound",
+            dry_run: true,
+          }),
       ];
       for (const [index, run] of cases.entries()) {
-        await assert.rejects(
-          () => run,
-          (error: unknown) => {
-            assert.match(msg(error), /ENOENT/, `case ${index}`);
-            return true;
-          },
-        );
+        await assert.rejects(run, (error: unknown) => {
+          assert.match(msg(error), /ENOENT/, `case ${index}`);
+          return true;
+        });
       }
     });
   });

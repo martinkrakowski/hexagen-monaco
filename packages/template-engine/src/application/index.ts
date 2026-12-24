@@ -4,6 +4,7 @@ export {
   MissingTemplateError,
   ConflictError,
 } from "./resolve-dependencies.js";
+export { InvalidAnswerError } from "./check-answer.js";
 export { AddTemplateUseCase } from "./use-cases/add-template.use-case.js";
 export { RemoveTemplateUseCase } from "./use-cases/remove-template.use-case.js";
 export { ValidateTemplatesUseCase } from "./use-cases/validate-templates.use-case.js";

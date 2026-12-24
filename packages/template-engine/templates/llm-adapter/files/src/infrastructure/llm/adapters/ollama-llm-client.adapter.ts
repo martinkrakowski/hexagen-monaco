@@ -11,7 +11,7 @@ import { withTimeout } from "../utils/timeout";
 import { callStructured } from "../utils/structured-output";
 import { parseIntSafe } from "../utils/parse-env";
 import { MODELS } from "../constants/models";
-import type { Result } from "../../../../shared/result";
+import type { Result } from "../../../shared/result";
 
 const BASE_URL = process.env.OLLAMA_BASE_URL ?? "http://localhost:11434";
 const DEFAULT_TIMEOUT = parseIntSafe(process.env.LLM_DEFAULT_TIMEOUT_MS, 30000, 1);

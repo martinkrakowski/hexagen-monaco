@@ -57,6 +57,8 @@ export interface AuthRepository {
    */
   setGithubLogin(userId: string, login: string): Promise<void>;
   getUserByGithubLogin(login: string): Promise<AdapterUser | null>;
+  /** The stored GitHub username of one user, or null. */
+  getGithubLogin(userId: string): Promise<string | null>;
   /**
    * P-U0b: when this user completed (or skipped — D-U4) onboarding.
    *
@@ -224,6 +226,13 @@ export function createAuthRepository(db: PlatformDb): AuthRepository {
         canonical,
       ]);
       return row ? toAdapterUser(row) : null;
+    },
+    async getGithubLogin(userId) {
+      const row = await db.get<{ github_login: string | null } | undefined>(
+        selectUser,
+        [userId],
+      );
+      return row?.github_login ?? null;
     },
     async getOnboardedAt(userId) {
       const row = await db.get<{ onboarded_at: string | null }>(

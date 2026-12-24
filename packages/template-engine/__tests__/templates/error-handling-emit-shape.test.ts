@@ -153,7 +153,7 @@ describe("error-handling template — emit shape", () => {
         "server/middleware/error-handler.ts",
       );
       assert.ok(handler.includes("strategy: rfc7807-problem-json"));
-      assert.ok(handler.includes('"false" === "true"'));
+      assert.ok(handler.includes('("false" as string) === "true"'));
       assert.ok(!handler.includes("{http_mapping}"));
       assert.ok(!handler.includes("{sentry}"));
       // Domain context must be spread BEFORE the authoritative RFC 7807 fields
@@ -207,7 +207,7 @@ describe("error-handling template — emit shape", () => {
         projectRoot,
         "server/middleware/error-handler.ts",
       );
-      assert.ok(handler.includes('"true" === "true"'));
+      assert.ok(handler.includes('("true" as string) === "true"'));
     });
   });
 

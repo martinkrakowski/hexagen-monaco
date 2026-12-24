@@ -2,6 +2,7 @@
 
 export * from "./audit-log-port.port.js";
 export * from "./key-metadata-store-port.port.js";
+export * from "./key-store-port.port.js";
 export * from "./provider-proxy-port.port.js";
 export * from "./revocation-store-port.port.js";
 export * from "./server-encryption-port.port.js";

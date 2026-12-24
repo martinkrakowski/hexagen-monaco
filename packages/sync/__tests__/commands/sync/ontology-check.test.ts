@@ -75,10 +75,12 @@ describe("checkOntologyOutput", () => {
     const before = await checkOntologyOutput(root, manifest);
     expect(before).toEqual({
       status: "drift",
-      files: ["contracts.ts", "rls.sql", "schema.ts"].map((name) => ({
-        path: `${OUT}/${name}`,
-        kind: "missing",
-      })),
+      files: ["contracts.ts", "rls.sql", "schema.ts", "verify.ts"].map(
+        (name) => ({
+          path: `${OUT}/${name}`,
+          kind: "missing",
+        }),
+      ),
       reason: null,
     });
     expect(describeOntologyCheck(before!)).toContain(

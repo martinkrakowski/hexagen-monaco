@@ -19,11 +19,12 @@ export const diffManifestTool: ToolDefinition = {
       },
     },
   },
-  handler: async (args, deps) => {
+  handler: async (args, deps, signal) => {
     const a = args as Record<string, unknown>;
     const result = await deps.diffManifestToolUseCase.execute({
       compare_source: a.compare_source as "git_head" | "file" | undefined,
       file_path: a.file_path as string | undefined,
+      signal,
     });
     if (result.success) {
       return {

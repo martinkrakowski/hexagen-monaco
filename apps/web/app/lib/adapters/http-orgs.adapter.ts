@@ -6,6 +6,10 @@ import type {
   SharedProjectGrant,
   Team,
 } from "../../../lib/platform";
+import type {
+  OrgInvite,
+  OrgMemberListing,
+} from "../../../lib/platform/orgs-store";
 import { fetchWithCsrf } from "../csrf-fetch";
 
 /**
@@ -55,6 +59,11 @@ export interface OrgInviteReceipt {
   githubLogin: string;
   role: OrgRole;
   expiresAt: string;
+}
+
+export interface OrgRoster {
+  members: OrgMemberListing[];
+  pendingInvites: Pick<OrgInvite, "githubLogin" | "role" | "expiresAt">[];
 }
 
 /**
@@ -226,6 +235,28 @@ export class HttpOrgsAdapter {
     );
     if (!result.success) return result;
     return { success: true, value: undefined };
+  }
+
+  async listMembers(
+    orgId: string,
+  ): Promise<Result<OrgRoster, OrgsGatewayError>> {
+    const result = await this.request(
+      `/api/orgs/${encodeURIComponent(orgId)}/members`,
+    );
+    if (!result.success) return result;
+    const members = asArray<OrgRoster["members"][number]>(
+      result.value,
+      "members",
+    );
+    if (!members) return { success: false, error: missingPayload("members") };
+    const pendingInvites = asArray<OrgRoster["pendingInvites"][number]>(
+      result.value,
+      "pendingInvites",
+    );
+    if (!pendingInvites) {
+      return { success: false, error: missingPayload("pendingInvites") };
+    }
+    return { success: true, value: { members, pendingInvites } };
   }
 
   /** 202 + invite, or 409 for a present member — see `OrgInviteReceipt`. */

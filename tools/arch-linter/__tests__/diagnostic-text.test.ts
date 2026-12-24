@@ -23,6 +23,7 @@ import {
   checkNpmPackageInApplication,
   checkNpmPackageInDomain,
 } from "../src/layer-purity-violation.js";
+import { checkSourceOutsideLayers } from "../src/source-outside-layers-violation.js";
 import { checkRequiredCommunication } from "../src/required-communication-violation.js";
 import {
   checkMissingMarker,
@@ -160,6 +161,13 @@ const MESSAGES: Record<string, string> = {
       moduleSpecifier: "zod/v4",
       contextName: "billing",
       scope: SCOPE,
+    }),
+  ).detail,
+  "source-outside-layers": required(
+    checkSourceOutsideLayers({
+      filePath: "/repo/packages/billing/src/helper.ts",
+      contextRoot: "/repo/packages/billing",
+      contextName: "billing",
     }),
   ).detail,
   "server-marker-unexpected": required(

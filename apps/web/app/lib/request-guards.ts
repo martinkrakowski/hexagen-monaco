@@ -252,13 +252,15 @@ export interface GuardMutationOptions {
   windowMs?: number;
   /** Rate-limit namespace so families do not share one budget. */
   keyPrefix?: string;
+  /** Who the limit is counted for, such as a user id; the client IP if unset. */
+  identifier?: string;
 }
 
 /**
  * Gate for state-changing API routes. Rejects cross-origin requests with 403,
- * then applies a fixed-window rate limit keyed by client IP (429). Returns a
- * ready-to-send {@link NextResponse} to short-circuit the handler, or `null`
- * when the request may proceed.
+ * then applies a fixed-window rate limit keyed by `identifier`, else by client
+ * IP (429). Returns a ready-to-send {@link NextResponse} to short-circuit the
+ * handler, or `null` when the request may proceed.
  *
  * Usage at the top of a POST handler:
  * ```ts
@@ -281,6 +283,7 @@ export function guardMutation(
     maxRequests = 20,
     windowMs = 60_000,
     keyPrefix = "mutation",
+    identifier,
   } = options;
   // Namespace the mutation family under its own key so it never shares a budget
   // with the IP-keyed manifest routes or the `chat:`/`extract:` limiters.
@@ -288,7 +291,7 @@ export function guardMutation(
     request,
     maxRequests,
     windowMs,
-    undefined,
+    identifier,
     keyPrefix,
   );
   if (!rate.allowed) {

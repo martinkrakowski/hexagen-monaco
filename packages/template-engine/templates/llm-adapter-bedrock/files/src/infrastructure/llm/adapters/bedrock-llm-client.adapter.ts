@@ -16,7 +16,7 @@ import { withRetry } from "../utils/retry";
 import { withTimeout } from "../utils/timeout";
 import { callStructured } from "../utils/structured-output";
 import { parseIntSafe } from "../utils/parse-env";
-import type { Result } from "../../../../shared/result";
+import type { Result } from "../../../shared/result";
 
 const DEFAULT_TIMEOUT = parseIntSafe(
   process.env.LLM_DEFAULT_TIMEOUT_MS,

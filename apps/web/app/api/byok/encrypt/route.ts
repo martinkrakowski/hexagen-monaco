@@ -1,6 +1,14 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth.js";
+import {
+  byokAnswer,
+  byokFailure,
+  byokThrown,
+  guardKeyChange,
+  MAX_KEY_BODY_BYTES,
+  readJsonObject,
+} from "@/lib/byok-http.js";
 import { getEncryptKeyUseCase } from "@/lib/byok-wire.js";
 import { isByokProvider } from "@hexagen/byok";
 
@@ -9,63 +17,55 @@ import { isByokProvider } from "@hexagen/byok";
 export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
-  const session = await getServerSession(authOptions);
-
-  if (!session || !session.user?.sub) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  let body: { apiKey?: string; provider?: string };
   try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON in request body" },
-      { status: 400 },
-    );
-  }
+    const session = await getServerSession(authOptions);
+    const userId = session?.user?.sub;
+    if (!userId) {
+      return byokAnswer({ error: "Unauthorized" }, 401);
+    }
 
-  if (!body.apiKey || typeof body.apiKey !== "string") {
-    return NextResponse.json(
-      { error: "'apiKey' is required and must be a string" },
-      { status: 400 },
-    );
-  }
+    const refused = guardKeyChange(request, userId);
+    if (refused) return refused;
 
-  if (!body.provider || !isByokProvider(body.provider)) {
-    return NextResponse.json(
+    const read = await readJsonObject(request, MAX_KEY_BODY_BYTES);
+    if (!read.ok) return read.response;
+    const { apiKey, provider } = read.body;
+
+    if (!apiKey || typeof apiKey !== "string") {
+      return byokAnswer(
+        { error: "'apiKey' is required and must be a string" },
+        400,
+      );
+    }
+
+    if (typeof provider !== "string" || !isByokProvider(provider)) {
+      return byokAnswer(
+        {
+          error:
+            "'provider' is required and must be one of: openai, anthropic, cohere",
+        },
+        400,
+      );
+    }
+
+    const result = await getEncryptKeyUseCase().execute({
+      apiKey,
+      provider,
+      userId,
+    });
+
+    if (!result.success) return byokFailure(result.error);
+
+    return byokAnswer(
       {
-        error:
-          "'provider' is required and must be one of: openai, anthropic, cohere",
+        provider: result.value.provider,
+        keyId: result.value.keyId,
+        lastFour: result.value.lastFour,
+        createdAt: result.value.createdAt,
       },
-      { status: 400 },
+      201,
     );
+  } catch (error) {
+    return byokThrown("save", error);
   }
-
-  const useCase = getEncryptKeyUseCase();
-  const result = await useCase.execute({
-    apiKey: body.apiKey,
-    provider: body.provider,
-    userId: session.user.sub,
-  });
-
-  if (!result.success) {
-    const status =
-      result.error.kind === "invalid_key_format"
-        ? 422
-        : result.error.kind === "encryption_failed"
-          ? 500
-          : 500;
-    return NextResponse.json({ error: result.error.message }, { status });
-  }
-
-  return NextResponse.json(
-    {
-      ciphertext: result.value.ciphertext,
-      provider: result.value.provider,
-      keyId: result.value.keyId,
-      createdAt: result.value.createdAt,
-    },
-    { status: 201 },
-  );
 }

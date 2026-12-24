@@ -17,6 +17,8 @@ export interface ProviderStreamProxyRequest {
   rawKey: string;
   provider: ByokProvider;
   payload: Record<string, unknown>;
+  /** The caller's; when it fires, the call to the provider ends. */
+  signal?: AbortSignal;
 }
 
 export interface ProviderProxyPort {
@@ -24,6 +26,10 @@ export interface ProviderProxyPort {
     request: ProviderProxyRequest,
   ): Promise<Result<ProviderProxyResponse, ByokError>>;
 
+  /**
+   * The stream holds the web chat's `chunk`, `error` and `done` events. `done`
+   * carries `cut` when the answer stopped at its limit or at a content filter.
+   */
   streamProxy(
     request: ProviderStreamProxyRequest,
   ): Promise<Result<ReadableStream<Uint8Array>, ByokError>>;

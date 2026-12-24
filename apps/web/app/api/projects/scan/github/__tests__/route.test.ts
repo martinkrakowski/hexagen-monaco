@@ -47,12 +47,16 @@ const execFileMock = vi.hoisted(() =>
   ),
 );
 
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  const mocked = { ...actual, execFile: execFileMock };
-  // Vitest reads a builtin's named exports off `default` as well.
-  return { ...mocked, default: mocked };
-});
+// The runner behind the callback shape of `execFile`, as the cases below use it.
+vi.mock("@/lib/project-scan/run-in-process-group", () => ({
+  runInProcessGroup: (file: string, args: string[], options: unknown) =>
+    new Promise((resolve, reject) => {
+      execFileMock(file, args, options, (error, stdout, stderr) => {
+        if (error) reject(error);
+        else resolve({ stdout, stderr });
+      });
+    }),
+}));
 
 vi.mock("@/lib/project-scan/clone", async (importOriginal) => {
   const actual =

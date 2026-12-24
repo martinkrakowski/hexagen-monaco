@@ -1,6 +1,8 @@
 export { LLMRouter } from "./router/llm-router";
 export type { CallType, LLMRouterOptions } from "./router/llm-router";
 
+export { llmClient } from "./client";
+
 export { registerProvider } from "./router/provider-registry";
 export type {
   ProviderModels,

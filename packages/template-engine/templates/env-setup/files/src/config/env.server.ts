@@ -11,7 +11,7 @@ import { z } from "zod";
 // Driven by the env-setup `strict_validation` answer: when true, a missing or
 // invalid var throws at startup; when false, it logs a warning and falls back
 // to schema defaults.
-const STRICT_ENV_VALIDATION = "{strict_validation}" === "true";
+const STRICT_ENV_VALIDATION = ("{strict_validation}" as string) === "true";
 
 const ServerEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),

@@ -103,6 +103,11 @@ layers:
       - MAX_DISCOVERY_FILES
       - MAX_DISCOVERY_SOURCE_BYTES
       - ParseSqlDdlOptions
+      - parseSqlDdl
+      - SqlDdlReading
+      - SqlDdlOmission
+      - SqlDdlOmissionKind
+      - SQL_DDL_OMISSION_KINDS
       - parseSqlDdlToSchemaSnapshot
       - planOntologyChange
       - serializeOntologyChangePlan
@@ -157,6 +162,7 @@ layers:
       - toEditorPreviewFiles
       - checkOntologyDiskDrift
       - OntologyDiskDriftOptions
+      - readSqlDdlFromNode
       - readSqlDdlSnapshotFromNode
       - ReadSqlDdlSnapshotOptions
 depends_on: []

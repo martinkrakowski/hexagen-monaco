@@ -20,7 +20,7 @@ import { createTestPgDb } from "../pg-test-db";
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const EXAMPLE = join(REPO_ROOT, "packages/ontology/__tests__/fixtures/example");
 const CLI = join(REPO_ROOT, "packages/sync/dist/cli.js");
-const GENERATED = ["contracts.ts", "rls.sql", "schema.ts"];
+const GENERATED = ["contracts.ts", "rls.sql", "schema.ts", "verify.ts"];
 
 const TENANT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const TENANT_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -233,4 +233,109 @@ describe("the example ontology applied to Postgres", () => {
       }
     },
   );
+
+  it("refuses a link to another tenant's row, also without row security", async () => {
+    // The pool's user is a superuser: no policy applies to it.
+    const other = await database.pool.query<{ id: string }>(
+      "SELECT id FROM customer WHERE tenant_id = $1",
+      [TENANT_B],
+    );
+    for (const table of ["project", "customer_project"]) {
+      await expect(
+        database.pool.query(
+          `UPDATE "${table}" SET customer_id = $1 WHERE tenant_id = $2`,
+          [other.rows[0]!.id, TENANT_A],
+        ),
+        table,
+      ).rejects.toMatchObject({
+        code: "23503",
+        constraint: `${table}_customer_id_ref_fk`,
+      });
+    }
+  });
+
+  it("runs rls.sql again and keeps a policy of the user's own", async () => {
+    const script = readFileSync(join(EXAMPLE, "generated/rls.sql"), "utf8");
+    await database.pool.query(
+      "CREATE POLICY own_rule ON customer FOR SELECT USING (false)",
+    );
+    await database.pool.query(script);
+    await database.pool.query(script);
+    const listed = await database.pool.query<{ policyname: string }>(
+      "SELECT policyname FROM pg_policies WHERE tablename = 'customer' ORDER BY policyname",
+    );
+    expect(listed.rows.map((row) => row.policyname)).toEqual([
+      "customer_role_read",
+      "customer_tenant_isolation",
+      "own_rule",
+    ]);
+    const secured = await database.pool.query<{ relname: string }>(
+      "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relrowsecurity AND relforcerowsecurity ORDER BY relname",
+    );
+    expect(secured.rows.map((row) => row.relname)).toEqual(tables);
+  });
+});
+
+describe("an ontology with one foreign key name on two tables", () => {
+  let database: Awaited<ReturnType<typeof createTestPgDb>>;
+
+  beforeAll(async () => {
+    database = await createTestPgDb({ empty: true });
+  });
+
+  afterAll(async () => {
+    await database?.drop();
+  });
+
+  it("is applied with both keys", async () => {
+    const decode = (entities: string[], links: [string, string][]) => {
+      const decoded = decodeOntologyFromNode(
+        {
+          schema_version: "1.0",
+          access: { roles: { owner: ["general"] } },
+          entities: entities.map((name) => ({
+            name,
+            bounded_context: "intake",
+            sensitivity_group: "general",
+            identity_keys: ["code"],
+            provenance: ["seed"],
+            properties: { code: { type: "string" } },
+          })),
+          links: links.map(([from, to], i) => ({
+            name: `L${i}`,
+            from,
+            to,
+            cardinality: "many_to_one",
+            join: { from_field: "code", to_field: "code" },
+          })),
+          kinetic_actions: [],
+        },
+        { knownBoundedContexts: new Set(["intake"]) },
+      );
+      if (!decoded.success) throw decoded.error;
+      return decoded.value;
+    };
+    // order.item_type_id and order_item.type_id give the same name.
+    const plan = diffOntologyMigrations(
+      decode([], []),
+      decode(
+        ["Order", "ItemType", "OrderItem", "Type"],
+        [
+          ["Order", "ItemType"],
+          ["OrderItem", "Type"],
+        ],
+      ),
+      { isProxy: types.isProxy },
+    );
+    if (!plan.success) throw plan.error;
+    await database.pool.query(plan.value.files[0]!.content);
+    const keys = await database.pool.query<{ on_table: string }>(
+      `SELECT conrelid::regclass::text AS on_table FROM pg_constraint
+       WHERE conname = 'order_item_type_id_ref_fk' ORDER BY 1`,
+    );
+    expect(keys.rows.map((row) => row.on_table)).toEqual([
+      '"order"',
+      "order_item",
+    ]);
+  });
 });

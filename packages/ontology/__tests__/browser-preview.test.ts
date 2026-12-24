@@ -416,6 +416,7 @@ describe("buildOntologyPreview with PostgresTargetEmitter", () => {
       "ontology.canonical.json",
       "rls.sql",
       "schema.ts",
+      "verify.ts",
     ]);
     const schema = preview.files.find((file) => file.path === "schema.ts");
     const contracts = preview.files.find(

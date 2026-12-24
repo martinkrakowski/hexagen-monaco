@@ -50,6 +50,9 @@
       "path": "../../packages/project-configuration"
     },
     {
+      "path": "../../packages/project-scan"
+    },
+    {
       "path": "../../packages/wizard-orchestration"
     },
     {

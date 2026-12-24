@@ -6,6 +6,7 @@ import type {
 } from "../../domain/index.js";
 import { isInstalled, mergeGeneratedFiles } from "../../domain/index.js";
 import { resolveDependencies } from "../resolve-dependencies.js";
+import { checkAnswer } from "../check-answer.js";
 import type { TemplateRegistryPort } from "../ports/template-registry.port.js";
 import type { QuestionEnginePort } from "../ports/question-engine.port.js";
 import type { FileEmitterPort } from "../ports/file-emitter.port.js";
@@ -25,6 +26,15 @@ export interface AddTemplateResult {
   skipped: string[];
   warnings: string[];
 }
+
+/** True when the answers carry this question id as their own key. */
+const hasAnswer = (
+  answers: AnswerMap | undefined,
+  questionId: string,
+): answers is AnswerMap =>
+  typeof answers === "object" &&
+  answers !== null &&
+  Object.hasOwn(answers, questionId);
 
 export class AddTemplateUseCase {
   constructor(
@@ -54,6 +64,17 @@ export class AddTemplateUseCase {
     const applied: string[] = [];
     const skipped: string[] = [];
     const allWarnings: string[] = [];
+
+    // Every supplied answer is checked before the first template is emitted.
+    for (const id of ordered) {
+      if (skipInstalled && isInstalled(config, id)) continue;
+      const supplied = overrideAnswers[id];
+      for (const question of manifestMap.get(id)!.questions) {
+        if (hasAnswer(supplied, question.id)) {
+          checkAnswer(question, supplied[question.id]);
+        }
+      }
+    }
 
     for (const id of ordered) {
       if (skipInstalled && isInstalled(config, id)) {
@@ -109,7 +130,7 @@ export class AddTemplateUseCase {
     const answers: AnswerMap = {};
 
     for (const question of manifest.questions) {
-      if (overrides && question.id in overrides) {
+      if (hasAnswer(overrides, question.id)) {
         answers[question.id] = overrides[question.id];
         continue;
       }

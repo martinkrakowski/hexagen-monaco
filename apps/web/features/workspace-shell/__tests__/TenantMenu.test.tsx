@@ -114,7 +114,7 @@ describe("TenantMenu", () => {
 
   it("shows the caller's role on each org row", async () => {
     renderMenu();
-    await waitFor(() => assert.ok(screen.getByText("member")));
+    await waitFor(() => assert.ok(screen.getByText("Member")));
   });
 
   it("Sign out calls next-auth signOut with the /login callback", async () => {

@@ -133,11 +133,10 @@ describe("langgraph template — gated outputs reflect the install answers", () 
       }
     });
 
-    it("does NOT emit streaming or HITL files", async () => {
+    it("does NOT emit the stream helper or the stream and resume routes", async () => {
       for (const p of [
         "src/infrastructure/langgraph/streaming/token-stream.ts",
         "app/api/agent/stream/route.ts",
-        "src/infrastructure/langgraph/nodes/human-review.node.ts",
         "app/api/agent/resume/route.ts",
       ]) {
         assert.equal(

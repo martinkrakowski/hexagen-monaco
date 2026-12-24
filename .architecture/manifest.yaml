@@ -27,6 +27,7 @@ planes:
     - external-integration
     - sync
     - template-engine
+    - project-scan
   shared-kernel:
     - shared
     - core-domain
@@ -162,11 +163,18 @@ bounded_contexts:
     plane: infrastructure
     status: active
     file: contexts/infrastructure/template-engine/context.yaml
+  - name: project-scan
+    type: supporting
+    plane: infrastructure
+    status: active
+    file: contexts/infrastructure/project-scan/context.yaml
 apps:
   - name: web
     file: apps/web.app.yaml
   - name: tui
     file: apps/tui.app.yaml
+  - name: scan-worker
+    file: apps/scan-worker.app.yaml
 invariants:
   layer_rules: invariants/layer-rules.yaml
   linter_config: invariants/linter-config.yaml

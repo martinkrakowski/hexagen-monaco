@@ -12,7 +12,10 @@ import {
 } from "../[ownerId]/projects/[projectId]/shares/route";
 import { DELETE as SHARE_DELETE } from "../[ownerId]/projects/[projectId]/shares/[granteeType]/[granteeId]/route";
 import { GET as SHARED_GET } from "../../projects/shared/route";
-import { GET as TENANT_GET } from "../[ownerId]/projects/[projectId]/route";
+import {
+  GET as TENANT_GET,
+  PUT as TENANT_PUT,
+} from "../[ownerId]/projects/[projectId]/route";
 import { closePlatformStore, getPlatformStore } from "../../../../lib/platform";
 import { openPlatformDb } from "../../../../lib/platform/platform-db";
 import { mkdtempSync } from "node:fs";
@@ -227,6 +230,64 @@ describe("P-A4 — share and revoke", () => {
       rows.every((r) => r.actor_id === OWNER && r.grantee_id === GRANTEE),
       "audit rows name the acting owner and the grantee",
     );
+  });
+
+  it("share, sign in as the other person, open and edit, stop sharing: the next request is refused", async () => {
+    const edit = (ifMatch: string) => {
+      signedInAs(GRANTEE);
+      return TENANT_PUT(
+        new NextRequest(sharesUrl().replace("/shares", ""), {
+          method: "PUT",
+          headers: {
+            "content-type": "application/json",
+            "if-match": ifMatch,
+          },
+          body: JSON.stringify({ ...sample(), name: "edited" }),
+        }),
+        { params: Promise.resolve({ ownerId: OWNER, projectId: PROJECT }) },
+      );
+    };
+
+    signedInAs(OWNER);
+    assert.equal((await postShare("@grantee", "write")).status, 200);
+    const opened = await readProject(GRANTEE);
+    assert.equal(opened.status, 200);
+    const edited = await edit(opened.headers.get("etag") ?? "");
+    assert.equal(edited.status, 200);
+
+    signedInAs(OWNER);
+    assert.equal((await deleteShare("user", GRANTEE)).status, 200);
+    assert.equal((await readProject(GRANTEE)).status, 403);
+    assert.equal((await edit(edited.headers.get("etag") ?? "")).status, 403);
+  });
+
+  it("the list names each grantee by the handle it was shared with", async () => {
+    const store = getPlatformStore();
+    const org = await store.orgs.createOrg({
+      slug: "acme",
+      name: "Acme",
+      createdBy: OUTSIDER,
+    });
+    await store.teams.createTeam({
+      orgId: org.id,
+      slug: "platform",
+      name: "Platform",
+      createdBy: OUTSIDER,
+    });
+
+    signedInAs(OWNER);
+    const handles = ["@acme", "@acme/platform", "@grantee"];
+    for (const handle of handles) {
+      assert.equal((await postShare(handle)).status, 200);
+    }
+    const listed = await SHARES_GET(
+      new NextRequest(sharesUrl()),
+      sharesParams(),
+    );
+    const { shares } = (await listed.json()) as {
+      shares: { handle: string | null }[];
+    };
+    assert.deepEqual(shares.map((s) => s.handle).sort(), handles);
   });
 
   it("shares via an org handle", async () => {

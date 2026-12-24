@@ -1,0 +1,10 @@
+name: project-scan
+type: supporting
+description: "Scan of an uploaded project: scan limits and response types, unpacking, and how the hexagen CLI is found and started. The web app uses it, so that another host of the same scan can."
+layers:
+  domain: {}
+  application: {}
+  infrastructure:
+    adapters: []
+depends_on: []
+plane: infrastructure

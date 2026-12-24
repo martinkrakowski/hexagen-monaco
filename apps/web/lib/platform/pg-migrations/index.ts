@@ -4,6 +4,7 @@ import byok from "./0003_byok.sql?raw";
 import decisionReceipts from "./0004_decision_receipts.sql?raw";
 import projectCreator from "./0005_project_creator.sql?raw";
 import architectureChanges from "./0006_architecture_changes.sql?raw";
+import byokKeys from "./0007_byok_keys.sql?raw";
 
 export interface PgMigration {
   version: number;
@@ -32,4 +33,5 @@ export const PG_MIGRATIONS: readonly PgMigration[] = [
   },
   { version: 5, name: "project_creator", sql: projectCreator },
   { version: 6, name: "architecture_changes", sql: architectureChanges },
+  { version: 7, name: "byok_keys", sql: byokKeys },
 ];

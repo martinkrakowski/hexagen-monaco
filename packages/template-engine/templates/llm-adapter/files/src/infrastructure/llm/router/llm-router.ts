@@ -15,7 +15,7 @@ import {
   registeredProviders,
   type ProviderModels,
 } from "./provider-registry";
-import type { Result } from "../../../../shared/result";
+import type { Result } from "../../../shared/result";
 
 export type CallType = "orchestration" | "wizard" | "fast" | "vision";
 

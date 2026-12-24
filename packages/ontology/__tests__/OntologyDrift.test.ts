@@ -154,6 +154,7 @@ describe("ontology drift check (HXO7)", () => {
           "contracts.ts",
           "rls.sql",
           "schema.ts",
+          "verify.ts",
         ]);
       }
     } finally {

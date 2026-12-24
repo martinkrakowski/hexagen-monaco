@@ -9,11 +9,13 @@ import { render, screen, waitFor } from "@testing-library/react";
 const h = vi.hoisted(() => ({
   replace: vi.fn(),
   setActive: vi.fn(),
+  clear: vi.fn(),
   project: "p1" as string | null,
   projects: [] as Array<Record<string, unknown>>,
   isLoading: false,
   active: null as { projectId: string } | null,
   mounted: [] as string[],
+  shared: {} as Record<string, "read" | "write">,
 }));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ step: "1" }),
@@ -26,12 +28,14 @@ vi.mock("@/contexts/ActiveWorkspaceContext", () => ({
   useActiveWorkspace: () => ({
     activeWorkspace: h.active,
     setActiveWorkspace: h.setActive,
+    clearActiveWorkspace: h.clear,
   }),
 }));
 vi.mock("@/hooks/useSavedProjects", () => ({
   useSavedProjects: () => ({
     projects: h.projects,
     isLoading: h.isLoading,
+    sharedAccess: (id: string) => h.shared[id] ?? null,
   }),
 }));
 vi.mock("../../../features/workspace-shell/ProjectWorkspace", () => ({
@@ -63,10 +67,12 @@ describe("wizard layout — brownfield ids", () => {
   beforeEach(() => {
     h.replace.mockReset();
     h.setActive.mockReset();
+    h.clear.mockReset();
     h.mounted.length = 0;
     h.project = "p1";
     h.isLoading = false;
     h.active = null;
+    h.shared = {};
     h.projects = [
       { id: "p1", name: "Workbook", mode: "brownfield", formState: {} },
       { id: "g1", name: "Green", formState: {}, manifestYaml: "" },
@@ -108,6 +114,34 @@ describe("wizard layout — brownfield ids", () => {
     assert.equal(h.replace.mock.calls.length, 0);
     assert.ok(screen.getByText("child"));
     assert.ok(h.mounted.includes("ProjectWorkspace"));
+  });
+
+  it("shows a project shared for viewing without the editor", () => {
+    h.project = "g1";
+    h.shared = { g1: "read" };
+    h.projects = [
+      { id: "g1", name: "Green", formState: {}, manifestYaml: "system: green" },
+    ];
+    render(ui);
+    assert.deepEqual(h.mounted, []);
+    assert.equal(h.setActive.mock.calls.length, 0);
+    assert.equal(h.clear.mock.calls.length, 1);
+    assert.ok(screen.getByRole("heading", { name: "Green" }));
+    assert.ok(screen.getByText("system: green"));
+    assert.ok(screen.getByText(/cannot be changed from here/i));
+    assert.deepEqual(
+      screen.getAllByRole("button").map((button) => button.textContent),
+      ["Back to projects"],
+    );
+  });
+
+  it("opens the editor for a project shared for editing", async () => {
+    h.project = "g1";
+    h.shared = { g1: "write" };
+    render(ui);
+    await waitFor(() => assert.equal(h.setActive.mock.calls.length, 1));
+    assert.ok(h.mounted.includes("ProjectWorkspace"));
+    assert.equal(screen.queryByText(/cannot be changed/i), null);
   });
 
   it("keeps the existing handling for an unknown id: shell renders, nothing set or redirected", () => {

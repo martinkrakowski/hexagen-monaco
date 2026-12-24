@@ -65,6 +65,49 @@ export function isProjectPermissionPort(
   );
 }
 
+/** What the server said about sharing one project of the last list. */
+export interface ProjectSharing {
+  readonly ownerId: string;
+  readonly canShare: boolean;
+  readonly canRevokeShare: boolean;
+}
+
+export interface ProjectSharingPort {
+  projectSharing(id: string): ProjectSharing | null;
+}
+
+export function isProjectSharingPort(
+  port: SavedProjectsPersistencePort,
+): port is SavedProjectsPersistencePort & ProjectSharingPort {
+  return (
+    "projectSharing" in port &&
+    typeof (port as ProjectSharingPort).projectSharing === "function"
+  );
+}
+
+/** Only an explicit `true` offers sharing; anything else offers none. */
+function asSharing(
+  value: unknown,
+  ownerId: string | null,
+): Map<string, ProjectSharing> {
+  const out = new Map<string, ProjectSharing>();
+  if (!ownerId || !value || typeof value !== "object" || !("can" in value)) {
+    return out;
+  }
+  const can = (value as { can: unknown }).can;
+  if (!can || typeof can !== "object") return out;
+  for (const [id, entry] of Object.entries(can)) {
+    if (!entry || typeof entry !== "object") continue;
+    const { share, revokeShare } = entry as Record<string, unknown>;
+    const canShare = share === true;
+    const canRevokeShare = revokeShare === true;
+    if (canShare || canRevokeShare) {
+      out.set(id, { ownerId, canShare, canRevokeShare });
+    }
+  }
+  return out;
+}
+
 function asCanDelete(value: unknown): Record<string, boolean> | null {
   if (!value || typeof value !== "object" || !("can" in value)) return null;
   const can = (value as { can: unknown }).can;
@@ -163,8 +206,10 @@ export class HttpSavedProjectsAdapter
     SavedProjectsPersistencePort,
     OwnerInitializedPort,
     RemoteOwnerPort,
-    ProjectPermissionPort
+    ProjectPermissionPort,
+    ProjectSharingPort
 {
+  private sharing = new Map<string, ProjectSharing>();
   private deletable: Record<string, boolean> | null = null;
 
   private ownerInitialized = false;
@@ -214,6 +259,10 @@ export class HttpSavedProjectsAdapter
   /** The server stays the judge; this only decides what a screen shows. */
   canDeleteProject(id: string): boolean {
     return this.deletable === null ? true : this.deletable[id] !== false;
+  }
+
+  projectSharing(id: string): ProjectSharing | null {
+    return this.sharing.get(id) ?? null;
   }
 
   private async request(
@@ -282,7 +331,19 @@ export class HttpSavedProjectsAdapter
     this.ownerInitialized = asInitialized(result.value.body, projects);
     this.ownerId = asOwnerId(result.value.body);
     this.deletable = asCanDelete(result.value.body);
+    this.sharing = asSharing(result.value.body, this.ownerId);
     return { success: true, value: projects };
+  }
+
+  /** One project, as the server holds it now. */
+  async loadProjectRecord(
+    id: string,
+  ): Promise<Result<SavedProject, PersistenceError>> {
+    const result = await this.request(
+      this.projectsUrlFor(this.tenantIdSource(), `/${id}`),
+    );
+    if (!result.success) return result;
+    return { success: true, value: result.value.body as SavedProject };
   }
 
   async saveProjects(
@@ -439,10 +500,21 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
     return this.tenantIdSource() !== null;
   }
 
+  /** The owner the server last answered for. */
+  currentOwnerId(): string | null {
+    return this.confirmedOwner;
+  }
+
   canDeleteProject(id: string): boolean {
     return isProjectPermissionPort(this.remote)
       ? this.remote.canDeleteProject(id)
       : true;
+  }
+
+  projectSharing(id: string): ProjectSharing | null {
+    return isProjectSharingPort(this.remote)
+      ? this.remote.projectSharing(id)
+      : null;
   }
 
   async loadProjects(): Promise<Result<SavedProject[], PersistenceError>> {

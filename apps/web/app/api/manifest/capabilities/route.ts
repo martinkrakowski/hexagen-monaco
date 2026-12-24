@@ -1,14 +1,19 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth.js";
-import { getMetadataAdapter } from "@/lib/byok-wire.js";
+import { getKeyStore } from "@/lib/byok-wire.js";
 import type { ByokProvider } from "@hexagen/byok";
 import { BYOK_PROVIDERS } from "@hexagen/byok";
 import { resolveActiveGenerationModel } from "../../../lib/wire.server";
 
-// getMetadataAdapter (byok-wire) transitively imports SQLite (better-sqlite3) for
-// the durable key-metadata store — must run on the Node runtime, not edge.
+// getKeyStore (byok-wire) transitively imports SQLite (better-sqlite3) for the
+// key store — must run on the Node runtime, not edge.
 export const runtime = "nodejs";
+
+const NO_STORE = { "Cache-Control": "no-store" };
+
+/** Whether the architecture change routes answer. */
+const architectureChanges = () => process.env.ARCHITECTURE_CHANGES === "on";
 
 export type CapabilityProbeResult = {
   provider: ByokProvider;
@@ -66,44 +71,34 @@ export async function GET() {
 
     const generationModelName = resolveActiveGenerationModel() ?? undefined;
 
-    return NextResponse.json({
-      capabilities,
-      // Generation is possible when a BYOK-probe provider has a key OR the
-      // staged-generation fallback chain resolves (e.g. INCEPTION_API_KEY /
-      // LLM_API_KEY deployments, which the per-provider probe can't see).
-      canGenerate:
-        capabilities.some((c) => c.status !== "no_keys_configured") ||
-        generationModelName !== undefined,
-      // Web chat/governance model (LLM_MODEL) — NOT what serves manifest
-      // generation; that's generationModelName below. Kept under its
-      // historical name for existing consumers (governance panel badge).
-      activeModelName: process.env.LLM_MODEL || "gpt-4o-mini",
-      generationModelName,
-    });
-  }
-
-  const metadataAdapter = getMetadataAdapter();
-  const byokResults = await Promise.all(
-    BYOK_PROVIDERS.map((p) => metadataAdapter.findByUserAndProvider(userId, p)),
-  );
-
-  const errorResult = byokResults.find((r) => !r.success);
-  if (errorResult && !errorResult.success) {
     return NextResponse.json(
-      { error: "Unable to check BYOK key status" },
-      { status: 500 },
+      {
+        capabilities,
+        // Generation is possible when a BYOK-probe provider has a key OR the
+        // staged-generation fallback chain resolves (e.g. INCEPTION_API_KEY /
+        // LLM_API_KEY deployments, which the per-provider probe can't see).
+        canGenerate:
+          capabilities.some((c) => c.status !== "no_keys_configured") ||
+          generationModelName !== undefined,
+        // Web chat/governance model (LLM_MODEL) — NOT what serves manifest
+        // generation; that's generationModelName below. Kept under its
+        // historical name for existing consumers (governance panel badge).
+        activeModelName: process.env.LLM_MODEL || "gpt-4o-mini",
+        generationModelName,
+        architectureChanges: architectureChanges(),
+      },
+      { headers: NO_STORE },
     );
   }
 
-  const hasByokKeyMap = BYOK_PROVIDERS.reduce(
-    (acc, p, i) => {
-      const res = byokResults[i];
-      acc[p] =
-        res.success && res.value !== null && res.value.revokedAt === null;
-      return acc;
-    },
-    {} as Record<ByokProvider, boolean>,
-  );
+  const keys = await getKeyStore().listLiveKeys(userId);
+  if (!keys.success) {
+    return NextResponse.json(
+      { error: "Unable to check BYOK key status" },
+      { status: 500, headers: NO_STORE },
+    );
+  }
+  const withKey = new Set(keys.value.map((key) => key.provider));
 
   // Check for server-side environment keys
   const serverKeyEnvVars: Record<ByokProvider, string> = {
@@ -116,7 +111,7 @@ export async function GET() {
   const capabilities: CapabilityProbeResult[] = BYOK_PROVIDERS.map(
     (provider) => {
       const hasServerKey = serverKeyEnvVars[provider].length > 0;
-      const hasByokKey = hasByokKeyMap[provider];
+      const hasByokKey = withKey.has(provider);
       const status = resolveTierForProvider(provider, hasServerKey, hasByokKey);
 
       return {
@@ -130,14 +125,18 @@ export async function GET() {
 
   const generationModelName = resolveActiveGenerationModel() ?? undefined;
 
-  return NextResponse.json({
-    capabilities,
-    // See the unauthenticated branch above for the canGenerate widening and
-    // the activeModelName / generationModelName distinction.
-    canGenerate:
-      capabilities.some((c) => c.status !== "no_keys_configured") ||
-      generationModelName !== undefined,
-    activeModelName: process.env.LLM_MODEL || "gpt-4o-mini",
-    generationModelName,
-  });
+  return NextResponse.json(
+    {
+      capabilities,
+      // See the unauthenticated branch above for the canGenerate widening and
+      // the activeModelName / generationModelName distinction.
+      canGenerate:
+        capabilities.some((c) => c.status !== "no_keys_configured") ||
+        generationModelName !== undefined,
+      activeModelName: process.env.LLM_MODEL || "gpt-4o-mini",
+      generationModelName,
+      architectureChanges: architectureChanges(),
+    },
+    { headers: NO_STORE },
+  );
 }

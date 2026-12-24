@@ -30,6 +30,7 @@ import { PlanPhaseView } from "./plan-phase/PlanPhaseView";
 import { DerivedFromPlanLink } from "./plan-phase/DerivedFromPlanLink";
 import { WorkspaceConflictNotice } from "./WorkspaceConflictNotice";
 import { WorkspaceOwnerNotice } from "./WorkspaceOwnerNotice";
+import { SharedCodeNotice } from "./SharedCodeNotice";
 
 export interface ProjectWorkspaceProps {
   currentStepIndex: number;
@@ -181,6 +182,7 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
         <Header
           onLoadManifest={() => handleNavigate("/projects/new/import")}
           isEditing={isEditing}
+          projectId={ui.state.kind === "edit" ? ui.state.projectId : undefined}
           onNewProject={() => handleNavigate("/projects/new")}
           onOpenWelcomeManifest={() => handleNavigate("/projects/new/ai")}
           onNavigateToProjects={onNavigateToProjects}
@@ -207,6 +209,11 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
           onReload={editor.reloadAfterConflict}
         />
         <WorkspaceOwnerNotice
+          unconfirmed={editor.unconfirmed}
+          notSaving={editor.notSaving}
+        />
+        <SharedCodeNotice
+          projectId={editor.activeWorkspace?.projectId ?? null}
           unconfirmed={editor.unconfirmed}
           notSaving={editor.notSaving}
         />

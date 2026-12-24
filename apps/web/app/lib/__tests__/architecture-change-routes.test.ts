@@ -155,6 +155,14 @@ async function decide(
   };
 }
 
+/** The status and code of a refused decision. */
+async function refusal(changeId: string, action: string, owner?: string) {
+  const { status, body } = await decide(changeId, action, owner);
+  return [status, body.error];
+}
+const PROJECT_CHANGED = [409, "project_changed"];
+const CHANGE_CLOSED = [409, "change_closed"];
+
 const used = (user: string) =>
   getQuotaStore().peek(userSubject(user), "chat").used;
 
@@ -265,6 +273,7 @@ describe.each(BACKENDS)("architecture changes (%s)", (kind) => {
       "projects",
       "runs",
       "documents",
+      "byokKeys",
       "entitlement",
     ]);
     assert.equal(list.mock.calls.length, 0);
@@ -307,7 +316,7 @@ describe.each(BACKENDS)("architecture changes (%s)", (kind) => {
     const { changeId } = await propose();
     await projects(user).putProject({ ...project(), name: "renamed" });
     const before = await stored(user);
-    assert.equal((await decide(changeId, "accept")).status, 409);
+    assert.deepEqual(await refusal(changeId, "accept"), PROJECT_CHANGED);
     assert.deepEqual(await stored(user), before);
   });
 
@@ -319,6 +328,10 @@ describe.each(BACKENDS)("architecture changes (%s)", (kind) => {
       decide(changeId, "accept"),
     ]);
     assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(
+      results.find((r) => r.status === 409)!.body.error,
+      "change_closed",
+    );
     assert.equal((await stored(user)).rev, 2);
   });
 
@@ -326,19 +339,21 @@ describe.each(BACKENDS)("architecture changes (%s)", (kind) => {
     await setup();
     const rejected = (await propose()).changeId;
     assert.equal((await decide(rejected, "reject")).status, 200);
-    assert.equal((await decide(rejected, "accept")).status, 409);
+    assert.deepEqual(await refusal(rejected, "accept"), CHANGE_CLOSED);
+    assert.deepEqual(await refusal(rejected, "reject"), CHANGE_CLOSED);
+    assert.deepEqual(await refusal(rejected, "undo"), CHANGE_CLOSED);
 
     const replaced = (await propose()).changeId;
     const expired = (await propose()).changeId;
-    assert.equal((await decide(replaced, "accept")).status, 409);
+    assert.deepEqual(await refusal(replaced, "accept"), CHANGE_CLOSED);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
-    assert.equal((await decide(expired, "accept")).status, 409);
+    assert.deepEqual(await refusal(expired, "accept"), CHANGE_CLOSED);
     vi.useRealTimers();
 
     const accepted = (await propose()).changeId;
     assert.equal((await decide(accepted, "accept")).status, 200);
-    assert.equal((await decide(accepted, "accept")).status, 409);
+    assert.deepEqual(await refusal(accepted, "accept"), CHANGE_CLOSED);
   });
 
   it("undo restores the exact earlier project; after another edit or a day it is refused", async () => {
@@ -349,18 +364,18 @@ describe.each(BACKENDS)("architecture changes (%s)", (kind) => {
     assert.equal((await decide(first, "undo")).status, 200);
     const restored = (await stored(user)).project;
     assert.deepEqual(restored, { ...earlier, updatedAt: restored.updatedAt });
-    assert.equal((await decide(first, "undo")).status, 409);
+    assert.deepEqual(await refusal(first, "undo"), CHANGE_CLOSED);
 
     const second = (await propose()).changeId;
     await decide(second, "accept");
     await projects(user).putProject({ ...restored, name: "renamed" });
-    assert.equal((await decide(second, "undo")).status, 409);
+    assert.deepEqual(await refusal(second, "undo"), PROJECT_CHANGED);
 
     const third = (await propose()).changeId;
     await decide(third, "accept");
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
-    assert.equal((await decide(third, "undo")).status, 409);
+    assert.deepEqual(await refusal(third, "undo"), CHANGE_CLOSED);
     const [row] = await backend.db.all<{ before_payload: unknown }>(
       "SELECT before_payload FROM architecture_changes WHERE id = ?",
       [third],

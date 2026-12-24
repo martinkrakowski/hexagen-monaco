@@ -55,7 +55,7 @@ function refuse(
 const notAvailable = () => refuse(404, "not_found", "Not available");
 const changeNotFound = () => refuse(404, "not_found", "Change not found");
 const projectChanged = () =>
-  refuse(409, "Conflict", "The project changed. Ask again.");
+  refuse(409, "project_changed", "The project changed. Ask again.");
 
 interface Target {
   ownerId: string;
@@ -304,7 +304,11 @@ export async function handleArchitectureDecision(
     return changeNotFound();
   }
   const notOpen = () =>
-    refuse(409, "Conflict", "This change can no longer be decided or undone.");
+    refuse(
+      409,
+      "change_closed",
+      "This change can no longer be decided or undone.",
+    );
 
   let outcome;
   if (action === "reject") {

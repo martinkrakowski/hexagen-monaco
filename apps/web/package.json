@@ -33,6 +33,7 @@
     "@hexagen/model-settings": "workspace:*",
     "@hexagen/project-configuration": "workspace:*",
     "@hexagen/project-generation": "workspace:*",
+    "@hexagen/project-scan": "workspace:*",
     "@hexagen/prompt-compiler": "workspace:*",
     "@hexagen/reconciliation-engine": "workspace:*",
     "@hexagen/shared": "workspace:*",

@@ -15,9 +15,6 @@ export interface ModelSelectionFlowState {
   errorCode?: GenerateWithAiErrorCode | null;
   aiSetupSkipped?: boolean;
   selectedModelId?: DomainModelId | null;
-  cloudApiKey?: string | null;
-  rememberedChoice?: boolean;
-  cloudProvider?: "openai" | "anthropic" | "azure" | "other";
   generationProgress?: number;
   isModelReady?: boolean;
   /**
@@ -41,11 +38,6 @@ export interface ModelSelectionFlowState {
 
 export interface ModelSelectionFlowActions {
   transitionTo: (state: GenerateWithAiScreenState) => void;
-  selectCloudProvider: (
-    provider: string,
-    apiKey: string,
-    remember: boolean,
-  ) => void;
   skipAiSetup: () => void;
   cancelModelDownload: () => void;
   setError: (message: string, errorCode?: GenerateWithAiErrorCode) => void;
@@ -53,9 +45,6 @@ export interface ModelSelectionFlowActions {
   retryGeneration: () => void;
   restartFromSelection: () => void;
   proceedToWizard: () => void;
-  clearStoredApiKey: () => Promise<void>;
-  validateApiKey: (provider: string, key: string) => Promise<boolean>;
-  loadSavedApiKey: (provider: string) => Promise<string | null>;
   regenerateManifest: () => void;
   repairModelDownload: (modelId: DomainModelId) => void;
   setClarificationNeeded: (

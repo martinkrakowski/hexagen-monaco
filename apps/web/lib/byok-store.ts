@@ -8,11 +8,13 @@ import type {
   ByokProvider,
   KeyMetadata,
   KeyMetadataStorePort,
+  KeyStorePort,
   RevocationStorePort,
 } from "@hexagen/byok";
 import type { PlatformDb } from "./platform/db";
 import { createPgPlatformDb, createPgPool } from "./platform/pg-db";
 import { createSqlitePlatformDb } from "./platform/sqlite-db";
+import { createKeyStoreOn } from "./byok-key-store";
 
 /**
  * Durable BYOK metadata + revocation store (AUD-007).
@@ -37,6 +39,8 @@ import { createSqlitePlatformDb } from "./platform/sqlite-db";
 export interface ByokStore {
   metadata: KeyMetadataStorePort;
   revocation: RevocationStorePort;
+  /** The table of encrypted keys, which the app uses. */
+  keys: KeyStorePort;
   close(): Promise<void>;
 }
 
@@ -76,9 +80,42 @@ function metadataStoreError<T>(
 }
 
 /**
- * Opens (and creates) the SQLite file and returns the raw handle. Schema setup
- * stays here, unchanged.
+ * Adds the key table. `user_version` records that it is there. A current file
+ * is left alone without taking the write lock. Otherwise the version is read
+ * again inside the lock, so of two processes opening one file only one creates
+ * the table and the other finds it done.
  */
+function addKeyTable(db: Database.Database): void {
+  const added = () =>
+    (db.pragma("user_version", { simple: true }) as number) >= 1;
+  if (added()) return;
+  db.transaction(() => {
+    if (added()) return;
+    db.exec(`
+      CREATE TABLE byok_keys (
+        key_id         TEXT    NOT NULL PRIMARY KEY,
+        user_id        TEXT    NOT NULL,
+        provider       TEXT    NOT NULL,
+        ciphertext     TEXT    NOT NULL,
+        secret_version INTEGER NOT NULL,
+        last_four      TEXT    NOT NULL,
+        created_at     TEXT    NOT NULL,
+        last_used_at   TEXT,
+        revoked_at     TEXT,
+        -- A live row holds an encrypted value, a revoked row holds none.
+        CONSTRAINT byok_keys_value_only_while_live
+          CHECK ((revoked_at IS NULL) = (ciphertext <> ''))
+      );
+      CREATE UNIQUE INDEX idx_byok_keys_live
+        ON byok_keys (user_id, provider) WHERE revoked_at IS NULL;
+      -- Revoked rows are read by user too.
+      CREATE INDEX idx_byok_keys_user ON byok_keys (user_id);
+    `);
+    db.pragma("user_version = 1");
+  }).immediate();
+}
+
+/** Opens (and creates) the SQLite file and returns the raw handle. */
 export function openByokDb(dbPath: string): Database.Database {
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(dbPath), { recursive: true });
@@ -120,6 +157,7 @@ export function openByokDb(dbPath: string): Database.Database {
       PRIMARY KEY (user_id, provider)
     );
   `);
+  addKeyTable(db);
   return db;
 }
 
@@ -287,6 +325,7 @@ export function createByokStoreOn(db: PlatformDb): ByokStore {
   return {
     metadata,
     revocation,
+    keys: createKeyStoreOn(db),
     async close() {
       await db.close();
     },

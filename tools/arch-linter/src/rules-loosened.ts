@@ -28,6 +28,10 @@ import {
 import { matchesIgnorePattern } from "./layout-config.js";
 import { violationKey, type BaselineEntry } from "./ratchet-baseline.js";
 import { resolveLintScope } from "./resolve-scope.js";
+import {
+  checkSourceOutsideLayers,
+  type SourceOutsideLayersAllowlistEntry,
+} from "./source-outside-layers-violation.js";
 import { asList, asMapping, strings } from "./untyped-config.js";
 
 export type LooseningKind =
@@ -373,6 +377,75 @@ function comparePackageGrants(
   }
 }
 
+const SOURCE_LIST = "source_outside_layers_allowlist";
+
+function mappedLayers(v: RuleView, context: string): Record<string, string[]> {
+  const { layers } = asMapping(asMapping(v.layout.contexts)[context]);
+  return Object.fromEntries(
+    Object.entries(asMapping(layers)).map(([name, d]) => [name, strings(d)]),
+  );
+}
+
+/** Whether `source-outside-layers`, under these rules, reports this file. */
+function reportsSource(
+  v: RuleView,
+  context: string,
+  file: string,
+  allowlist: unknown = v.config[SOURCE_LIST],
+): boolean {
+  const found = checkSourceOutsideLayers({
+    filePath: `/${file}`,
+    contextRoot: "/",
+    contextName: context,
+    allowlist: allowlist as SourceOutsideLayersAllowlistEntry[],
+    layerDirs: mappedLayers(v, context),
+  });
+  return found !== null;
+}
+
+/** Files the base reported and the head, by either means, does not. */
+function compareSourceExceptions(
+  base: RuleView,
+  head: RuleView,
+  report: Report,
+) {
+  for (const raw of asList(head.config[SOURCE_LIST])) {
+    const { package: context, allowed_files: files } = asMapping(raw);
+    if (typeof context !== "string") continue;
+    for (const name of strings(files)) {
+      if (!reportsSource(base, context, `src/${name}`)) continue;
+      report(
+        "allow-list",
+        LINTER_CONFIG,
+        context === "*" ? "every context" : context,
+        `${SOURCE_LIST} permits ${name} directly under src/`,
+      );
+    }
+  }
+
+  for (const context of Object.keys(asMapping(head.layout.contexts))) {
+    if (!head.contexts.has(context)) continue;
+    for (const raw of Object.values(mappedLayers(head, context)).flat()) {
+      const dir = normalizePath(raw);
+      const whole = dir === "src";
+      if (!whole && !/^src\/[^/]+$/.test(dir)) continue;
+      // A context the base does not have had no files to report.
+      if (whole && !base.contexts.has(context)) continue;
+      const file = whole ? "src/probe.ts" : dir;
+      // A spelling the rule does not match exempts nothing.
+      if (reportsSource(head, context, file)) continue;
+      // `src` as a whole takes every file, whatever the base listed by name.
+      if (!reportsSource(base, context, file, whole ? [] : undefined)) continue;
+      report(
+        "rule-off",
+        LAYOUT,
+        `${context}: ${dir}`,
+        "source-outside-layers no longer reports it",
+      );
+    }
+  }
+}
+
 function compareLinterConfig(base: RuleView, head: RuleView, report: Report) {
   comparePackageGrants(base, head, "domain", report);
   // While the opt-in rule is off everything is permitted, so an entry loosens
@@ -383,12 +456,19 @@ function compareLinterConfig(base: RuleView, head: RuleView, report: Report) {
   ) {
     comparePackageGrants(base, head, "application", report);
   }
+  if (
+    enforced(base, "source_outside_layers") &&
+    enforced(head, "source_outside_layers")
+  ) {
+    compareSourceExceptions(base, head, report);
+  }
 
   for (const [key, rule] of [
     ["context_declarations", "context-declaration-drift"],
     ["import_forms", "import rules on forms other than import declarations"],
     ["application_packages", "npm-package-in-application"],
     ["domain_globals", "dom-global-in-domain"],
+    ["source_outside_layers", "source-outside-layers"],
   ] as const) {
     if (enforced(base, key) && !enforced(head, key)) {
       report(

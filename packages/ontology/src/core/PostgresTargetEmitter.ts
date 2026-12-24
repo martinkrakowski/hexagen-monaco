@@ -12,9 +12,31 @@
 // input documents that differ only in key/array order emit byte-identical
 // files.
 
-import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
+import {
+  planPostgresRlsPolicies,
+  renderPostgresRlsScript,
+  type PostgresRlsTable,
+} from "./PostgresRlsPolicies.js";
 import { linkTableFor } from "./LinkTables.js";
+import {
+  renderDatabaseCheck,
+  type ExpectedColumn,
+  type ExpectedKey,
+  type ExpectedTable,
+} from "./DatabaseCheck.js";
 import { uniqueIndexName } from "./UniqueIndexNames.js";
+import {
+  TENANT_REF_COLUMN,
+  enumTypeName,
+  isReferenceIdType,
+  needsForeignKeyName,
+  plainForeignKeyName,
+  referenceColumnName,
+  referenceExpression,
+  referenceForeignKeyName,
+  refusedIdTypeMessage,
+  tenantRefKeyName,
+} from "./TenantReferences.js";
 import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
 import type {
   IsProxyDetector,
@@ -54,6 +76,7 @@ const RESERVED_COLUMNS: ReadonlySet<string> = new Set([
   "source_system",
   "source_record_id",
   "source_location",
+  TENANT_REF_COLUMN,
 ]);
 
 const SUPPORTED_TYPES: ReadonlySet<string> = new Set([
@@ -280,6 +303,8 @@ interface EnumPlan {
 interface ForeignKeyPlan {
   readonly columnName: string;
   readonly targetTableId: string;
+  /** The unique index of a one-to-one link. */
+  readonly indexName?: string;
 }
 
 interface JunctionPlan {
@@ -400,6 +425,16 @@ function buildTablePlan(
     }
     checkProperty(key, entity.properties[key], `${path}.properties.${key}`);
   }
+  const idType = propEntries.includes("id")
+    ? entity.properties["id"].type
+    : undefined;
+  if (idType !== undefined && !isReferenceIdType(idType)) {
+    fail(
+      "UNSUPPORTED_TYPE",
+      `${path}.properties.id`,
+      refusedIdTypeMessage(safeEcho(entity.name), idType),
+    );
+  }
   for (const key of entity.identity_keys) {
     if (!propEntries.includes(key)) {
       fail(
@@ -421,14 +456,20 @@ function buildTablePlan(
   registry.claimSql(tableId, `${path}.name`, "table");
   const tsName = camelCase(tableId);
   registry.claimTs(tsName, `${path}.name`, "table variable");
+  registry.claimSql(
+    tenantRefKeyName(tableId),
+    `${path}.name`,
+    "unique constraint",
+  );
 
   const enums: EnumPlan[] = [];
   for (const key of propEntries) {
     const prop = entity.properties[key];
     if (prop.type !== "enum") continue;
-    const enumId = `${tableId}_${snakeCase(key)}_enum`;
+    const enumId = enumTypeName(tableId, snakeCase(key));
     registry.claimSql(enumId, `${path}.properties.${key}`, "pgEnum");
-    const tsEnumName = camelCase(enumId);
+    // The variable keeps the whole name.
+    const tsEnumName = camelCase(`${tableId}_${snakeCase(key)}_enum`);
     registry.claimTs(
       tsEnumName,
       `${path}.properties.${key}`,
@@ -532,7 +573,18 @@ function planLinks(
     ) {
       const columnName = `${to.tableId}_id`;
       claimFkColumn(usedColumns, from.tableId, columnName, path);
-      from.foreignKeys.push({ columnName, targetTableId: to.tableId });
+      const indexName =
+        link.cardinality === "one_to_one"
+          ? uniqueIndexName(from.tableId, [columnName])
+          : undefined;
+      if (indexName !== undefined) {
+        registry.claimSql(indexName, path, "unique index");
+      }
+      from.foreignKeys.push({
+        columnName,
+        targetTableId: to.tableId,
+        indexName,
+      });
     } else {
       fail(
         "MALFORMED_ONTOLOGY",
@@ -558,7 +610,16 @@ function claimFkColumn(
       `generated foreign-key column "${columnName}" on table "${tableId}" collides with an existing column`,
     );
   }
+  const reference = referenceColumnName(columnName);
+  if (set.has(reference)) {
+    fail(
+      "DUPLICATE_NAME",
+      path,
+      `property "${reference}" on table "${tableId}" has the reserved name of the tenant reference column of the link column "${columnName}"`,
+    );
+  }
   set.add(columnName);
+  set.add(reference);
 }
 
 // ---------------------------------------------------------------------------
@@ -618,9 +679,92 @@ function drizzleBaseType(prop: OntologyProperty): string {
   }
 }
 
-function renderSchema(plans: readonly TablePlan[]): string {
+/**
+ * One generated reference column. It is never `.notNull()`: drizzle-kit
+ * truncates a table with rows to add a NOT NULL column without a default. Its
+ * value cannot be null while `tenant_id` and the id are NOT NULL.
+ */
+function referenceColumn(
+  column: string,
+  source: string,
+  sqlTag: string,
+  constraint = "",
+): string {
+  return `  ${column}: text("${column}")${constraint}.generatedAlwaysAs(${sqlTag}\`${referenceExpression(source)}\`),`;
+}
+
+function renderSchema(
+  plans: readonly TablePlan[],
+  rlsTables: readonly PostgresRlsTable[],
+): string {
   const usedImports = new Set<string>(["pgTable", "text", "uuid"]);
-  const localEnumRefs = new Set<string>();
+  // An entity's table variable may have the name of an import, or of the
+  // parameter of the table callback. camelCase never yields a `_`.
+  const taken = new Set(
+    plans.flatMap((plan) => [
+      plan.tsName,
+      ...plan.junctions.map((junction) => junction.tsName),
+    ]),
+  );
+  const sqlTag = taken.has("sql") ? "sql_" : "sql";
+  const foreignKeyName = taken.has("foreignKey") ? "foreignKey_" : "foreignKey";
+  const self = taken.has("table") ? "self_" : "table";
+  const policyName = taken.has("pgPolicy") ? "pgPolicy_" : "pgPolicy";
+  // The policies of rls.sql, from the same plan. rls.sql is the source of the
+  // whole policy; run it after every push.
+  const policyLines = (tableId: string): string[] => {
+    const table = rlsTables.find((planned) => planned.tableId === tableId);
+    if (table === undefined) {
+      return fail(
+        "MALFORMED_ONTOLOGY",
+        "ontology",
+        `table "${tableId}" has no planned row-level policies`,
+      );
+    }
+    usedImports.add("pgPolicy");
+    const condition = (text: string) =>
+      `${sqlTag}.raw(${tsStringLiteral(text)})`;
+    return table.policies.map((policy) => {
+      const withCheck =
+        policy.withCheck === undefined
+          ? ""
+          : `, withCheck: ${condition(policy.withCheck)}`;
+      return `  ${policyName}(${tsStringLiteral(policy.name)}, { as: ${tsStringLiteral(policy.as)}, for: ${tsStringLiteral(policy.for)}, using: ${condition(policy.using)}${withCheck} }),`;
+    });
+  };
+  const referenceKey = (
+    tableId: string,
+    column: string,
+    target: TablePlan | undefined,
+  ): string => {
+    usedImports.add("foreignKey");
+    const targetName = target?.tableId === tableId ? self : target?.tsName;
+    return `  ${foreignKeyName}({ name: "${referenceForeignKeyName(tableId, column)}", columns: [${self}.${referenceColumnName(column)}], foreignColumns: [${targetName}.${TENANT_REF_COLUMN}] }),`;
+  };
+  // `.references()` cannot name a key, so one with a name too long to keep is
+  // declared beside the reference keys.
+  const linkColumn = (
+    tableId: string,
+    column: string,
+    type: string,
+    target: TablePlan | undefined,
+  ): { line: string; keys: string[] } => {
+    const to = target?.tableId ?? column.slice(0, -3);
+    const variable = target?.tsName ?? to;
+    const line = `  ${column}: ${type}.notNull()`;
+    if (!needsForeignKeyName(tableId, column, to)) {
+      return { line: `${line}.references(() => ${variable}.id),`, keys: [] };
+    }
+    usedImports.add("foreignKey");
+    const name = plainForeignKeyName(tableId, column, to);
+    const foreign = to === tableId ? self : variable;
+    return {
+      line: `${line},`,
+      keys: [
+        `  ${foreignKeyName}({ name: "${name}", columns: [${self}.${column}], foreignColumns: [${foreign}.id] }),`,
+      ],
+    };
+  };
   const enumBlocks: string[] = [];
   const tableBlocks: string[] = [];
 
@@ -660,27 +804,61 @@ function renderSchema(plans: readonly TablePlan[]): string {
       usedImports.add(drizzleBaseType(prop));
       lines.push(`  ${key}: ${columnExpression(prop, key, false, enumPlan)},`);
     }
+    const keyLines: string[] = [];
     for (const fk of plan.foreignKeys) {
       const target = plans.find((p) => p.tableId === fk.targetTableId);
+      // Before its link column: a generated drizzle-kit migration drops
+      // columns in this order, and a column cannot go before its reference.
+      const column = linkColumn(
+        plan.tableId,
+        fk.columnName,
+        referencedIdColumn(target, fk.columnName, usedImports),
+        target,
+      );
       lines.push(
-        `  ${fk.columnName}: ${referencedIdColumn(target, fk.columnName, usedImports, localEnumRefs)}.notNull().references(() => ${target?.tsName ?? fk.columnName.slice(0, -3)}.id),`,
+        referenceColumn(
+          referenceColumnName(fk.columnName),
+          fk.columnName,
+          sqlTag,
+        ),
+        column.line,
+      );
+      keyLines.push(
+        ...column.keys,
+        referenceKey(plan.tableId, fk.columnName, target),
       );
     }
-    const indexLines =
-      plan.uniqueIndexName === undefined
+    lines.push(
+      referenceColumn(
+        TENANT_REF_COLUMN,
+        "id",
+        sqlTag,
+        `.unique("${tenantRefKeyName(plan.tableId)}")`,
+      ),
+    );
+    const uniqueLine = (name: string, columns: readonly string[]) =>
+      `  uniqueIndex("${name}").on(${self}.tenant_id, ${columns
+        .map((column) => `${self}.${column}`)
+        .join(", ")}),`;
+    const indexLines = [
+      ...(plan.uniqueIndexName === undefined
         ? []
-        : [
-            `  uniqueIndex("${plan.uniqueIndexName}").on(table.tenant_id, ${plan.entity.identity_keys
-              .map((k) => `table.${k}`)
-              .join(", ")}),`,
-          ];
+        : [uniqueLine(plan.uniqueIndexName, plan.entity.identity_keys)]),
+      ...plan.foreignKeys.flatMap((fk) =>
+        fk.indexName === undefined
+          ? []
+          : [uniqueLine(fk.indexName, [fk.columnName])],
+      ),
+    ];
     if (indexLines.length > 0) usedImports.add("uniqueIndex");
     const head = `export const ${plan.tsName} = pgTable("${plan.tableId}", {`;
     const body = lines.join("\n");
+    const columnExtras = [...indexLines, ...keyLines];
+    // No parameter where nothing reads it, for `noUnusedParameters`.
+    const parameter = columnExtras.length > 0 ? self : "";
+    const extras = [...columnExtras, ...policyLines(plan.tableId)];
     tableBlocks.push(
-      indexLines.length > 0
-        ? `${head}\n${body}\n}, (table) => [\n${indexLines.join("\n")}\n]);`
-        : `${head}\n${body}\n});`,
+      `${head}\n${body}\n}, (${parameter}) => [\n${extras.join("\n")}\n]);`,
     );
   }
 
@@ -690,16 +868,33 @@ function renderSchema(plans: readonly TablePlan[]): string {
       const fromTarget = plans.find((p) => p.tableId === junction.fromTableId);
       const toTarget = plans.find((p) => p.tableId === junction.toTableId);
       usedImports.add("uniqueIndex");
+      const [from, to] = [
+        { column: junction.fromColumn, target: fromTarget },
+        { column: junction.toColumn, target: toTarget },
+      ].map(({ column, target }) =>
+        linkColumn(
+          junction.junctionId,
+          column,
+          referencedIdColumn(target, column, usedImports),
+          target,
+        ),
+      );
       tableBlocks.push(
         `export const ${junction.tsName} = pgTable("${junction.junctionId}", {\n` +
           `  tenant_id: uuid("tenant_id").notNull(),\n` +
           `  source_system: text("source_system").notNull(),\n` +
           `  source_record_id: text("source_record_id").notNull(),\n` +
           `  source_location: text("source_location").notNull(),\n` +
-          `  ${junction.fromColumn}: ${referencedIdColumn(fromTarget, junction.fromColumn, usedImports, localEnumRefs)}.notNull().references(() => ${fromTarget?.tsName}.id),\n` +
-          `  ${junction.toColumn}: ${referencedIdColumn(toTarget, junction.toColumn, usedImports, localEnumRefs)}.notNull().references(() => ${toTarget?.tsName}.id),\n` +
-          `}, (table) => [\n` +
-          `  uniqueIndex("${junction.indexName}").on(table.tenant_id, table.${junction.fromColumn}, table.${junction.toColumn}),\n` +
+          `${referenceColumn(referenceColumnName(junction.fromColumn), junction.fromColumn, sqlTag)}\n` +
+          `${from!.line}\n` +
+          `${referenceColumn(referenceColumnName(junction.toColumn), junction.toColumn, sqlTag)}\n` +
+          `${to!.line}\n` +
+          `}, (${self}) => [\n` +
+          `  uniqueIndex("${junction.indexName}").on(${self}.tenant_id, ${self}.${junction.fromColumn}, ${self}.${junction.toColumn}),\n` +
+          [...from!.keys, ...to!.keys].map((key) => `${key}\n`).join("") +
+          `${referenceKey(junction.junctionId, junction.fromColumn, fromTarget)}\n` +
+          `${referenceKey(junction.junctionId, junction.toColumn, toTarget)}\n` +
+          `${policyLines(junction.junctionId).join("\n")}\n` +
           `]);`,
       );
     }
@@ -708,57 +903,183 @@ function renderSchema(plans: readonly TablePlan[]): string {
   const imports = [
     "boolean",
     "doublePrecision",
+    "foreignKey",
     "pgEnum",
+    "pgPolicy",
     "pgTable",
     "text",
     "uniqueIndex",
     "uuid",
   ]
     .filter((name) => usedImports.has(name))
-    .concat([...localEnumRefs].sort(compareCodePoint));
-  const header = `// GENERATED by @hexagen/ontology PostgresTargetEmitter — do not edit.\nimport { ${imports.join(", ")} } from "drizzle-orm/pg-core";`;
+    .map((name) => {
+      const alias =
+        name === "foreignKey"
+          ? foreignKeyName
+          : name === "pgPolicy"
+            ? policyName
+            : name;
+      return alias === name ? name : `${name} as ${alias}`;
+    });
+  const sqlImport =
+    plans.length === 0
+      ? ""
+      : `import { ${sqlTag === "sql" ? "sql" : `sql as ${sqlTag}`} } from "drizzle-orm";\n`;
+  const header = `// GENERATED by @hexagen/ontology PostgresTargetEmitter — do not edit.\n${sqlImport}import { ${imports.join(", ")} } from "drizzle-orm/pg-core";`;
   return `${header}\n\n${[...enumBlocks, ...tableBlocks].join("\n\n")}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering — verify.ts (what the database must hold)
+// ---------------------------------------------------------------------------
+
+/** The catalog's type name for the column of an id of this type. */
+function idColumnType(plan: TablePlan | undefined): ExpectedColumn["type"] {
+  const type = plan?.entity.properties["id"]?.type;
+  return type === "string" ? "text" : type === "boolean" ? "boolean" : "uuid";
+}
+
+/** A reference column, its expression as PostgreSQL prints it back. */
+function expectedReference(
+  column: string,
+  source: string,
+  type: ExpectedColumn["type"],
+): ExpectedColumn {
+  // PostgreSQL drops the cast of a text value to text.
+  const value = type === "text" ? source : `(${source})::text`;
+  return {
+    name: column,
+    type: "text",
+    expression: `(((tenant_id)::text || ':'::text) || ${value})`,
+  };
+}
+
+/** The columns and both keys of one link column. */
+function expectedLink(
+  tableId: string,
+  column: string,
+  target: TablePlan,
+): { columns: ExpectedColumn[]; keys: ExpectedKey[] } {
+  const type = idColumnType(target);
+  const reference = referenceColumnName(column);
+  return {
+    columns: [
+      { name: column, type },
+      expectedReference(reference, column, type),
+    ],
+    keys: [
+      { column, target: target.tableId, references: "id" },
+      {
+        name: referenceForeignKeyName(tableId, column),
+        column: reference,
+        target: target.tableId,
+        references: TENANT_REF_COLUMN,
+      },
+    ],
+  };
+}
+
+/** The settings the policies read; the application sets them after the check. */
+function settingsRead(rlsTables: readonly PostgresRlsTable[]): string[] {
+  const read = rlsTables.flatMap((t) =>
+    t.policies.flatMap((p) => p.reads ?? []),
+  );
+  return [...new Set(read)].sort(compareCodePoint);
+}
+
+/** What the database holds for every table of the schema, in its order. */
+function expectedTables(
+  plans: readonly TablePlan[],
+  rlsTables: readonly PostgresRlsTable[],
+): ExpectedTable[] {
+  const table = (
+    name: string,
+    own: readonly ExpectedColumn[],
+    links: readonly (readonly [string, string])[],
+    tenantKey?: string,
+    indexes?: ExpectedTable["indexes"],
+  ): ExpectedTable => {
+    const linked = links.map(([column, targetTableId]) =>
+      expectedLink(
+        name,
+        column,
+        plans.find((p) => p.tableId === targetTableId)!,
+      ),
+    );
+    const planned = rlsTables.find((t) => t.tableId === name)!;
+    return {
+      name,
+      columns: [
+        { name: "tenant_id", type: "uuid" },
+        ...own,
+        ...linked.flatMap((link) => link.columns),
+      ],
+      tenantKey,
+      keys: linked.flatMap((link) => link.keys),
+      indexes: indexes?.length ? indexes : undefined,
+      policies: planned.policies.map((policy) => ({
+        name: policy.name,
+        permissive: policy.as === "permissive",
+        command: policy.for === "all" ? "*" : "r",
+        using: policy.printed,
+        check: policy.withCheck === undefined ? null : policy.printed,
+      })),
+    };
+  };
+  return [
+    ...plans.map((plan) =>
+      table(
+        plan.tableId,
+        [
+          { name: "id", type: idColumnType(plan) },
+          expectedReference(TENANT_REF_COLUMN, "id", idColumnType(plan)),
+        ],
+        plan.foreignKeys.map(
+          (fk) => [fk.columnName, fk.targetTableId] as const,
+        ),
+        tenantRefKeyName(plan.tableId),
+        plan.foreignKeys.flatMap((fk) =>
+          fk.indexName === undefined
+            ? []
+            : [{ name: fk.indexName, columns: ["tenant_id", fk.columnName] }],
+        ),
+      ),
+    ),
+    ...plans.flatMap((plan) =>
+      plan.junctions.map((junction) =>
+        table(
+          junction.junctionId,
+          [],
+          [
+            [junction.fromColumn, junction.fromTableId],
+            [junction.toColumn, junction.toTableId],
+          ],
+        ),
+      ),
+    ),
+  ];
 }
 
 /**
  * The Drizzle column expression for a foreign-key (or junction) column,
- * ALWAYS matching the referenced table's declared `id` column type —
- * including `doublePrecision`, `boolean`, and `pgEnum` — so the emitted
- * foreign-key constraint is type-compatible.
+ * ALWAYS matching the referenced table's declared `id` column type, so the
+ * emitted foreign-key constraint is type-compatible.
  */
 function referencedIdColumn(
   target: TablePlan | undefined,
   columnName: string,
   usedImports: Set<string>,
-  localEnumRefs: Set<string>,
 ): string {
-  const idProp = target?.entity.properties["id"];
-  const idType = idProp?.type ?? "uuid";
-  switch (idType) {
+  switch (target?.entity.properties["id"]?.type ?? "uuid") {
     case "string":
       usedImports.add("text");
       return `text("${columnName}")`;
     case "uuid":
       usedImports.add("uuid");
       return `uuid("${columnName}")`;
-    case "number":
-      usedImports.add("doublePrecision");
-      return `doublePrecision("${columnName}")`;
     case "boolean":
       usedImports.add("boolean");
       return `boolean("${columnName}")`;
-    case "enum": {
-      const enumPlan = target?.enums.find((e) => e.propKey === "id");
-      if (!enumPlan) {
-        return fail(
-          "UNSUPPORTED_TYPE",
-          "ontology",
-          `the referenced table's enum id has no emitted pgEnum plan for column "${columnName}"`,
-        );
-      }
-      localEnumRefs.add(enumPlan.tsName);
-      return `${enumPlan.tsName}("${columnName}")`;
-    }
     default:
       return fail(
         "UNSUPPORTED_TYPE",
@@ -983,11 +1304,14 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
     }
 
     // 6. Row-level security script (fail closed on any refusal).
-    const rlsResult = compilePostgresRlsPolicies(normalized, {
+    const rlsResult = planPostgresRlsPolicies(normalized, {
       isProxy: this.isProxy,
     });
     if (!rlsResult.success) throw rlsResult.error;
-    const rlsFile: EmittedFile = { path: "rls.sql", content: rlsResult.value };
+    const rlsFile: EmittedFile = {
+      path: "rls.sql",
+      content: renderPostgresRlsScript(rlsResult.value),
+    };
 
     // 7. Identifier planning with collision + type + bound checks.
     const registry = new NameRegistry();
@@ -1000,13 +1324,20 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
     // 8. Deterministic emission, sorted by path.
     const schemaFile: EmittedFile = {
       path: "schema.ts",
-      content: renderSchema(plans),
+      content: renderSchema(plans, rlsResult.value),
     };
     const contractsFile: EmittedFile = {
       path: "contracts.ts",
       content: renderContracts(plans, canonical.kinetic_actions, registry),
     };
-    return [contractsFile, rlsFile, schemaFile].sort((a, b) =>
+    const verifyFile: EmittedFile = {
+      path: "verify.ts",
+      content: renderDatabaseCheck(
+        expectedTables(plans, rlsResult.value),
+        settingsRead(rlsResult.value),
+      ),
+    };
+    return [contractsFile, rlsFile, schemaFile, verifyFile].sort((a, b) =>
       compareCodePoint(a.path, b.path),
     );
   }

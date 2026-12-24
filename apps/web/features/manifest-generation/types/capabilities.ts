@@ -18,4 +18,6 @@ export type CapabilitiesResponse = {
    * post-mercury-flip). Absent when no generation provider resolves.
    */
   generationModelName?: string;
+  /** Whether architecture changes are on. Missing means off. */
+  architectureChanges?: boolean;
 };

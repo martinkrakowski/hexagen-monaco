@@ -44,10 +44,15 @@ Customise the graph in `src/infrastructure/langgraph/graphs/<graph_type>.graph.t
 
 ## Notes for agents
 
-- `yarn add @langchain/langgraph @langchain/core`.
-- Swap `LANGGRAPH_CHECKPOINTER` to persist across requests — each option auto-emits its checkpointer file.
-- Streaming → `POST /api/agent/stream` (SSE). HITL → wire `human-review` with
-  `interruptBefore: ["human-review"]`, resume via `POST /api/agent/resume`.
+- `yarn add @langchain/langgraph @langchain/core ws` (the production build resolves `ws`).
+- `LANGGRAPH_CHECKPOINTER` accepts `memory` or the backend chosen at install (`checkpointing`); re-run the
+  generator for another one.
+- Streaming → `POST /api/agent/stream` (SSE).
+- HITL → the pause is already wired into both graphs; switch it on with `LANGGRAPH_HITL_ENABLED=true`
+  and resume via `POST /api/agent/resume`. The in-memory checkpointer resumes only within one process.
+- A thread is resumed once at a time: a resume that arrives while another of the same thread runs is
+  refused as `invalid-input`. The check holds within one process; several processes that share a
+  checkpointer need their own lock.
 
 ## Checklist (post-install)
 

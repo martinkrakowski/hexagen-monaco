@@ -16,6 +16,7 @@ layers:
         - ServerEncryptionPort
         - KeyMetadataStorePort
         - RevocationStorePort
+        - KeyStorePort
         - ProviderProxyPort
         - AuditLogPort
   infrastructure:

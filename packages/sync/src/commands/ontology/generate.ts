@@ -167,6 +167,32 @@ async function checkWritten(
     : "it does not hold the generated content";
 }
 
+/** The project's ontology workspace, searched upward from `root`. */
+export async function openOntologyWorkspace(
+  root?: string,
+): Promise<{ workspace: OntologyWorkspace } | { reason: string }> {
+  const from = path.resolve(root ?? process.cwd());
+  const found = findProjectRoot(from);
+  if (found === null) {
+    return { reason: `no .architecture/manifest.yaml found from ${from}` };
+  }
+  const tooLarge = await refuseLargeManifest(found);
+  if (tooLarge !== null) return { reason: tooLarge };
+  const manifest = await loadManifest(found);
+  if (!manifest.success) {
+    return { reason: `manifest: ${manifest.error.message}` };
+  }
+  const resolved = await resolveOntologyWorkspace(found, manifest.value);
+  if (!resolved.success) return { reason: resolved.error.message };
+  if (resolved.value === null) {
+    return {
+      reason:
+        "the manifest has no `ontology` key; add `ontology: { source, out_dir }`",
+    };
+  }
+  return { workspace: resolved.value };
+}
+
 /**
  * Write the files generated from the manifest's ontology into its output
  * folder. The whole set is checked first, so one refused file means nothing is
@@ -177,25 +203,9 @@ export async function runOntologyGenerate(
 ): Promise<OntologyGenerateOutcome> {
   const done: OntologyGenerateOutcome["files"] = [];
   try {
-    const from = path.resolve(options.root ?? process.cwd());
-    const root = findProjectRoot(from);
-    if (root === null) {
-      return couldNotRun(`no .architecture/manifest.yaml found from ${from}`);
-    }
-    const tooLarge = await refuseLargeManifest(root);
-    if (tooLarge !== null) return couldNotRun(tooLarge);
-    const manifest = await loadManifest(root);
-    if (!manifest.success) {
-      return couldNotRun(`manifest: ${manifest.error.message}`);
-    }
-    const resolved = await resolveOntologyWorkspace(root, manifest.value);
-    if (!resolved.success) return couldNotRun(resolved.error.message);
-    const workspace = resolved.value;
-    if (workspace === null) {
-      return couldNotRun(
-        "the manifest has no `ontology` key; add `ontology: { source, out_dir }`",
-      );
-    }
+    const opened = await openOntologyWorkspace(options.root);
+    if ("reason" in opened) return couldNotRun(opened.reason);
+    const { workspace } = opened;
 
     const compiler = await import("./compiler.js");
     const emitted = await compiler.emitOntologyFromDisk({

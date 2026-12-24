@@ -1,4 +1,5 @@
 import type { ToolDefinition } from "./tool-definition.js";
+import { maxRetriesProperty, refuseMaxRetries } from "./max-retries.js";
 
 export const generateTopologyTool: ToolDefinition = {
   name: "hexagen_generate_topology",
@@ -11,19 +12,19 @@ export const generateTopologyTool: ToolDefinition = {
         type: "string",
         description: "Natural language project description",
       },
-      max_retries: {
-        type: "number",
-        description: "Maximum retry attempts (default: 2)",
-      },
+      max_retries: maxRetriesProperty(),
     },
     required: ["description"],
   },
-  handler: async (args, deps) => {
+  handler: async (args, deps, signal) => {
     try {
       const a = args as Record<string, unknown>;
+      const refusal = refuseMaxRetries(a.max_retries);
+      if (refusal) return refusal;
       const result = await deps.generateTopologyToolUseCase.execute({
         description: a.description as string,
         maxRetries: a.max_retries as number | undefined,
+        signal,
       });
       return {
         content: [

@@ -34,7 +34,7 @@ const CONTRACTS_SNAPSHOT_URL = new URL(
   import.meta.url,
 );
 const RLS_SNAPSHOT_URL = new URL(
-  "./snapshots/customer-project.rls.sql.snap",
+  "./snapshots/customer-project.rls-file.sql.snap",
   import.meta.url,
 );
 
@@ -249,11 +249,8 @@ describe("PostgresTargetEmitter — positive emission", () => {
           id: { type: "string" },
           note: { type: "string" },
         }),
-        minimalEntity("NumberId", { id: { type: "number" } }),
+        minimalEntity("UuidId", { id: { type: "uuid" } }),
         minimalEntity("BooleanId", { id: { type: "boolean" } }),
-        minimalEntity("EnumId", {
-          id: { type: "enum", enum_values: ["a", "b"] },
-        }),
       ]) as unknown as OntologyDocument,
     );
     const result = emitter.emit(doc);
@@ -262,7 +259,7 @@ describe("PostgresTargetEmitter — positive emission", () => {
     const blocks = pgTableBlocks(
       result.value.find((f) => f.path === "schema.ts")!.content,
     );
-    expect(blocks).toHaveLength(4);
+    expect(blocks).toHaveLength(3);
     for (const block of blocks) {
       expect(block).toMatch(/^\s{2}id: .+\.primaryKey\(\),$/m);
       // Non-id columns remain plain NOT NULL — no stray .primaryKey().
@@ -273,76 +270,16 @@ describe("PostgresTargetEmitter — positive emission", () => {
     );
   });
 
-  it("postgres_emitter_declared_enum_id_emits_pgenum_pk_zod_and_fk", () => {
-    // A DECLARED id with type enum must emit the pgEnum block, an
-    // `enumX("id").primaryKey()` column, the full z.enum values in contracts,
-    // and enum-typed foreign-key columns referencing it.
-    const doc = markValidated({
-      schema_version: "1.0",
-      access: { roles: { owner: ["general"] } },
-      entities: [
-        minimalEntity("Color", {
-          id: { type: "enum", enum_values: ["red", "green", "blue"] },
-        }),
-        minimalEntity("Paint", {
-          id: { type: "string" },
-        }),
-      ],
-      links: [
-        {
-          name: "USES",
-          from: "Paint",
-          to: "Color",
-          cardinality: "many_to_one",
-          join: { from_field: "id", to_field: "id" },
-        },
-      ],
-      kinetic_actions: [],
-    } as unknown as OntologyDocument);
-    const result = emitter.emit(doc);
-    expect(result.success).toBe(true);
-    if (!result.success) return;
-    const schema = result.value.find((f) => f.path === "schema.ts")!;
-    // The pgEnum block for the declared enum id is emitted with its values.
-    expect(schema.content).toContain(
-      'export const colorIdEnum = pgEnum("color_id_enum", [\n  "blue",\n  "green",\n  "red",\n]);',
-    );
-    const colorBlock = pgTableBlocks(schema.content).find((b) =>
-      b.includes('pgTable("color"'),
-    )!;
-    expect(colorBlock).toContain('id: colorIdEnum("id").primaryKey(),');
-    const paintBlock = pgTableBlocks(schema.content).find((b) =>
-      b.includes('pgTable("paint"'),
-    )!;
-    expect(paintBlock).toContain(
-      'color_id: colorIdEnum("color_id").notNull().references(() => color.id),',
-    );
-    expect(schema.content).not.toContain('undefined("id")');
-    assertParsesAsTypeScript(schema.content, "schema.ts must parse");
-    // Contracts carry the full z.enum values for the declared enum id.
-    const contracts = result.value.find((f) => f.path === "contracts.ts")!;
-    expect(contracts.content).toContain(
-      'id: z.enum(["blue", "green", "red"]),',
-    );
-    assertParsesAsTypeScript(contracts.content, "contracts.ts must parse");
-  });
-
   it("postgres_emitter_fk_columns_match_referenced_id_type", () => {
     // Foreign-key (and junction) columns must use the referenced table's
-    // declared id column type — doublePrecision, boolean, and pgEnum —
-    // never a blanket uuid/text fallback.
+    // declared id column type, never a blanket uuid/text fallback.
     const doc = markValidated({
       schema_version: "1.0",
       access: { roles: { owner: ["general"] } },
       entities: [
-        minimalEntity("Target", {
-          id: { type: "number" },
-          name: { type: "string" },
-        }),
+        minimalEntity("Target", { id: { type: "string" } }),
         minimalEntity("Holder", { id: { type: "string" } }),
-        minimalEntity("LeftSide", {
-          id: { type: "enum", enum_values: ["x", "y"] },
-        }),
+        minimalEntity("LeftSide", { id: { type: "uuid" } }),
         minimalEntity("RightSide", { id: { type: "boolean" } }),
       ],
       links: [
@@ -367,22 +304,15 @@ describe("PostgresTargetEmitter — positive emission", () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     const schema = result.value.find((f) => f.path === "schema.ts")!;
-    // many_to_one FK column mirrors Target's doublePrecision id...
     expect(schema.content).toContain(
-      'target_id: doublePrecision("target_id").notNull().references(() => target.id),',
+      'target_id: text("target_id").notNull().references(() => target.id),',
     );
-    expect(schema.content).not.toContain('target_id: text("target_id")');
-    // ...and the junction columns mirror each side's id type (pgEnum, boolean).
     expect(schema.content).toContain(
-      'left_side_id: leftSideIdEnum("left_side_id").notNull().references(() => leftSide.id),',
+      'left_side_id: uuid("left_side_id").notNull().references(() => leftSide.id),',
     );
     expect(schema.content).toContain(
       'right_side_id: boolean("right_side_id").notNull().references(() => rightSide.id),',
     );
-    expect(schema.content).not.toContain("left_side_id: uuid(");
-    expect(schema.content).not.toContain("right_side_id: uuid(");
-    // The enum-referencing junction imports the target's pgEnum variable.
-    expect(schema.content).toContain("leftSideIdEnum");
     assertParsesAsTypeScript(schema.content, "schema.ts must parse");
   });
 });
