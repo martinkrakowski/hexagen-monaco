@@ -65,6 +65,9 @@ const MAX_ONTOLOGY_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
+// Opening a FIFO with no writer would otherwise wait for one; the `isFile`
+// check after the open then refuses it.
+const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
 
 /** Typed refusal for a failed `open`, mapped from the errno code. */
 function openError(
@@ -136,7 +139,10 @@ async function readOntologySourcePinned(
 ): Promise<Result<string, OntologyCodecError>> {
   let handle: FileHandle;
   try {
-    handle = await open(ontologyPath, constants.O_RDONLY | O_NOFOLLOW);
+    handle = await open(
+      ontologyPath,
+      constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK,
+    );
   } catch (cause) {
     return err(openError(cause, "ontologyPath", "MALFORMED_ONTOLOGY"));
   }
@@ -250,7 +256,7 @@ function readTargetFilePinned(
   const targetPath = nodePath.join(cumulative, segments[segments.length - 1]);
   let fd: number;
   try {
-    fd = openSync(targetPath, constants.O_RDONLY | O_NOFOLLOW);
+    fd = openSync(targetPath, constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") {
       return ok({ exists: false });
@@ -335,9 +341,11 @@ function readTargetFilePinned(
       // input fails closed instead of ever reading as "converged".
       let content: string;
       try {
-        content = new TextDecoder("utf8", { fatal: true }).decode(
-          Buffer.concat(parts),
-        );
+        content = new TextDecoder("utf8", {
+          fatal: true,
+          // A byte order mark is a difference: `generate` refuses such a file.
+          ignoreBOM: true,
+        }).decode(Buffer.concat(parts));
       } catch {
         return hostile(
           relativePath,

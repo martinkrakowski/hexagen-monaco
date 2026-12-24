@@ -1196,13 +1196,15 @@ How the engine locates the workspace root depends on `mode`:
 ## What's Bundled
 
 When `@hexagen-monaco/sync` is published, the tarball contains the sync engine
-plus four inlined workspace packages:
+plus these inlined workspace packages:
 
 | Bundled package                  | Purpose                                    |
 | -------------------------------- | ------------------------------------------ |
 | `@hexagen/governance`            | Linter report schemas and invariant rules  |
+| `@hexagen/ontology`              | Ontology checks and file generation        |
 | `@hexagen/project-configuration` | Manifest + project spec schemas            |
 | `@hexagen/shared`                | Shared value objects, logger, result types |
+| `@hexagen/template-engine`       | Project templates                          |
 | `@hexagen/visualization`         | Architecture graph schemas                 |
 
 Bundling is handled at build time by [`tsup`](https://tsup.egoist.dev/) and
