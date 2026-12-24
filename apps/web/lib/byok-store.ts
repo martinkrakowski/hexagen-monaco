@@ -39,7 +39,7 @@ import { createKeyStoreOn } from "./byok-key-store";
 export interface ByokStore {
   metadata: KeyMetadataStorePort;
   revocation: RevocationStorePort;
-  /** The table of encrypted keys. Nothing in the app calls it yet. */
+  /** The table of encrypted keys, which the app uses. */
   keys: KeyStorePort;
   close(): Promise<void>;
 }

@@ -12,13 +12,11 @@ import type { ChatMessage } from "@hexagen/local-llm";
 import type { ByokProvider } from "@hexagen/byok";
 
 // getProxyRequestUseCase (byok-wire) transitively imports SQLite (better-sqlite3)
-// for the durable revocation/metadata store — must run on the Node runtime, not
-// edge.
+// for the key store — must run on the Node runtime, not edge.
 export const runtime = "nodejs";
 
 interface ByokChatBody {
   messages: unknown[];
-  byokCiphertext?: string;
   byokProvider?: string;
   provider?: string;
   model?: string;
@@ -44,9 +42,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const isByokRequest =
-    typeof body.byokCiphertext === "string" &&
-    typeof body.byokProvider === "string";
+  // The stored key is loaded by the server, so the provider alone selects the
+  // own-key path. A `byokCiphertext` still sent by a client is ignored.
+  const isByokRequest = typeof body.byokProvider === "string";
 
   const session = await getServerSession(authOptions);
 
@@ -109,7 +107,6 @@ export async function POST(request: NextRequest) {
     try {
       const byokPort = getProxyRequestUseCase();
       const result = await byokPort.streamExecute({
-        ciphertext: body.byokCiphertext!,
         provider: body.byokProvider! as ByokProvider,
         payload: {
           messages: checked.messages,
@@ -125,22 +122,15 @@ export async function POST(request: NextRequest) {
 
       if (!result.success) {
         const status =
-          result.error.kind === "key_revoked"
-            ? 403
+          result.error.kind === "key_not_found"
+            ? 404
             : result.error.kind === "invalid_ciphertext"
               ? 400
               : 502;
         return NextResponse.json({ error: result.error.message }, { status });
       }
 
-      return new Response(result.value.stream, {
-        headers: {
-          ...SSE_HEADERS,
-          ...(result.value.rotatedCiphertext && {
-            "X-Byok-Rotated-Ciphertext": result.value.rotatedCiphertext,
-          }),
-        },
-      });
+      return new Response(result.value.stream, { headers: SSE_HEADERS });
     } catch (error) {
       const errorMessage =
         error instanceof Error

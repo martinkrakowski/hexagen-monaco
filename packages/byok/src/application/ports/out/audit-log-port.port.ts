@@ -7,6 +7,7 @@ export type AuditEventType =
   | "byok.key_revoked"
   | "byok.key_rotated"
   | "byok.proxy_called"
+  | "byok.use_refused"
   | "byok.decrypt_failure"
   | "byok.ip_anomaly"
   | "byok.rate_limit_hit";

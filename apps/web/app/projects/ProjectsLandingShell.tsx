@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { projectMode } from "@hexagen/shared";
 
@@ -9,6 +9,7 @@ import { useActiveWorkspace } from "@/contexts/ActiveWorkspaceContext";
 import { ProjectCardGrid } from "@/landing/ProjectCardGrid";
 import { BrowserProjectsDialog } from "@/landing/components/BrowserProjectsDialog";
 import { ProjectsShell } from "@/ProjectsShell";
+import { ShareDialog } from "../../features/project-sharing/ShareDialog";
 import Link from "next/link";
 import { Button } from "@hexagen/ui";
 import { Plus } from "lucide-react";
@@ -41,8 +42,12 @@ export function ProjectsLandingShell() {
     renameProject,
     refreshProjects,
     canDeleteProject,
+    projectSharing,
   } = useSavedProjects();
   const { clearActiveWorkspace } = useActiveWorkspace();
+  const [shareId, setShareId] = useState<string | null>(null);
+  const shareProject = projects.find((p) => p.id === shareId);
+  const sharing = shareProject ? projectSharing(shareProject.id) : null;
 
   useEffect(() => {
     clearActiveWorkspace();
@@ -104,8 +109,18 @@ export function ProjectsLandingShell() {
             onLoadProject={handleLoadProject}
             onDeleteProject={deleteProject}
             canDeleteProject={canDeleteProject}
+            canShareProject={(id) => projectSharing(id) !== null}
+            onShareProject={setShareId}
             onRenameProject={renameProject}
           />
+          {shareProject && sharing && (
+            <ShareDialog
+              projectId={shareProject.id}
+              projectName={shareProject.name}
+              sharing={sharing}
+              onClose={() => setShareId(null)}
+            />
+          )}
           <BrowserProjectsDialog onCopied={() => void refreshProjects()} />
         </>
       )}

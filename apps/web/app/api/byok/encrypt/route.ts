@@ -61,9 +61,9 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json(
     {
-      ciphertext: result.value.ciphertext,
       provider: result.value.provider,
       keyId: result.value.keyId,
+      lastFour: result.value.lastFour,
       createdAt: result.value.createdAt,
     },
     { status: 201 },

@@ -12,6 +12,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Web app: share a project from the project list or the project header. Give a person, an organisation or a team view or edit access by handle, and stop sharing again.
+
 Web app: at most two project scans run at the same time (`SCAN_MAX_CONCURRENT`). A scan that finds no free place is refused with a request to try again in a minute, and does not count against the daily limit.
 
 Web app: a repository scan whose result cannot be read now ends in an error, as an upload scan does.

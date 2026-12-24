@@ -18,6 +18,8 @@ import {
 import { getActiveTenantId, subscribeActiveTenant } from "../lib/active-tenant";
 import {
   isProjectPermissionPort,
+  isProjectSharingPort,
+  type ProjectSharing,
   isUnauthenticatedPersistenceError,
 } from "../lib/adapters/http-saved-projects.adapter";
 import { normalizeLoadedProjects } from "../lib/adapters/idb-saved-projects.adapter";
@@ -1006,10 +1008,14 @@ export function useSavedProjects() {
   const canDeleteProject = (id: string): boolean =>
     isProjectPermissionPort(port) ? port.canDeleteProject(id) : true;
 
+  const projectSharing = (id: string): ProjectSharing | null =>
+    isProjectSharingPort(port) ? port.projectSharing(id) : null;
+
   if (!mounted) {
     return {
       isLoading: true,
       canDeleteProject: () => true,
+      projectSharing: (): ProjectSharing | null => null,
       projects: [] as SavedProject[],
       saveProject: async () => null,
       saveCopy: async (): Promise<ProjectCopyResult> => ({
@@ -1042,6 +1048,7 @@ export function useSavedProjects() {
   return {
     isLoading,
     canDeleteProject,
+    projectSharing,
     projects,
     saveProject,
     saveCopy,

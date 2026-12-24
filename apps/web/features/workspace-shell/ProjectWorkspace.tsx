@@ -181,6 +181,7 @@ const ProjectWorkspaceLayout = React.memo(function ProjectWorkspaceLayout({
         <Header
           onLoadManifest={() => handleNavigate("/projects/new/import")}
           isEditing={isEditing}
+          projectId={ui.state.kind === "edit" ? ui.state.projectId : undefined}
           onNewProject={() => handleNavigate("/projects/new")}
           onOpenWelcomeManifest={() => handleNavigate("/projects/new/ai")}
           onNavigateToProjects={onNavigateToProjects}
