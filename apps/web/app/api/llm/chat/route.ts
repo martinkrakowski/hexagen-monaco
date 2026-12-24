@@ -141,7 +141,10 @@ export async function POST(request: NextRequest) {
       process.env.LLM_MODEL || "gpt-4o-mini",
     );
     const stream = await port.handleRequest(
-      { messages: checked.messages as ChatMessage[] },
+      {
+        messages: checked.messages as ChatMessage[],
+        signal: request.signal,
+      },
       { id: userId },
     );
 

@@ -75,11 +75,14 @@ export class LlmSuggestionAdapter implements SuggestionPort {
       prompt += `\n\n--- Currently open file ---\n${request.openFileContent}`;
     }
 
-    const result = await useCase.execute({
-      prompt,
-      context: { projectManifest: request.manifestYaml },
-      maxSuggestions: MAX_SUGGESTIONS,
-    });
+    const result = await useCase.execute(
+      {
+        prompt,
+        context: { projectManifest: request.manifestYaml },
+        maxSuggestions: MAX_SUGGESTIONS,
+      },
+      request.signal,
+    );
 
     if (!result.success) {
       return {

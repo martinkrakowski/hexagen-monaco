@@ -104,6 +104,8 @@ export type SuggestionOutcome =
 export interface SuggestionRequest {
   manifestYaml: string;
   openFileContent?: string;
+  /** Ends the model call when it aborts. */
+  signal?: AbortSignal;
 }
 
 export interface SuggestionPort {

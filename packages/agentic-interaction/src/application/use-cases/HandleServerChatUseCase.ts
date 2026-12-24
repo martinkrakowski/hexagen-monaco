@@ -3,9 +3,10 @@ import type {
   ServerLLMRequest,
   ServerLLMUserInfo,
 } from "../ports/in/ServerLLMRequestPort";
-import type {
-  LLMProviderPort,
-  LLMCompletionRequest,
+import {
+  PROVIDER_TIMEOUT_MESSAGE,
+  type LLMProviderPort,
+  type LLMCompletionRequest,
 } from "../../domain/ports/llm-provider.port";
 
 /**
@@ -33,6 +34,9 @@ const DEFAULT_MAX_ATTEMPTS = 5;
  */
 const DEFAULT_RETRY_BUDGET_MS = 240_000;
 
+/** How long a whole request may take, retries included; under the edge's 300s. */
+export const CHAT_REQUEST_TIMEOUT_MS = 285_000;
+
 export class HandleServerChatUseCase implements ServerLLMRequestPort {
   private readonly maxAttempts: number;
   private readonly retryBudgetMs: number;
@@ -42,6 +46,7 @@ export class HandleServerChatUseCase implements ServerLLMRequestPort {
     private readonly defaultModel: string,
     maxAttempts: number = DEFAULT_MAX_ATTEMPTS,
     retryBudgetMs: number = DEFAULT_RETRY_BUDGET_MS,
+    private readonly requestTimeoutMs: number = CHAT_REQUEST_TIMEOUT_MS,
   ) {
     // Always make at least one attempt; coerce a misconfigured value (NaN,
     // Infinity, fractional, 0/negative) to a finite sane integer rather than
@@ -59,7 +64,18 @@ export class HandleServerChatUseCase implements ServerLLMRequestPort {
     request: ServerLLMRequest,
     _userInfo: ServerLLMUserInfo, // userInfo reserved for future fine-grained ACLs / logging via injected LoggerPort
   ): Promise<ReadableStream<Uint8Array>> {
+    // Ends the provider calls: the caller's signal, a cancel of the returned
+    // stream, or the time limit of the whole request.
+    const abort = new AbortController();
+    // Set when nobody is left to read: nothing more is sent.
+    let gone = false;
+    const leave = () => {
+      gone = true;
+      abort.abort(new DOMException("The request was cancelled", "AbortError"));
+    };
+
     const completionRequest: LLMCompletionRequest = {
+      signal: abort.signal,
       model: this.defaultModel,
       messages: request.messages as Array<{
         role: "system" | "user" | "assistant";
@@ -70,14 +86,26 @@ export class HandleServerChatUseCase implements ServerLLMRequestPort {
     const provider = this.llmProvider;
     const maxAttempts = this.maxAttempts;
     const retryBudgetMs = this.retryBudgetMs;
+    const requestTimeoutMs = this.requestTimeoutMs;
     const encoder = new TextEncoder();
 
     const readableStream = new ReadableStream({
       async start(controller) {
-        const send = (frame: Record<string, unknown>) =>
+        const send = (frame: Record<string, unknown>) => {
+          if (gone) return;
           controller.enqueue(
             encoder.encode(`data: ${JSON.stringify(frame)}\n\n`),
           );
+        };
+        if (request.signal?.aborted) leave();
+        else request.signal?.addEventListener("abort", leave, { once: true });
+        const timer = setTimeout(
+          () =>
+            abort.abort(
+              new DOMException("The request timed out", "TimeoutError"),
+            ),
+          requestTimeoutMs,
+        );
 
         const startedAt = Date.now();
 
@@ -89,6 +117,10 @@ export class HandleServerChatUseCase implements ServerLLMRequestPort {
           let pendingError: string | null = null;
 
           for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (abort.signal.aborted) {
+              pendingError = PROVIDER_TIMEOUT_MESSAGE;
+              break;
+            }
             let attemptEmitted = false;
             let attemptError: string | null = null;
 
@@ -107,6 +139,11 @@ export class HandleServerChatUseCase implements ServerLLMRequestPort {
                     : String(result.error);
                 break;
               }
+            }
+
+            // Cut by the time limit: not an empty answer and not a whole one.
+            if (abort.signal.aborted && (attemptError || !attemptEmitted)) {
+              attemptError = PROVIDER_TIMEOUT_MESSAGE;
             }
 
             if (attemptEmitted) {
@@ -145,9 +182,16 @@ export class HandleServerChatUseCase implements ServerLLMRequestPort {
           // (every stream ends with `done`).
           send({ type: "done" });
         } finally {
-          controller.close();
+          clearTimeout(timer);
+          request.signal?.removeEventListener("abort", leave);
+          try {
+            controller.close();
+          } catch {
+            // A cancelled stream is closed already.
+          }
         }
       },
+      cancel: leave,
     });
 
     return readableStream;

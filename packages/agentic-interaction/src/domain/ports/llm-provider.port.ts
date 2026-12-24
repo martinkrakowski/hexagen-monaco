@@ -1,5 +1,9 @@
 import type { Result } from "@hexagen/shared";
 
+/** What a client is told when a model call ran out of time. */
+export const PROVIDER_TIMEOUT_MESSAGE =
+  "The model provider did not respond in time";
+
 export interface LLMMessage {
   role: "system" | "user" | "assistant";
   content: string;
@@ -11,6 +15,8 @@ export interface LLMCompletionRequest {
   temperature?: number;
   maxTokens?: number;
   stream?: boolean;
+  /** Ends the call, and the connection to the provider, when it aborts. */
+  signal?: AbortSignal;
 }
 
 export interface LLMCompletionResponse {

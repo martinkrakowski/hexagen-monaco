@@ -1,3 +1,5 @@
+import { PROVIDER_TIMEOUT_MESSAGE } from "../../domain/ports/llm-provider.port";
+
 /**
  * Fixed texts for model provider failures. These messages reach clients, so
  * they depend on the HTTP status alone and never on what the provider sent.
@@ -46,7 +48,7 @@ export function providerThrownError(error: unknown): Error {
     name === "SyntaxError"
       ? UNREADABLE_PROVIDER_RESPONSE
       : name === "TimeoutError"
-        ? "The model provider did not respond in time"
+        ? PROVIDER_TIMEOUT_MESSAGE
         : FAILED_REQUEST;
   return Object.assign(new Error(message), { name });
 }

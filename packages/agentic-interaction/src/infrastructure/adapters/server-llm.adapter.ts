@@ -12,15 +12,25 @@ import {
   withLlmSpan,
 } from "../telemetry/llm-span";
 import {
+  openProviderBody,
+  openProviderCall,
+  readProviderText,
+  type ProviderBody,
+} from "./provider-call";
+import {
   providerStatusMessage,
   providerThrownError,
 } from "./provider-error-message";
+
+/** How long one call may take, from the request to the end of the answer. */
+export const SERVER_PROVIDER_TIMEOUT_MS = 120_000;
 
 export class ServerLLMAdapter implements LLMProviderPort {
   constructor(
     private readonly apiKey: string,
     private readonly baseUrl: string = "https://api.openai.com/v1",
     private readonly defaultModel: string = "gpt-4o-mini",
+    private readonly timeoutMs: number = SERVER_PROVIDER_TIMEOUT_MS,
   ) {}
 
   /**
@@ -60,7 +70,9 @@ export class ServerLLMAdapter implements LLMProviderPort {
       "llm.chat",
       this.llmAttrs("chat", model),
       async () => {
+        const call = openProviderCall(request.signal, this.timeoutMs);
         try {
+          call.signal.throwIfAborted();
           const response = await fetch(`${this.baseUrl}/chat/completions`, {
             method: "POST",
             headers: {
@@ -73,9 +85,11 @@ export class ServerLLMAdapter implements LLMProviderPort {
               temperature: request.temperature ?? 0.7,
               max_tokens: request.maxTokens ?? 2048,
             }),
+            signal: call.signal,
           });
 
           if (!response.ok) {
+            response.body?.cancel().catch(() => {});
             return err(
               new Error(
                 `LLM API error: ${response.status} ${providerStatusMessage(response.status)}`,
@@ -83,10 +97,18 @@ export class ServerLLMAdapter implements LLMProviderPort {
             );
           }
 
-          const data = (await response.json()) as LLMCompletionResponse;
+          const data = JSON.parse(
+            await readProviderText(response, call.signal),
+          ) as LLMCompletionResponse;
           return ok(data);
         } catch (error) {
-          return err(providerThrownError(error));
+          return err(
+            providerThrownError(
+              call.signal.aborted ? call.signal.reason : error,
+            ),
+          );
+        } finally {
+          call.close();
         }
       },
       // A provider failure returned as an error Result must mark the span
@@ -103,7 +125,12 @@ export class ServerLLMAdapter implements LLMProviderPort {
       attributes: this.llmAttrs("chat.stream", model),
     });
 
+    const call = openProviderCall(request.signal, this.timeoutMs);
+    let body: ProviderBody | undefined;
+    let settled = false;
+
     try {
+      call.signal.throwIfAborted();
       const response = await fetch(`${this.baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
@@ -117,9 +144,11 @@ export class ServerLLMAdapter implements LLMProviderPort {
           max_tokens: request.maxTokens ?? 2048,
           stream: true,
         }),
+        signal: call.signal,
       });
 
       if (!response.ok) {
+        response.body?.cancel().catch(() => {});
         const error = new Error(
           `LLM API error: ${response.status} ${providerStatusMessage(response.status)}`,
         );
@@ -129,6 +158,7 @@ export class ServerLLMAdapter implements LLMProviderPort {
           code: SpanStatusCode.ERROR,
           message: error.name,
         });
+        settled = true;
         yield err(error);
         return;
       }
@@ -139,16 +169,17 @@ export class ServerLLMAdapter implements LLMProviderPort {
           code: SpanStatusCode.ERROR,
           message: error.name,
         });
+        settled = true;
         yield err(error);
         return;
       }
 
-      const reader = response.body.getReader();
+      body = openProviderBody(response.body, call.signal);
       const decoder = new TextDecoder();
       let buffer = "";
 
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await body.read();
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
@@ -174,13 +205,25 @@ export class ServerLLMAdapter implements LLMProviderPort {
       }
 
       span.setStatus({ code: SpanStatusCode.OK });
+      settled = true;
     } catch (error) {
+      const thrown = call.signal.aborted ? call.signal.reason : error;
       span.setStatus({
         code: SpanStatusCode.ERROR,
-        message: error instanceof Error ? error.name : "Error",
+        message: thrown instanceof Error ? thrown.name : "Error",
       });
-      yield err(providerThrownError(error));
+      settled = true;
+      yield err(providerThrownError(thrown));
     } finally {
+      // Reached unsettled when the consumer stopped early.
+      if (!settled && call.signal.aborted) {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: (call.signal.reason as Error).name,
+        });
+      }
+      body?.close();
+      call.close();
       span.end();
     }
   }

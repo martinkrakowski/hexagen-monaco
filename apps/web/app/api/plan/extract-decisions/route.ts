@@ -128,6 +128,7 @@ export async function POST(request: NextRequest) {
       // the adapter's 2048-token default silently truncates the tail (usually
       // "## Open questions") of a large multi-agent transcript's extraction.
       maxTokens: 4096,
+      signal: request.signal,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         {
