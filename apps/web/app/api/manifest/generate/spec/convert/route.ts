@@ -146,6 +146,9 @@ export async function POST(request: NextRequest) {
         }
       }, HEARTBEAT_INTERVAL_MS);
 
+      // Held until the result is known to be within the context limit.
+      const chunks: string[] = [];
+
       try {
         const llmAdapter = createLLMProviderSelector({
           preferLocal: false,
@@ -158,7 +161,7 @@ export async function POST(request: NextRequest) {
         const result = await useCase.execute(looseSpec, {
           signal: request.signal,
           onChunk: (chunk) => {
-            send({ type: "chunk", data: chunk });
+            chunks.push(chunk);
           },
         });
 
@@ -170,6 +173,7 @@ export async function POST(request: NextRequest) {
           quota.refund?.({ includeTotal: false });
           send({ type: "error", message: tooMany });
         } else if (result.success) {
+          for (const data of chunks) send({ type: "chunk", data });
           send({
             type: "done",
             configJson: result.value.configJson,

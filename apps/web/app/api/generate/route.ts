@@ -10,7 +10,6 @@ import { readAddOnAnswers } from "@/lib/add-on-answers";
 import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import { getToken } from "next-auth/jwt";
 import { guardBrownfieldProject } from "../../../lib/platform/brownfield-guard";
-import { contextLimitMessage } from "../../../lib/quota-store";
 import { readGenerationBody } from "@/lib/generation-body";
 
 interface GenerateRequestBody {
@@ -53,11 +52,6 @@ export async function POST(request: NextRequest) {
             system: "project",
             bounded_contexts: [],
           });
-
-    const tooMany = contextLimitMessage(finalManifest.bounded_contexts);
-    if (tooMany) {
-      return NextResponse.json({ error: tooMany }, { status: 400 });
-    }
 
     const exportConfig: ExportConfig = {
       destination,

@@ -11,7 +11,6 @@ import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import type { Manifest } from "@hexagen/sync";
 import { guardBrownfieldProject } from "../../../../lib/platform/brownfield-guard";
 import { readGenerationBody } from "@/lib/generation-body";
-import { contextLimitMessage } from "../../../../lib/quota-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -87,11 +86,6 @@ export async function POST(request: NextRequest) {
         { error: "Missing manifest or wizardData in request body" },
         { status: 400 },
       );
-    }
-
-    const tooMany = contextLimitMessage(manifest.bounded_contexts);
-    if (tooMany) {
-      return NextResponse.json({ error: tooMany }, { status: 400 });
     }
 
     const addOnsAnswers = readAddOnAnswers(body.wizardData);
