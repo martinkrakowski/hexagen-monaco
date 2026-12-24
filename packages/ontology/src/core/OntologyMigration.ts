@@ -47,6 +47,16 @@ import {
   rowSecurityStatements,
 } from "./LinkTables.js";
 import { uniqueIndexName } from "./UniqueIndexNames.js";
+import {
+  TENANT_REF_COLUMN,
+  isReferenceIdType,
+  plainForeignKeyName,
+  referenceColumnName,
+  referenceExpression,
+  referenceForeignKeyName,
+  refusedIdTypeMessage,
+  tenantRefKeyName,
+} from "./TenantReferences.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -124,6 +134,7 @@ const RESERVED_COLUMNS: ReadonlySet<string> = new Set([
   "source_system",
   "source_record_id",
   "source_location",
+  TENANT_REF_COLUMN,
 ]);
 
 const SUPPORTED_TYPES: ReadonlySet<string> = new Set([
@@ -521,6 +532,16 @@ function validateEntity(entity: OntologyEntity, path: string): string {
     }
     checkProperty(key, entity.properties[key], `${path}.properties.${key}`);
   }
+  if (propEntries.includes("id")) {
+    const idType = entity.properties["id"].type;
+    if (!isReferenceIdType(idType)) {
+      fail(
+        "UNSUPPORTED_TYPE",
+        `${path}.properties.id`,
+        refusedIdTypeMessage(safeEcho(entity.name), idType),
+      );
+    }
+  }
   for (const key of entity.identity_keys) {
     if (!propEntries.includes(key)) {
       fail(
@@ -888,6 +909,36 @@ function referencedIdSqlType(
   return columnSqlType(idProp, tableId, "id", path);
 }
 
+/** One generated reference column, as `schema.ts` declares it. */
+function referenceColumnSql(column: string, source: string): string {
+  return `"${column}" text GENERATED ALWAYS AS (${referenceExpression(source)}) STORED`;
+}
+
+/** The foreign key from a link column's reference to the target's `tenant_ref`. */
+function referenceForeignKeySql(
+  tableId: string,
+  column: string,
+  targetTableId: string,
+): string {
+  const name = referenceForeignKeyName(tableId, column);
+  return `ALTER TABLE "${tableId}" ADD CONSTRAINT "${name}" FOREIGN KEY ("${referenceColumnName(column)}") REFERENCES "${targetTableId}"("${TENANT_REF_COLUMN}");`;
+}
+
+/**
+ * The plain foreign key of a link column, under the name drizzle-kit gives the
+ * one `schema.ts` declares, so that a later push keeps it. A name PostgreSQL
+ * would cut is left to PostgreSQL, which picks a free one.
+ */
+function plainReferenceSql(
+  tableId: string,
+  column: string,
+  targetTableId: string,
+): string {
+  const name = plainForeignKeyName(tableId, column, targetTableId);
+  const references = `REFERENCES "${targetTableId}"("id")`;
+  return name === undefined ? references : `CONSTRAINT "${name}" ${references}`;
+}
+
 // ---------------------------------------------------------------------------
 // Link diffing (added / dropped / changed)
 // ---------------------------------------------------------------------------
@@ -936,7 +987,16 @@ function claimFkColumn(
       `generated foreign-key column "${safeEcho(column)}" on table "${tableId}" collides with an existing column`,
     );
   }
+  const reference = referenceColumnName(column);
+  if (set.has(reference)) {
+    fail(
+      "DUPLICATE_NAME",
+      path,
+      `property "${safeEcho(reference)}" on table "${tableId}" has the reserved name of the tenant reference column of the link column "${safeEcho(column)}"`,
+    );
+  }
   set.add(column);
+  set.add(reference);
 }
 
 /**
@@ -1102,12 +1162,16 @@ function diffLinks(
             `  "source_system" text NOT NULL,\n` +
             `  "source_record_id" text NOT NULL,\n` +
             `  "source_location" text NOT NULL,\n` +
-            `  "${fromColumn}" ${referencedIdSqlType(fromEntity, fromTableId, path)} NOT NULL REFERENCES "${fromTableId}"("id"),\n` +
-            `  "${toColumn}" ${referencedIdSqlType(toEntity, toTableId, path)} NOT NULL REFERENCES "${toTableId}"("id")\n` +
+            `  ${referenceColumnSql(referenceColumnName(fromColumn), fromColumn)},\n` +
+            `  "${fromColumn}" ${referencedIdSqlType(fromEntity, fromTableId, path)} NOT NULL ${plainReferenceSql(junctionId, fromColumn, fromTableId)},\n` +
+            `  ${referenceColumnSql(referenceColumnName(toColumn), toColumn)},\n` +
+            `  "${toColumn}" ${referencedIdSqlType(toEntity, toTableId, path)} NOT NULL ${plainReferenceSql(junctionId, toColumn, toTableId)}\n` +
             `);`,
         );
         addStatements.push(
           `CREATE UNIQUE INDEX "${indexName}" ON "${junctionId}" ("tenant_id", "${fromColumn}", "${toColumn}");`,
+          referenceForeignKeySql(junctionId, fromColumn, fromTableId),
+          referenceForeignKeySql(junctionId, toColumn, toTableId),
         );
         changes.push({
           kind: "add_link",
@@ -1141,15 +1205,25 @@ function diffLinks(
       // NOT NULL column without a default — emit a nullable column instead.
       // A holder table created in THIS migration is still empty and keeps
       // its NOT NULL rule.
-      if (fromByTableId.has(placement.holderTableId)) {
-        addStatements.push(
-          `ALTER TABLE "${placement.holderTableId}" ADD COLUMN "${placement.column}" ${referencedIdSqlType(targetEntity, placement.targetTableId, path)} REFERENCES "${placement.targetTableId}"("id"); -- nullable: safe add on existing rows`,
-        );
-      } else {
-        addStatements.push(
-          `ALTER TABLE "${placement.holderTableId}" ADD COLUMN "${placement.column}" ${referencedIdSqlType(targetEntity, placement.targetTableId, path)} NOT NULL REFERENCES "${placement.targetTableId}"("id");`,
-        );
-      }
+      const columnSql = `ALTER TABLE "${placement.holderTableId}" ADD COLUMN "${placement.column}" ${referencedIdSqlType(targetEntity, placement.targetTableId, path)}`;
+      const reference = plainReferenceSql(
+        placement.holderTableId,
+        placement.column,
+        placement.targetTableId,
+      );
+      addStatements.push(
+        fromByTableId.has(placement.holderTableId)
+          ? `${columnSql} ${reference}; -- nullable: safe add on existing rows`
+          : `${columnSql} NOT NULL ${reference};`,
+        // After its link column here: an added column's expression can only
+        // name columns the table already has.
+        `ALTER TABLE "${placement.holderTableId}" ADD COLUMN ${referenceColumnSql(referenceColumnName(placement.column), placement.column)};`,
+        referenceForeignKeySql(
+          placement.holderTableId,
+          placement.column,
+          placement.targetTableId,
+        ),
+      );
       changes.push({
         kind: "add_link",
         entity: name,
@@ -1200,17 +1274,25 @@ function diffLinks(
     } else {
       const placement = foreignKeyPlacement(prevLink, fromTableId, toTableId);
       // If the holder table is itself being dropped in this migration, its
-      // DROP TABLE already removes the FK column — skip the redundant
-      // column drop (the junction-table drop above still runs first).
+      // DROP TABLE already removes the FK columns. When the target table is
+      // dropped too, the columns go first: the tables are dropped by name, and
+      // PostgreSQL keeps a table a foreign key still points to.
+      const dropped = (tableId: string) =>
+        fromByTableId.has(tableId) && !toByTableId.has(tableId);
       if (
-        !(
-          fromByTableId.has(placement.holderTableId) &&
-          !toByTableId.has(placement.holderTableId)
-        )
+        !dropped(placement.holderTableId) ||
+        (placement.targetTableId !== placement.holderTableId &&
+          dropped(placement.targetTableId))
       ) {
-        dropStatements.push(
-          `ALTER TABLE "${placement.holderTableId}" DROP COLUMN "${placement.column}";`,
-        );
+        // The reference column first: it is computed from the link column.
+        for (const column of [
+          referenceColumnName(placement.column),
+          placement.column,
+        ]) {
+          dropStatements.push(
+            `ALTER TABLE "${placement.holderTableId}" DROP COLUMN "${column}";`,
+          );
+        }
       }
       changes.push({
         kind: "drop_link",
@@ -1293,7 +1375,17 @@ function emitCreateTable(
       `  "${key}" ${columnSqlType(prop, tableId, key, `entities[${safeEcho(entity.name)}].properties.${safeEcho(key)}`)} NOT NULL`,
     );
   }
+  lines.push(`  ${referenceColumnSql(TENANT_REF_COLUMN, "id")}`);
   statements.push(`CREATE TABLE "${tableId}" (\n${lines.join(",\n")}\n);`);
+  const tenantKey = tenantRefKeyName(tableId);
+  registry.claim(
+    tenantKey,
+    `entities[${safeEcho(entity.name)}]`,
+    "unique constraint",
+  );
+  statements.push(
+    `ALTER TABLE "${tableId}" ADD CONSTRAINT "${tenantKey}" UNIQUE ("${TENANT_REF_COLUMN}");`,
+  );
   // Identity keys get the index `schema.ts` declares, with its name and columns:
   // drizzle-kit push would replace a constraint of the same name by it.
   if (entity.identity_keys.length > 0) {
@@ -1658,6 +1750,10 @@ function buildPlan(
   }
 
   for (const entity of fromCanonical.entities) {
+    registry.reserve(
+      tenantRefKeyName(snakeCase(entity.name)),
+      "unique constraint",
+    );
     if (entity.identity_keys.length === 0) continue;
     registry.reserve(
       uniqueIndexName(snakeCase(entity.name), entity.identity_keys),

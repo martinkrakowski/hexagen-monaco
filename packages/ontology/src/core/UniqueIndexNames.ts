@@ -1,6 +1,6 @@
 // packages/ontology/src/core/UniqueIndexNames.ts
 //
-// The one definition of the unique index names the schema and migration
+// The one definition of the index and constraint names the schema and migration
 // outputs write, so that both give the same object the same name. In
 // PostgreSQL an index shares its namespace with the tables of its schema.
 
@@ -20,17 +20,23 @@ function fnv1a64(value: string): string {
 }
 
 /**
- * The name of the unique index over `tenant_id` and `columns` of a table.
- * A name of at most 63 characters is the plain one. A longer one keeps its
- * start and takes a hash of the whole plain name. Identifiers are ASCII, so
- * characters are bytes.
+ * A name of at most 63 characters is kept. A longer one keeps its start and
+ * takes a hash of the whole name before `suffix`, which `full` ends with.
+ * Identifiers are ASCII, so characters are bytes.
  */
+export function shortenName(full: string, suffix: string): string {
+  if (full.length <= MAX_NAME_LENGTH) return full;
+  const tail = `_${fnv1a64(full)}${suffix}`;
+  return `${full.slice(0, MAX_NAME_LENGTH - tail.length)}${tail}`;
+}
+
+/** The name of the unique index over `tenant_id` and `columns` of a table. */
 export function uniqueIndexName(
   tableId: string,
   columns: readonly string[],
 ): string {
-  const full = `${tableId}_tenant_id_${columns.join("_")}${SUFFIX}`;
-  if (full.length <= MAX_NAME_LENGTH) return full;
-  const tail = `_${fnv1a64(full)}${SUFFIX}`;
-  return `${full.slice(0, MAX_NAME_LENGTH - tail.length)}${tail}`;
+  return shortenName(
+    `${tableId}_tenant_id_${columns.join("_")}${SUFFIX}`,
+    SUFFIX,
+  );
 }

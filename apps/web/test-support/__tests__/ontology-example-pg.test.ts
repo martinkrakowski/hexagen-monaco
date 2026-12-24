@@ -234,6 +234,26 @@ describe("the example ontology applied to Postgres", () => {
     },
   );
 
+  it("refuses a link to another tenant's row, also without row security", async () => {
+    // The pool's user is a superuser: no policy applies to it.
+    const other = await database.pool.query<{ id: string }>(
+      "SELECT id FROM customer WHERE tenant_id = $1",
+      [TENANT_B],
+    );
+    for (const table of ["project", "customer_project"]) {
+      await expect(
+        database.pool.query(
+          `UPDATE "${table}" SET customer_id = $1 WHERE tenant_id = $2`,
+          [other.rows[0]!.id, TENANT_A],
+        ),
+        table,
+      ).rejects.toMatchObject({
+        code: "23503",
+        constraint: `${table}_customer_id_ref_fk`,
+      });
+    }
+  });
+
   it("runs rls.sql again and keeps a policy of the user's own", async () => {
     const script = readFileSync(join(EXAMPLE, "generated/rls.sql"), "utf8");
     await database.pool.query(
@@ -253,5 +273,69 @@ describe("the example ontology applied to Postgres", () => {
       "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relrowsecurity AND relforcerowsecurity ORDER BY relname",
     );
     expect(secured.rows.map((row) => row.relname)).toEqual(tables);
+  });
+});
+
+describe("an ontology with one foreign key name on two tables", () => {
+  let database: Awaited<ReturnType<typeof createTestPgDb>>;
+
+  beforeAll(async () => {
+    database = await createTestPgDb({ empty: true });
+  });
+
+  afterAll(async () => {
+    await database?.drop();
+  });
+
+  it("is applied with both keys", async () => {
+    const decode = (entities: string[], links: [string, string][]) => {
+      const decoded = decodeOntologyFromNode(
+        {
+          schema_version: "1.0",
+          access: { roles: { owner: ["general"] } },
+          entities: entities.map((name) => ({
+            name,
+            bounded_context: "intake",
+            sensitivity_group: "general",
+            identity_keys: ["code"],
+            provenance: ["seed"],
+            properties: { code: { type: "string" } },
+          })),
+          links: links.map(([from, to], i) => ({
+            name: `L${i}`,
+            from,
+            to,
+            cardinality: "many_to_one",
+            join: { from_field: "code", to_field: "code" },
+          })),
+          kinetic_actions: [],
+        },
+        { knownBoundedContexts: new Set(["intake"]) },
+      );
+      if (!decoded.success) throw decoded.error;
+      return decoded.value;
+    };
+    // order.item_type_id and order_item.type_id give the same name.
+    const plan = diffOntologyMigrations(
+      decode([], []),
+      decode(
+        ["Order", "ItemType", "OrderItem", "Type"],
+        [
+          ["Order", "ItemType"],
+          ["OrderItem", "Type"],
+        ],
+      ),
+      { isProxy: types.isProxy },
+    );
+    if (!plan.success) throw plan.error;
+    await database.pool.query(plan.value.files[0]!.content);
+    const keys = await database.pool.query<{ on_table: string }>(
+      `SELECT conrelid::regclass::text AS on_table FROM pg_constraint
+       WHERE conname = 'order_item_type_id_ref_fk' ORDER BY 1`,
+    );
+    expect(keys.rows.map((row) => row.on_table)).toEqual([
+      '"order"',
+      "order_item",
+    ]);
   });
 });

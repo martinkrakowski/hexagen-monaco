@@ -46,6 +46,8 @@ Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5
 
 **Ontology output: `rls.sql` can run any number of times.** It is one transaction that drops and recreates the policies it creates. Run it after every push or migration, before the application uses the database; `hexagen ontology generate` prints this after writing.
 
+**Ontology output: links stay within one tenant.** Every entity table gets `tenant_ref` with a unique constraint, and every link column gets `<column>_ref` with a foreign key to it. PostgreSQL computes these columns: never write them. A whole selected row written back with `update().set(row)` or `onConflictDoUpdate({ set: row })` is refused (error 428C9). A declared `id` of type number or enum is refused, and `tenant_ref` and `<column>_ref` are reserved names. `SET NULL` and `ON UPDATE` actions are not possible on the new key. Each row stores one more value per link, and each entity row one for itself. Adding a link to an existing table rewrites it under an `ACCESS EXCLUSIVE` lock, so plan that for a quiet time.
+
 **Ontology migrations: identity keys get a unique index.** A table created by a new migration has the index `schema.ts` declares, with the same name and columns, in place of a unique constraint. A migration leaves the constraint of an existing table in place; a push replaces it with the index. `ON CONFLICT (columns)` works with both. `ON CONFLICT ON CONSTRAINT <name>` does not work on a new table.
 
 Web app: a project can be saved as a copy.
