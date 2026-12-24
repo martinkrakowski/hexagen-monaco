@@ -51,6 +51,9 @@ export const SQL_DDL_OMISSION_KINDS = [
   "foreign-key-without-column",
   "table-name",
   "column-name",
+  "default",
+  "schema-prefix",
+  "left-out-table",
 ] as const;
 
 export type SqlDdlOmissionKind = (typeof SQL_DDL_OMISSION_KINDS)[number];
@@ -463,8 +466,13 @@ interface Name {
   readonly quoted: boolean;
 }
 
+/** Kinds that are listed and never refused, also by the strict reader. */
+type ListedOnlyKind = "default" | "schema-prefix";
+
+type RefusableKind = Exclude<SqlDdlOmissionKind, ListedOnlyKind>;
+
 /** The code with which the strict reader refuses each omission. */
-const STRICT_CODES: Record<SqlDdlOmissionKind, OntologyCodecErrorCode> = {
+const STRICT_CODES: Record<RefusableKind, OntologyCodecErrorCode> = {
   "not-null": "UNSUPPORTED_TYPE",
   null: "UNSUPPORTED_TYPE",
   unique: "UNSUPPORTED_TYPE",
@@ -477,16 +485,20 @@ const STRICT_CODES: Record<SqlDdlOmissionKind, OntologyCodecErrorCode> = {
   "foreign-key-without-column": "MALFORMED_ONTOLOGY",
   "table-name": "MALFORMED_ONTOLOGY",
   "column-name": "MALFORMED_ONTOLOGY",
+  "left-out-table": "MALFORMED_ONTOLOGY",
 };
 
 /** Count one omission, or refuse it when the reader is strict. */
 type Note = (
-  kind: SqlDdlOmissionKind,
+  kind: RefusableKind,
   code?: OntologyCodecErrorCode,
 ) => Result<null>;
 
+/** Count one listed-only omission; the strict reader ignores it. */
+type Tally = (kind: ListedOnlyKind) => void;
+
 function strictRefusal(
-  kind: SqlDdlOmissionKind,
+  kind: RefusableKind,
   code: OntologyCodecErrorCode = STRICT_CODES[kind],
 ): Result<never> {
   const message =
@@ -571,9 +583,14 @@ function readName(stream: TokenStream, context: string): Result<Name> {
 }
 
 /** `name` or `schema.name`; the schema prefix is dropped. */
-function readQualifiedName(stream: TokenStream, context: string): Result<Name> {
+function readQualifiedName(
+  stream: TokenStream,
+  context: string,
+  tally?: Tally,
+): Result<Name> {
   const first = readName(stream, context);
   if (!first.success || !stream.takeSymbol(".")) return first;
+  tally?.("schema-prefix");
   return readName(stream, context);
 }
 
@@ -882,10 +899,11 @@ const SECOND_PRIMARY_KEY = "multiple PRIMARY KEY clauses in one table";
 function readReferences(
   stream: TokenStream,
   note: Note,
+  tally: Tally,
   body: TableBody,
   from: readonly string[],
 ): Result<null> {
-  const table = readQualifiedName(stream, "REFERENCES clause");
+  const table = readQualifiedName(stream, "REFERENCES clause", tally);
   if (!table.success) return table;
   let to: string[] | undefined;
   if (stream.isSymbol("(")) {
@@ -918,6 +936,7 @@ function readReferences(
 function readTableConstraint(
   stream: TokenStream,
   note: Note,
+  tally: Tally,
   body: TableBody,
 ): Result<boolean> {
   const done = (res: Result<null>): Result<boolean> =>
@@ -946,7 +965,7 @@ function readTableConstraint(
     if (!columns.success) return columns;
     const word = stream.expectWord("REFERENCES", "FOREIGN KEY constraint");
     if (!word.success) return word;
-    return done(readReferences(stream, note, body, columns.value));
+    return done(readReferences(stream, note, tally, body, columns.value));
   }
   if (stream.takeWord("UNIQUE")) {
     const noted = note("unique");
@@ -990,6 +1009,7 @@ function readTableConstraint(
 function readColumnConstraints(
   stream: TokenStream,
   note: Note,
+  tally: Tally,
   body: TableBody,
   column: string,
 ): Result<null> {
@@ -1031,9 +1051,10 @@ function readColumnConstraints(
       }
       case "DEFAULT":
         res = skipDefaultExpression(stream);
+        if (res.success) tally("default");
         break;
       case "REFERENCES":
-        res = readReferences(stream, note, body, [column]);
+        res = readReferences(stream, note, tally, body, [column]);
         break;
       case "CHECK": {
         const noted = note("check");
@@ -1137,6 +1158,10 @@ function parseCreateTableStatement(
     return ok(null);
   };
 
+  const tally: Tally = (kind) => {
+    if (!strict) omitted.set(kind, (omitted.get(kind) ?? 0) + 1);
+  };
+
   const create = stream.next();
   if (create === undefined || create.kind !== "word") {
     return fail("MALFORMED_ONTOLOGY", "sql", "empty SQL statement");
@@ -1169,7 +1194,7 @@ function parseCreateTableStatement(
     const existsRes = stream.expectWord("EXISTS", "IF NOT EXISTS");
     if (!existsRes.success) return existsRes;
   }
-  const name = readQualifiedName(stream, "CREATE TABLE");
+  const name = readQualifiedName(stream, "CREATE TABLE", tally);
   if (!name.success) return name;
   const openRes = stream.expectSymbol("(", "CREATE TABLE");
   if (!openRes.success) return openRes;
@@ -1233,7 +1258,7 @@ function parseCreateTableStatement(
     }
     expectItem = false;
 
-    const constraint = readTableConstraint(stream, note, body);
+    const constraint = readTableConstraint(stream, note, tally, body);
     if (!constraint.success) return constraint;
     if (constraint.value) continue;
 
@@ -1259,7 +1284,13 @@ function parseCreateTableStatement(
     }
     const type = readColumnType(stream);
     if (!type.success) return type;
-    const constraints = readColumnConstraints(stream, note, body, columnName);
+    const constraints = readColumnConstraints(
+      stream,
+      note,
+      tally,
+      body,
+      columnName,
+    );
     if (!constraints.success) return constraints;
 
     body.columnNames.add(columnName);
@@ -1326,7 +1357,8 @@ function assembleReading(
     kind: SqlDdlOmissionKind,
     count: number,
   ): Result<null> => {
-    if (strict) return strictRefusal(kind);
+    // Listed-only kinds are never collected by the strict reader.
+    if (strict) return strictRefusal(kind as RefusableKind);
     const kinds = counts.get(table) ?? new Map<SqlDdlOmissionKind, number>();
     kinds.set(kind, (kinds.get(kind) ?? 0) + count);
     counts.set(table, kinds);
@@ -1348,6 +1380,8 @@ function assembleReading(
     if (refused > 0) {
       const noted = add(name, "column-name", refused);
       if (!noted.success) return noted;
+      const leftOut = add(name, "left-out-table", 1);
+      if (!leftOut.success) return leftOut;
       continue;
     }
     for (const [kind, count] of table.omitted) {
