@@ -463,6 +463,28 @@ describe("BrownfieldImportPage", () => {
       );
     });
 
+    it("429 from the daily limit says so, with the route's message", async () => {
+      await upload(
+        reply(
+          429,
+          {
+            error:
+              "You've reached the free-tier daily limit of 5 project scans. It resets at midnight UTC.",
+            kind: "scan",
+          },
+          { "Retry-After": "3600" },
+        ),
+      );
+      await waitFor(() => {
+        expect(screen.getByRole("alert").textContent).toMatch(
+          /scan limit has been reached/,
+        );
+      });
+      expect(screen.getByRole("alert").textContent).toMatch(
+        /resets at midnight UTC/,
+      );
+    });
+
     it("429 without a Retry-After header degrades to a vaguer instruction", async () => {
       await upload(reply(429, { success: false, error: "Too many requests." }));
       await waitFor(() => {
