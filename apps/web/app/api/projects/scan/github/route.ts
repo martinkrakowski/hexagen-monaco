@@ -18,6 +18,7 @@ import {
   type RepoReference,
   type RepoReferenceRejection,
 } from "@/lib/project-scan/clone";
+import * as slots from "@/lib/project-scan/scan-slots";
 import { logger } from "../../../../../lib/structured-logger";
 
 /**
@@ -36,8 +37,8 @@ import { logger } from "../../../../../lib/structured-logger";
  * - the kill switch (`BROWNFIELD_GITHUB_SCAN`, default OFF) as the FIRST
  *   statement, so an unconfigured deployment has no route at all;
  * - the gate order — kill switch, then same-origin + per-IP rate limit, then
- *   the daily scan quota, then validation, then the preflight, and only then
- *   the charge and the clone;
+ *   the daily scan quota and a look for a free scan slot, then validation,
+ *   then the preflight, and only then the slot, the charge and the clone;
  * - the error surface: every failure is one of the F-35 codes, and the client
  *   never sees git's stderr, a filesystem path, or a hostname.
  */
@@ -139,6 +140,17 @@ function ndjsonError(
   );
 }
 
+/** Not `quotaDenial`: a busy server is not a reached daily limit. */
+function scanBusy(runId: string): NextResponse {
+  const frame = errorFrame("scan_could_not_run", runId, "busy");
+  const message = slots.SCAN_BUSY_MESSAGE;
+  const retryAfter = String(slots.SCAN_BUSY_RETRY_SECONDS);
+  return new NextResponse(`${JSON.stringify({ ...frame, message })}\n`, {
+    status: 429,
+    headers: { "Content-Type": NDJSON_CONTENT_TYPE, "Retry-After": retryAfter },
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /* Route                                                               */
 /* ------------------------------------------------------------------ */
@@ -174,6 +186,7 @@ async function handleGithubScan(
   // request is made on their behalf.
   const exhausted = quota.precheck();
   if (exhausted) return await quotaDenial(exhausted, runId);
+  if (!slots.scanSlotAvailable()) return scanBusy(runId);
 
   let body: unknown;
   try {
@@ -221,17 +234,24 @@ async function handleGithubScan(
     return ndjsonError(preflight.code, runId, { reason: "preflight" });
   }
 
+  const release = slots.acquireScanSlot();
+  if (!release) return scanBusy(runId);
+
   // Point of no return: below this line the server clones and executes. One
   // request, one charge; `charge()` memoizes so this cannot double-count.
   const denied = quota.charge();
-  if (denied) return await quotaDenial(denied, runId);
+  if (denied) {
+    release();
+    return await quotaDenial(denied, runId);
+  }
 
   const resolved: RepoReference =
     reference.ref === null && preflight.defaultBranch !== null
       ? { ...reference, ref: preflight.defaultBranch }
       : reference;
 
-  return streamScan({ request, reference: resolved, projectName, runId });
+  const input = { request, reference: resolved, projectName, runId, release };
+  return streamScan(input);
 }
 
 /**
@@ -289,6 +309,8 @@ interface StreamInput {
   reference: RepoReference;
   projectName: string;
   runId: string;
+  /** Frees the scan slot; called when the work has ended. */
+  release: () => void;
 }
 
 function streamScan(input: StreamInput): NextResponse {
@@ -391,6 +413,7 @@ function streamScan(input: StreamInput): NextResponse {
         });
         send(errorFrame("scan_could_not_run", input.runId, "unexpected"));
       } finally {
+        input.release();
         input.request.signal.removeEventListener("abort", onRequestAbort);
         closed = true;
         try {
