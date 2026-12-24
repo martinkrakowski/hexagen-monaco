@@ -868,6 +868,42 @@ describe("ImportProjectSpecPage", () => {
     );
   });
 
+  it("a reload after an unfinished conversion does not send it again", async () => {
+    sessionStorage.clear();
+    let conversions = 0;
+    server.use(
+      http.post("/api/manifest/generate/spec/convert", () => {
+        conversions++;
+        return new HttpResponse('{"type":"error","message":"model failed"}\n', {
+          status: 200,
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    const first = render(<ImportProjectSpecPage />);
+    await user.upload(
+      screen.getByLabelText(/upload manifest or spec/i),
+      new File(
+        [
+          "We have bounded contexts, some aggregates and value objects. This should trigger the semi-structured mode.",
+        ],
+        "loose.txt",
+        { type: "text/plain" },
+      ),
+    );
+    await screen.findByText(/model failed/);
+
+    first.unmount();
+    render(<ImportProjectSpecPage />);
+    const retry = await screen.findByRole("button", {
+      name: /retry conversion/i,
+    });
+    assert.strictEqual(conversions, 1);
+
+    await user.click(retry);
+    await waitFor(() => assert.strictEqual(conversions, 2));
+  });
+
   it("silent stream death: surfaces a failed state and the footer Retry re-runs to success", async () => {
     // First request: the NDJSON stream ends after stage-start with NO
     // done/error frame (server crash / proxy close). The page must surface a

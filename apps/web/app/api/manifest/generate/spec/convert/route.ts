@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkRateLimit } from "../../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../../lib/enforce-quota";
+import { contextLimitMessage } from "../../../../../../lib/quota-store";
 import {
   ExecuteLooseSpecConversionUseCase,
   MAX_LOOSE_SPEC_INPUT_CHARS,
@@ -145,6 +146,9 @@ export async function POST(request: NextRequest) {
         }
       }, HEARTBEAT_INTERVAL_MS);
 
+      // Held until the result is known to be within the context limit.
+      const chunks: string[] = [];
+
       try {
         const llmAdapter = createLLMProviderSelector({
           preferLocal: false,
@@ -157,11 +161,19 @@ export async function POST(request: NextRequest) {
         const result = await useCase.execute(looseSpec, {
           signal: request.signal,
           onChunk: (chunk) => {
-            send({ type: "chunk", data: chunk });
+            chunks.push(chunk);
           },
         });
 
-        if (result.success) {
+        const tooMany = result.success
+          ? contextLimitMessage(result.value.config.bounded_contexts)
+          : null;
+        if (tooMany) {
+          // The model call was made: the total keeps its count.
+          quota.refund?.({ includeTotal: false });
+          send({ type: "error", message: tooMany });
+        } else if (result.success) {
+          for (const data of chunks) send({ type: "chunk", data });
           send({
             type: "done",
             configJson: result.value.configJson,

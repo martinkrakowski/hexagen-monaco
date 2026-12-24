@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
 import { checkRateLimit } from "../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../lib/enforce-quota";
-import { longOptionMessage } from "../../../../../lib/quota-store";
+import {
+  contextLimit,
+  longOptionMessage,
+} from "../../../../../lib/quota-store";
 import {
   DESCRIPTION_MAX_LENGTH,
   ExecuteFullStagedGenerationUseCase,
@@ -171,6 +174,8 @@ export async function POST(request: NextRequest) {
           llmAdapter,
           transactionManager,
           {
+            maxContexts: contextLimit(),
+            onContextLimit: () => quota.refund?.({ includeTotal: false }),
             ...(stage1Refinement ? { stage1Refinement } : {}),
             ...(stage6Reviewer ? { stage6Reviewer } : {}),
           },

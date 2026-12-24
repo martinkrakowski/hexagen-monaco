@@ -46,6 +46,10 @@ vi.mock("@/lib/wire.server", async (importOriginal) => ({
   getGovernanceSuggestions: () => ({ suggest: model.suggest }),
 }));
 
+import { ExecuteLooseSpecConversionUseCase } from "@hexagen/agentic-interaction";
+import { POST as exportZip } from "../export/zip/route";
+import { POST as generateProject } from "../generate/route";
+import { POST as bootstrap } from "../projects/bootstrap/route";
 import { POST as chat } from "../llm/chat/route";
 import { POST as extract } from "../plan/extract-decisions/route";
 import { POST as suggestions } from "../governance/suggestions/route";
@@ -253,5 +257,159 @@ describe("a request refused before any model call is not counted", () => {
     assert.equal(status, 400);
     assert.equal(used("generation"), 0);
     noModelCall();
+  });
+});
+
+const named = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({ name: `context-${i}` }));
+
+const specOf = (count: number) =>
+  `bounded_contexts:\n${named(count)
+    .map((c) => `  - name: ${c.name}\n`)
+    .join("")}`;
+
+/** A model that accepts `count` contexts at the classification stage. */
+function modelAccepting(count: number) {
+  const answers = [
+    '{"type":"intent","value":"a shop"}',
+    '{"type":"noun","value":"Order"}',
+    named(count)
+      .map(({ name }) =>
+        JSON.stringify({
+          status: "accepted",
+          name,
+          type: "core",
+          responsibility: "Orders",
+          aggregateRoots: ["Order"],
+          useCaseNames: ["CreateOrder"],
+          eventsPublished: [],
+          reasoning: "core",
+        }),
+      )
+      .join("\n"),
+  ];
+  let sent = 0;
+  const perContextCall = vi.fn();
+  model.selector.mockReturnValueOnce({
+    sendRequest: async () => ({
+      success: true,
+      value: { content: answers[Math.min(sent++, answers.length - 1)] },
+    }),
+    streamStructuredRequest: perContextCall,
+  });
+  return perContextCall;
+}
+
+const overLimit = /13.*12|12.*13/;
+const contextRefusal = /13 \(limit: 12\)|bounded contexts at a time/;
+
+describe("a generation takes at most 12 bounded contexts", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("refuses 13 on spec, uncounted", async () => {
+    const { status, text } = await call(generateSpec, { config: specOf(13) });
+    assert.equal(status, 400);
+    assert.match(text, overLimit);
+    assert.equal(used("generation"), 0);
+  });
+
+  it.each([
+    [
+      "api/generate",
+      generateProject,
+      { manifest: { system: "x", bounded_contexts: named(13) } },
+    ],
+    [
+      "export/zip",
+      exportZip,
+      { manifest: { system: "x", bounded_contexts: named(13) } },
+    ],
+    [
+      "projects/bootstrap",
+      bootstrap,
+      {
+        system: "x",
+        scope: "x",
+        architecture: "modular-monolith",
+        contexts: named(13),
+      },
+    ],
+  ] as const)(
+    "does not apply to %s, which makes no model call",
+    async (_name, handler, body) => {
+      const { text } = await call(handler, body);
+      assert.doesNotMatch(text, /bounded contexts at a time/);
+      assert.equal(model.provider.mock.calls.length, 0);
+    },
+  );
+
+  it.each([
+    ["generate", generate],
+    ["generate/local", generateLocal],
+    ["generate/stage", generateStage],
+  ] as const)(
+    "stops %s before the per-context calls and gives the unit back",
+    async (_name, handler) => {
+      const total = getQuotaStore().peek("total", "generation").used;
+      const perContextCall = modelAccepting(13);
+      const { text } = await call(handler, { description: DESCRIPTION });
+      assert.match(text, overLimit);
+      assert.equal(perContextCall.mock.calls.length, 0);
+      assert.equal(used("generation"), 0);
+      // Model calls were made: the total for all accounts keeps the count.
+      assert.equal(getQuotaStore().peek("total", "generation").used, total + 1);
+    },
+  );
+
+  function converting(count: number) {
+    vi.spyOn(
+      ExecuteLooseSpecConversionUseCase.prototype,
+      "execute",
+    ).mockImplementation(async (_spec, options) => {
+      options?.onChunk?.("partial-reply");
+      return {
+        success: true,
+        value: { configJson: "{}", config: { bounded_contexts: named(count) } },
+      } as never;
+    });
+  }
+
+  it("refuses a conversion that yields 13, and gives the unit back", async () => {
+    converting(13);
+    const { text } = await call(convertSpec, { looseSpec: "s" });
+    assert.match(text, overLimit);
+    assert.doesNotMatch(text, /"done"|partial-reply/);
+    assert.equal(used("generation"), 0);
+  });
+
+  it("sends the reply of an accepted conversion", async () => {
+    converting(12);
+    const { text } = await call(convertSpec, { looseSpec: "s" });
+    assert.match(text, /partial-reply/);
+    assert.match(text, /"done"/);
+  });
+
+  it.each([
+    ["generate", generate],
+    ["generate/local", generateLocal],
+    ["generate/stage", generateStage],
+    ["spec/convert", convertSpec],
+  ] as const)(
+    "gives only one unit a day back, so a second %s run counts",
+    async (_name, handler) => {
+      for (const attempt of [0, 1]) {
+        if (handler === convertSpec) converting(13);
+        else modelAccepting(13);
+        await call(handler, { description: DESCRIPTION, looseSpec: "s" });
+        assert.equal(used("generation"), attempt);
+      }
+    },
+  );
+
+  it("takes the limit from its setting", async () => {
+    vi.stubEnv("QUOTA_USER_CONTEXTS", "13");
+    const { status } = await call(generateSpec, { config: specOf(13) });
+    assert.equal(status, 200);
+    assert.equal(used("generation"), 1);
   });
 });

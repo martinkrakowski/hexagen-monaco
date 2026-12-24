@@ -137,7 +137,7 @@ function stageToPhase(stage: number): StagedPhase {
  * What to show for a refused request: the `message` of the body the generation
  * routes answer with (`{"type":"error","message":…}`), or any other body as is.
  */
-function refusalText(body: string): string {
+export function refusalText(body: string): string {
   try {
     const parsed = JSON.parse(body) as {
       type?: unknown;
@@ -321,8 +321,6 @@ export function useStagedGenerationStream(
       };
 
       try {
-        const MAX_RECONNECT_ATTEMPTS = 3;
-        const BASE_DELAY_MS = 1000;
         const READ_TIMEOUT_MS = 300000; // 5 minutes to accommodate rate-limited endpoints (e.g., NVIDIA free tier at 40tps)
 
         let lastDataTime = Date.now();
@@ -336,61 +334,9 @@ export function useStagedGenerationStream(
         let sawTerminalFrame = false;
         // Set by the inactivity watchdog just before it cancels the reader
         // (cancel() resolves the pending read() with done: true — no throw, so
-        // no reconnect attempt) so the missing-terminal-frame handler can
+        // no lost-connection error) so the missing-terminal-frame handler can
         // surface a distinct timeout message instead of a generic one.
         let timedOut = false;
-
-        const attemptReconnect = async (
-          attempt: number,
-        ): Promise<ReadableStreamDefaultReader | null> => {
-          if (attempt >= MAX_RECONNECT_ATTEMPTS) {
-            logger.error(
-              `[SSE] Max reconnection attempts (${MAX_RECONNECT_ATTEMPTS}) reached`,
-            );
-            return null;
-          }
-
-          const delay = BASE_DELAY_MS * Math.pow(2, attempt);
-          logger.info(
-            `[SSE] Reconnecting in ${delay}ms (attempt ${attempt + 1}/${MAX_RECONNECT_ATTEMPTS})`,
-          );
-
-          await new Promise((resolve) => setTimeout(resolve, delay));
-
-          // An abort that lands WHILE the backoff sleeps must end it here.
-          // Returning (rather than fetching) is what keeps this run from
-          // spending another 2s/4s tier on a signal it already knows is dead:
-          // the fetch below would reject with an AbortError, which the catch
-          // would otherwise read as "connection still lost" and escalate.
-          if (controller.signal.aborted) {
-            logger.info("[SSE] Reconnect aborted while backing off");
-            return null;
-          }
-
-          try {
-            const newResponse = await fetchWithCsrf(endpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(body),
-              // This RUN's signal, never `abortRef.current?.signal`: a later
-              // generate() replaces that ref, so a run backing off would wake
-              // up on the new run's live signal and reconnect as a zombie read
-              // loop against an endpoint the live run is already using.
-              signal: controller.signal,
-            });
-            if (!newResponse.ok || !newResponse.body) return null;
-            return newResponse.body.getReader();
-          } catch (error) {
-            // An AbortError is the ABORT, not another lost connection —
-            // escalating past it would leave a 2s/4s timer alive for a run
-            // nobody is waiting on.
-            if (controller.signal.aborted || isAbortError(error)) {
-              logger.info("[SSE] Reconnect attempt aborted, giving up");
-              return null;
-            }
-            return attemptReconnect(attempt + 1);
-          }
-        };
 
         const response = await fetchWithCsrf(endpoint, {
           method: "POST",
@@ -404,7 +350,7 @@ export function useStagedGenerationStream(
           throw new Error(refusalText(text) || `HTTP ${response.status}`);
         }
 
-        let reader = response.body.getReader();
+        const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
 
@@ -548,27 +494,21 @@ export function useStagedGenerationStream(
             } catch (readError) {
               // A failed read is only a LOST CONNECTION when the run is still
               // wanted. If the request was aborted, the read is the ABORT
-              // surfacing (an aborted body errors the pending read), and
-              // reconnecting refetched a run nobody is watching — leaving the
-              // 1s/2s/4s backoff timers running after the consumer unmounted.
-              //
-              // `controller` is this run's own AbortController — the same object
-              // the unmount cleanup reaches through `abortRef` — so this stays
-              // correct even once a later generate() has re-pointed
-              // `abortRef.current` at a different run. Rethrowing hands the
-              // outcome to the aborted-run branch of the outer catch, which is
-              // the same path a cancel during the fetch takes.
+              // surfacing (an aborted body errors the pending read).
+              // `controller` is this run's own AbortController, so this stays
+              // correct once a later generate() has re-pointed
+              // `abortRef.current`. Rethrowing hands the outcome to the
+              // aborted-run branch of the outer catch.
               if (controller.signal.aborted) {
-                logger.info("[SSE] Stream aborted, not reconnecting");
+                logger.info("[SSE] Stream aborted");
                 throw readError;
               }
-              logger.warn("[SSE] Connection lost, attempting reconnect...");
-              const newReader = await attemptReconnect(0);
-              if (!newReader) {
-                throw new Error("SSE connection lost and reconnection failed");
-              }
-              reader = newReader;
-              continue;
+              // Sending the request again would start, and count, a second
+              // run: that is the user's call (`retry`).
+              logger.warn("[SSE] Connection lost");
+              throw new Error(
+                "The connection was lost before generation finished. Please retry.",
+              );
             }
           }
         } finally {

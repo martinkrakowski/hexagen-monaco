@@ -109,6 +109,8 @@ export default function ImportProjectSpecPage() {
   const [originalSpecText, setOriginalSpecText] = useState<string | null>(null);
   const [cameFromConversion, setCameFromConversion] = useState(false);
   const [isJsonDisclosed, setIsJsonDisclosed] = useState(false);
+  // A reload found a conversion that had not finished.
+  const [conversionInterrupted, setConversionInterrupted] = useState(false);
   // Set when a generated manifest fails to parse into wizard data — shown
   // inline on the generating step (there is no preview screen to fall back
   // to; approval happens once, on /projects/new/ai/accept).
@@ -141,6 +143,11 @@ export default function ImportProjectSpecPage() {
     warnings: conversionWarnings,
     reset: resetConversion,
   } = useLooseSpecConversion();
+  const shownConversionError =
+    conversionError ??
+    (conversionInterrupted
+      ? "The conversion did not finish before the page was reloaded."
+      : null);
 
   useEffect(() => {
     const saved = readImportSpec();
@@ -151,6 +158,7 @@ export default function ImportProjectSpecPage() {
 
   const runConversion = useCallback(
     async (rawContent: string) => {
+      setConversionInterrupted(false);
       setCameFromConversion(true);
       setPageState("CONVERTING_LOOSE_SPEC");
       resetConversion();
@@ -233,7 +241,14 @@ export default function ImportProjectSpecPage() {
       setSpecSummary(parsed ? extractSpecSummary(parsed) : null);
     } else if (mode === "semi-structured") {
       setSpecContent(content);
-      void runConversion(content);
+      if (options?.rehydratedFromSession) {
+        // Converting again is a second counted call: the user chooses it.
+        setConversionInterrupted(true);
+        setCameFromConversion(true);
+        setPageState("CONVERTING_LOOSE_SPEC");
+      } else {
+        void runConversion(content);
+      }
     } else {
       setCameFromConversion(false);
       setSpecContent(content);
@@ -611,7 +626,7 @@ export default function ImportProjectSpecPage() {
     if (pageState === "CONVERTING_LOOSE_SPEC") {
       // When conversion has failed, offer recovery paths. While in flight,
       // only Cancel is available.
-      if (conversionError) {
+      if (shownConversionError) {
         return (
           <>
             <Button variant="outline" onClick={handleReset}>
@@ -830,7 +845,7 @@ export default function ImportProjectSpecPage() {
 
             {pageState === "CONVERTING_LOOSE_SPEC" && (
               <SpecConvertingStep
-                conversionError={conversionError}
+                conversionError={shownConversionError}
                 progressMessage={conversionProgressMessage}
               />
             )}

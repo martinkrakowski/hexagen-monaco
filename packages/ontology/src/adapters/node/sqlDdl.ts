@@ -6,14 +6,13 @@
 // a file that grows after `fstat` still fails closed.
 
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import type { FileHandle } from "node:fs/promises";
 import {
   err,
   ok,
   OntologyCodecError,
   type Result,
 } from "../../core/OntologyAst.js";
+import { readRegularFile } from "./readRegularFile.js";
 import { MAX_STRING_LENGTH } from "../../core/OntologyCodec.js";
 import {
   MAX_DISCOVERY_TABLES,
@@ -28,9 +27,6 @@ import {
   readParseSqlDdlOptions,
 } from "../../core/SqlDdlReader.js";
 import { compareCodePoint } from "../../core/OntologyCodec.js";
-
-/** Chunk size for bounded reads from a pinned descriptor. */
-const READ_CHUNK_BYTES = 64 * 1024;
 
 // Fail closed: if the platform does not expose `O_NOFOLLOW`, opening without
 // it would follow symlinks, which the adapter refuses by contract.
@@ -71,75 +67,9 @@ function openError(cause: unknown, field: string): OntologyCodecError {
 }
 
 /**
- * Read one DDL file's contents through an already-pinned descriptor,
- * refusing non-regular files and enforcing the cumulative byte budget both
- * via `fstat` before allocation and via the bounded chunked read itself.
- */
-async function readFromPinnedHandle(
-  handle: FileHandle,
-  filePath: string,
-  budget: { total: number },
-): Promise<Result<string, OntologyCodecError>> {
-  {
-    let st: Awaited<ReturnType<FileHandle["stat"]>>;
-    try {
-      st = await handle.stat();
-    } catch (cause) {
-      return err(openError(cause, filePath));
-    }
-    if (!st.isFile()) {
-      return hostile(
-        filePath,
-        `${filePath} is not a regular file (refusing directories, devices, and FIFOs)`,
-      );
-    }
-    if (budget.total + st.size > MAX_DISCOVERY_SOURCE_BYTES) {
-      return err(
-        new OntologyCodecError(
-          "BOUNDS_EXCEEDED",
-          "MAX_DISCOVERY_SOURCE_BYTES",
-          `cumulative DDL source bytes would exceed MAX_DISCOVERY_SOURCE_BYTES (${MAX_DISCOVERY_SOURCE_BYTES})`,
-        ),
-      );
-    }
-    const chunks: Buffer[] = [];
-    let total = budget.total;
-    let at = 0;
-    for (;;) {
-      const chunk = Buffer.alloc(
-        Math.min(READ_CHUNK_BYTES, MAX_DISCOVERY_SOURCE_BYTES + 1 - total),
-      );
-      let bytesRead: number;
-      try {
-        bytesRead = (await handle.read(chunk, 0, chunk.length, at)).bytesRead;
-      } catch (cause) {
-        return err(openError(cause, filePath));
-      }
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      if (total > MAX_DISCOVERY_SOURCE_BYTES) {
-        // The file grew after fstat: fail closed without echoing contents.
-        return err(
-          new OntologyCodecError(
-            "BOUNDS_EXCEEDED",
-            "MAX_DISCOVERY_SOURCE_BYTES",
-            `file ${filePath} grew past MAX_DISCOVERY_SOURCE_BYTES (${MAX_DISCOVERY_SOURCE_BYTES}) during read`,
-          ),
-        );
-      }
-      at += bytesRead;
-      chunks.push(chunk.subarray(0, bytesRead));
-    }
-    budget.total = total;
-    return ok(Buffer.concat(chunks).toString("utf8"));
-  }
-}
-
-/**
- * Pin and read one DDL file through a descriptor opened with `O_NOFOLLOW`.
- * Closing the descriptor is itself a reflective operation on hostile input:
- * a rejecting `close()` is mapped to a typed `HOSTILE_INPUT` refusal and
- * never allowed to escape as a thrown rejection.
+ * Read one DDL file through the shared reader, within what is left of the
+ * cumulative byte budget. Every failure, a rejecting `close()` included, is a
+ * typed refusal.
  */
 async function readDdlFilePinned(
   filePath: string,
@@ -151,26 +81,54 @@ async function readDdlFilePinned(
       `${filePath} cannot be opened safely: O_NOFOLLOW is unavailable on this platform (refusing to open without symlink protection)`,
     );
   }
-  let handle: FileHandle;
-  try {
-    handle = await open(filePath, constants.O_RDONLY | O_NOFOLLOW);
-  } catch (cause) {
-    return err(openError(cause, filePath));
+  const read = await readRegularFile(
+    filePath,
+    MAX_DISCOVERY_SOURCE_BYTES - budget.total,
+  );
+  if (read.success) {
+    budget.total += read.bytes.length;
+    return ok(read.bytes.toString("utf8"));
   }
-  const readResult = await readFromPinnedHandle(handle, filePath, budget);
-  try {
-    await handle.close();
-  } catch (cause) {
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    return err(
-      new OntologyCodecError(
-        "HOSTILE_INPUT",
+  const { failure } = read;
+  switch (failure.kind) {
+    case "not-regular":
+      return hostile(
         filePath,
-        `${filePath} descriptor could not be closed: ${detail}`,
-      ),
-    );
+        `${filePath} is not a regular file (refusing directories, devices, and FIFOs)`,
+      );
+    case "too-large":
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "MAX_DISCOVERY_SOURCE_BYTES",
+          `cumulative DDL source bytes would exceed MAX_DISCOVERY_SOURCE_BYTES (${MAX_DISCOVERY_SOURCE_BYTES})`,
+        ),
+      );
+    case "grew":
+      // Fail closed without echoing contents.
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "MAX_DISCOVERY_SOURCE_BYTES",
+          `file ${filePath} grew past MAX_DISCOVERY_SOURCE_BYTES (${MAX_DISCOVERY_SOURCE_BYTES}) during read`,
+        ),
+      );
+    case "rejected":
+      return err(failure.error);
+    case "close": {
+      const { cause } = failure;
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      return err(
+        new OntologyCodecError(
+          "HOSTILE_INPUT",
+          filePath,
+          `${filePath} descriptor could not be closed: ${detail}`,
+        ),
+      );
+    }
+    default:
+      return err(openError(failure.cause, filePath));
   }
-  return readResult;
 }
 
 /**
