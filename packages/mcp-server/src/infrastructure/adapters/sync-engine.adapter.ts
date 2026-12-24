@@ -19,6 +19,19 @@ const execFileAsync = promisify(execFile);
 /** Per output stream. A workspace lint can print more than Node's 1 MiB default. */
 const MAX_LINT_OUTPUT_BYTES = 16 * 1024 * 1024;
 
+/** How much of a failed run's output becomes violations. */
+const MAX_LINT_REPORT_BYTES = 1024 * 1024;
+
+/** The leading whole lines of `text` that fit in the report. */
+function reportedOutput(text: string): { kept: string; leftOut: boolean } {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= MAX_LINT_REPORT_BYTES) {
+    return { kept: text, leftOut: false };
+  }
+  const end = bytes.lastIndexOf("\n", MAX_LINT_REPORT_BYTES);
+  return { kept: bytes.toString("utf8", 0, Math.max(end, 0)), leftOut: true };
+}
+
 function toKebabCase(input: string): string {
   return input
     .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
@@ -122,6 +135,7 @@ export class SyncEngineAdapter
     try {
       let valid = true;
       let errors: string[] = [];
+      let leftOut = false;
 
       try {
         // The workspace's own `lint:arch` script decides what runs. On Windows
@@ -148,19 +162,27 @@ export class SyncEngineAdapter
           errors = ["yarn executable not found on PATH"];
         } else {
           const message = err.stderr ? String(err.stderr) : err.message;
-          errors = message
+          const output = reportedOutput(message);
+          leftOut = output.leftOut;
+          errors = output.kept
             .split("\n")
             .map((line) => line.trim())
             .filter((line) => line.length > 0);
         }
       }
 
-      const violations = errors.map((message) => ({
+      const violation = (severity: "error" | "warning", message: string) => ({
         ruleId: "arch-lint",
-        severity: "error" as const,
+        severity,
         file: ".architecture/manifest.yaml",
         message,
-      }));
+      });
+      const violations = errors.map((message) => violation("error", message));
+      if (leftOut) {
+        violations.push(
+          violation("warning", "lint:arch output after 1 MiB was left out"),
+        );
+      }
 
       return {
         success: true,

@@ -27,6 +27,8 @@ import { SyncEngineAdapter } from "../../../src/infrastructure/adapters/sync-eng
 const FAKE_YARN = `#!/bin/sh
 { printf '<%s>' "$@" "$PWD"; echo; } >> "$FAKE_YARN_LOG"
 [ -n "$FAKE_YARN_BIG" ] && head -c 2000000 /dev/zero
+if [ -n "$FAKE_YARN_LINES" ]; then yes "$FAKE_YARN_LINES" | head -n 200000 >&2; exit 1; fi
+if [ -n "$FAKE_YARN_ONE_LINE" ]; then head -c 2000000 /dev/zero >&2; exit 1; fi
 if [ -n "$FAKE_YARN_FAIL" ]; then echo " first " >&2; echo >&2; echo second >&2; exit 1; fi
 exit 0
 `;
@@ -50,6 +52,8 @@ describe.skipIf(process.platform === "win32")(
       vi.stubEnv("FAKE_YARN_LOG", log);
       vi.stubEnv("FAKE_YARN_FAIL", "");
       vi.stubEnv("FAKE_YARN_BIG", "");
+      vi.stubEnv("FAKE_YARN_LINES", "");
+      vi.stubEnv("FAKE_YARN_ONE_LINE", "");
       calls.length = 0;
     });
 
@@ -88,6 +92,29 @@ describe.skipIf(process.platform === "win32")(
       vi.stubEnv("FAKE_YARN_BIG", "1");
 
       assert.deepEqual(await report(), { isCompliant: true, messages: [] });
+    });
+
+    const LEFT_OUT = "lint:arch output after 1 MiB was left out";
+
+    it("reports only the whole lines in the first 1 MiB of stderr", async () => {
+      vi.stubEnv("FAKE_YARN_LINES", "é lines");
+
+      const { isCompliant, messages } = await report();
+
+      assert.equal(isCompliant, false);
+      // Each line is 9 bytes, so the limit falls inside one.
+      assert.equal(messages.length, Math.floor((1024 * 1024) / 9) + 1);
+      assert.equal(messages.pop(), LEFT_OUT);
+      assert.deepEqual([...new Set(messages)], ["é lines"]);
+    });
+
+    it("reports no part of a line longer than 1 MiB", async () => {
+      vi.stubEnv("FAKE_YARN_ONE_LINE", "1");
+
+      assert.deepEqual(await report(), {
+        isCompliant: false,
+        messages: [LEFT_OUT],
+      });
     });
 
     it("says so when yarn is not on PATH", async () => {
