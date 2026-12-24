@@ -7,7 +7,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { fstatSync } from "node:fs";
+import { fstatSync, lstatSync, realpathSync } from "node:fs";
 import {
   mkdtemp,
   open,
@@ -39,7 +39,12 @@ import {
 // stat→read race (a file growing after fstat) be simulated deterministically.
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, fstatSync: vi.fn(actual.fstatSync) };
+  return {
+    ...actual,
+    fstatSync: vi.fn(actual.fstatSync),
+    lstatSync: vi.fn(actual.lstatSync),
+    realpathSync: vi.fn(actual.realpathSync),
+  };
 });
 
 // Passthrough mock of node:fs/promises: same contract — `open` is a spy so a
@@ -548,6 +553,61 @@ describe("ontology drift check (HXO7)", () => {
       await dir.cleanup();
     }
   });
+
+  /** Check one on-disk file that matches what is emitted for it. */
+  async function checkMatchingTarget(outDir: string) {
+    const content = "export {};\n";
+    await writeFile(nodePath.join(outDir, "schema.ts"), content);
+    return checkOntologyDiskDrift({
+      ...diskDriftOptions(outDir),
+      emitters: [staticEmitter("one", [{ path: "schema.ts", content }])],
+    });
+  }
+
+  it("drift_check_refuses_a_target_that_resolves_outside_the_output_directory", async () => {
+    const dir = await tempdir("escape");
+    try {
+      vi.mocked(realpathSync).mockImplementationOnce(() => FIXTURE_PATH);
+      // The stat of the resolved path must not be what refuses it.
+      const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(lstatSync).mockImplementationOnce(() =>
+        actual.lstatSync(nodePath.join(dir.path, "schema.ts")),
+      );
+      const error = expectErr(
+        await checkMatchingTarget(dir.path),
+        "HOSTILE_INPUT",
+      );
+      expect(error.message).toContain("escapes the output directory");
+    } finally {
+      vi.mocked(realpathSync).mockReset();
+      vi.mocked(lstatSync).mockReset();
+      await dir.cleanup();
+    }
+  });
+
+  it.each(["dev", "ino"] as const)(
+    "drift_check_refuses_a_target_whose_%s_differs_after_open",
+    async (field) => {
+      const dir = await tempdir("replaced");
+      try {
+        const actual =
+          await vi.importActual<typeof import("node:fs")>("node:fs");
+        vi.mocked(lstatSync).mockImplementationOnce((path) => {
+          const stat = actual.lstatSync(path as string);
+          stat[field] += 1;
+          return stat;
+        });
+        const error = expectErr(
+          await checkMatchingTarget(dir.path),
+          "HOSTILE_INPUT",
+        );
+        expect(error.message).toContain("dev/ino mismatch");
+      } finally {
+        vi.mocked(lstatSync).mockReset();
+        await dir.cleanup();
+      }
+    },
+  );
 
   it("drift_check_propagates_emitter_error_without_throwing", async () => {
     const doc = await decodeFixture();

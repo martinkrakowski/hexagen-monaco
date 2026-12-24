@@ -16,14 +16,8 @@
 // `"converged"` on an error.
 
 import { constants } from "node:fs";
-import {
-  closeSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from "node:fs";
+import type { Stats } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { open, realpath, stat as fsStat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import * as nodePath from "node:path";
@@ -52,9 +46,7 @@ import type {
   TargetEmitterPort,
 } from "../../core/TargetEmitterPort.js";
 import { createPostgresTargetEmitter } from "../../core/PostgresTargetEmitter.js";
-
-/** Chunk size for bounded reads from a pinned descriptor. */
-const READ_CHUNK_BYTES = 64 * 1024;
+import { readRegularFile, readRegularFileSync } from "./readRegularFile.js";
 
 /**
  * Most bytes a generated file on disk may have to be compared: far above any
@@ -65,9 +57,6 @@ const MAX_ONTOLOGY_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
-// Opening a FIFO with no writer would otherwise wait for one; the `isFile`
-// check after the open then refuses it.
-const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
 
 /** Typed refusal for a failed `open`, mapped from the errno code. */
 function openError(
@@ -137,75 +126,82 @@ export interface OntologyDiskDriftOptions extends OntologyDiskEmitOptions {
 async function readOntologySourcePinned(
   ontologyPath: string,
 ): Promise<Result<string, OntologyCodecError>> {
-  let handle: FileHandle;
-  try {
-    handle = await open(
-      ontologyPath,
-      constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK,
-    );
-  } catch (cause) {
-    return err(openError(cause, "ontologyPath", "MALFORMED_ONTOLOGY"));
-  }
-  try {
-    let st: Awaited<ReturnType<FileHandle["stat"]>>;
-    try {
-      st = await handle.stat();
-    } catch (cause) {
-      return err(openError(cause, "ontologyPath", "HOSTILE_INPUT"));
-    }
-    if (!st.isFile()) {
+  const read = await readRegularFile(ontologyPath, MAX_ONTOLOGY_SOURCE_BYTES);
+  if (read.success) return ok(read.bytes.toString("utf8"));
+  const { failure } = read;
+  switch (failure.kind) {
+    case "open":
+      return err(
+        openError(failure.cause, "ontologyPath", "MALFORMED_ONTOLOGY"),
+      );
+    case "not-regular":
       return hostile(
         "ontologyPath",
         "ontologyPath is not a regular file (refusing directories, devices, and FIFOs)",
       );
-    }
-    if (st.size > MAX_ONTOLOGY_SOURCE_BYTES) {
+    case "too-large":
       return err(
         new OntologyCodecError(
           "BOUNDS_EXCEEDED",
           "ontologyPath",
-          `ontology source is ${st.size} bytes, exceeding MAX_ONTOLOGY_SOURCE_BYTES (${MAX_ONTOLOGY_SOURCE_BYTES})`,
+          `ontology source is ${failure.size} bytes, exceeding MAX_ONTOLOGY_SOURCE_BYTES (${MAX_ONTOLOGY_SOURCE_BYTES})`,
         ),
       );
-    }
-    const chunks: Buffer[] = [];
-    let total = 0;
-    let at = 0;
-    for (;;) {
-      const chunk = Buffer.alloc(
-        Math.min(READ_CHUNK_BYTES, MAX_ONTOLOGY_SOURCE_BYTES + 1 - total),
+    case "grew":
+      return err(
+        new OntologyCodecError(
+          "BOUNDS_EXCEEDED",
+          "ontologyPath",
+          `ontology source grew past MAX_ONTOLOGY_SOURCE_BYTES (${MAX_ONTOLOGY_SOURCE_BYTES}) during the bounded read`,
+        ),
       );
-      let bytesRead: number;
-      try {
-        bytesRead = (await handle.read(chunk, 0, chunk.length, at)).bytesRead;
-      } catch (cause) {
-        return err(openError(cause, "ontologyPath", "HOSTILE_INPUT"));
-      }
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      if (total > MAX_ONTOLOGY_SOURCE_BYTES) {
-        return err(
-          new OntologyCodecError(
-            "BOUNDS_EXCEEDED",
-            "ontologyPath",
-            `ontology source grew past MAX_ONTOLOGY_SOURCE_BYTES (${MAX_ONTOLOGY_SOURCE_BYTES}) during the bounded read`,
-          ),
-        );
-      }
-      chunks.push(chunk.subarray(0, bytesRead));
-      at += bytesRead;
-      // Probe one byte past the limit: a file that grows after `stat()` must
-      // be detected here (total > MAX → BOUNDS_EXCEEDED above) rather than
-      // having its first MAX bytes silently accepted as a valid source.
-      // Probe one byte past the limit: a file that grows after `stat()` must
-      // be detected here (total > MAX → BOUNDS_EXCEEDED above) rather than
-      // having its first MAX bytes silently accepted as a valid source.
-      if (total >= MAX_ONTOLOGY_SOURCE_BYTES + 1) break;
-    }
-    return ok(Buffer.concat(chunks).toString("utf8"));
-  } finally {
-    await handle.close();
+    case "rejected":
+      return err(failure.error);
+    default:
+      return err(openError(failure.cause, "ontologyPath", "HOSTILE_INPUT"));
   }
+}
+
+/**
+ * Refuse an open target that no longer is the file at `targetPath`, or that
+ * resolves outside `outDirReal`.
+ */
+function checkTargetPinned(
+  targetPath: string,
+  targetStat: Stats,
+  outDirReal: string,
+  relativePath: string,
+): OntologyCodecError | null {
+  const refuse = (message: string) =>
+    new OntologyCodecError("HOSTILE_INPUT", relativePath, message);
+  let resolvedReal: string;
+  try {
+    resolvedReal = realpathSync(targetPath);
+  } catch (cause) {
+    return refuse(
+      `target realpath could not be resolved: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+  }
+  if (!resolvedReal.startsWith(outDirReal + nodePath.sep)) {
+    return refuse("resolved target escapes the output directory");
+  }
+  let resolvedStat: ReturnType<typeof lstatSync>;
+  try {
+    resolvedStat = lstatSync(resolvedReal);
+  } catch (cause) {
+    return refuse(
+      `resolved target could not be re-stat'ed: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+  }
+  if (
+    resolvedStat.dev !== targetStat.dev ||
+    resolvedStat.ino !== targetStat.ino
+  ) {
+    return refuse(
+      "target file was replaced between open and realpath (dev/ino mismatch)",
+    );
+  }
+  return null;
 }
 
 /**
@@ -254,111 +250,54 @@ function readTargetFilePinned(
   }
 
   const targetPath = nodePath.join(cumulative, segments[segments.length - 1]);
-  let fd: number;
-  try {
-    fd = openSync(targetPath, constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") {
-      return ok({ exists: false });
-    }
-    return err(openError(cause, relativePath, "HOSTILE_INPUT"));
-  }
-  try {
-    let targetStat: ReturnType<typeof fstatSync>;
-    try {
-      targetStat = fstatSync(fd);
-    } catch (cause) {
-      return err(openError(cause, relativePath, "HOSTILE_INPUT"));
-    }
-    if (!targetStat.isFile()) {
-      return hostile(
-        relativePath,
-        "on-disk target is not a regular file (refusing directories, devices, and FIFOs)",
-      );
-    }
-    if (targetStat.size > MAX_ONTOLOGY_OUTPUT_BYTES) {
-      return outputTooLarge(relativePath);
-    }
-    let resolvedReal: string;
-    try {
-      resolvedReal = realpathSync(targetPath);
-    } catch (cause) {
-      return hostile(
-        relativePath,
-        `target realpath could not be resolved: ${cause instanceof Error ? cause.message : String(cause)}`,
-      );
-    }
-    if (!resolvedReal.startsWith(outDirReal + nodePath.sep)) {
-      return hostile(
-        relativePath,
-        "resolved target escapes the output directory",
-      );
-    }
-    let resolvedStat: ReturnType<typeof lstatSync>;
-    try {
-      resolvedStat = lstatSync(resolvedReal);
-    } catch (cause) {
-      return hostile(
-        relativePath,
-        `resolved target could not be re-stat'ed: ${cause instanceof Error ? cause.message : String(cause)}`,
-      );
-    }
-    if (
-      resolvedStat.dev !== targetStat.dev ||
-      resolvedStat.ino !== targetStat.ino
-    ) {
-      return hostile(
-        relativePath,
-        "target file was replaced between open and realpath (dev/ino mismatch)",
-      );
-    }
-    try {
-      // Read through EOF, not merely to the size captured by fstat: a
-      // concurrent append after the stat would otherwise be truncated off
-      // the comparison and could read as "converged" while the on-disk file
-      // has extra bytes. Past the stat size we keep reading (in chunks)
-      // until the descriptor reports EOF.
-      const parts: Buffer[] = [];
-      let offset = 0;
-      for (;;) {
-        const remaining = targetStat.size - offset;
-        const length =
-          remaining > 0
-            ? Math.min(READ_CHUNK_BYTES, remaining)
-            : READ_CHUNK_BYTES;
-        const chunk = Buffer.alloc(length);
-        const bytesRead = readSync(fd, chunk, 0, length, offset);
-        if (bytesRead === 0) break;
-        parts.push(chunk.subarray(0, bytesRead));
-        offset += bytesRead;
-        if (offset > MAX_ONTOLOGY_OUTPUT_BYTES) {
-          return outputTooLarge(relativePath);
+  const read = readRegularFileSync(
+    targetPath,
+    MAX_ONTOLOGY_OUTPUT_BYTES,
+    (targetStat) =>
+      checkTargetPinned(targetPath, targetStat, outDirReal, relativePath),
+  );
+  if (!read.success) {
+    const { failure } = read;
+    switch (failure.kind) {
+      case "open":
+        if (
+          (failure.cause as NodeJS.ErrnoException | null)?.code === "ENOENT"
+        ) {
+          return ok({ exists: false });
         }
-      }
-      // Strict UTF-8 decoding: lossy `Buffer.toString("utf8")` maps invalid
-      // bytes to the same U+FFFD as valid emitted content containing that
-      // character, so a corrupted file could compare equal. Malformed
-      // input fails closed instead of ever reading as "converged".
-      let content: string;
-      try {
-        content = new TextDecoder("utf8", {
-          fatal: true,
-          // A byte order mark is a difference: `generate` refuses such a file.
-          ignoreBOM: true,
-        }).decode(Buffer.concat(parts));
-      } catch {
+        return err(openError(failure.cause, relativePath, "HOSTILE_INPUT"));
+      case "not-regular":
         return hostile(
           relativePath,
-          "on-disk target is not valid UTF-8 (refusing lossy replacement-character decoding)",
+          "on-disk target is not a regular file (refusing directories, devices, and FIFOs)",
         );
-      }
-      return ok({ exists: true, content });
-    } catch (cause) {
-      return err(openError(cause, relativePath, "HOSTILE_INPUT"));
+      case "too-large":
+      case "grew":
+        return outputTooLarge(relativePath);
+      case "rejected":
+        return err(failure.error);
+      default:
+        return err(openError(failure.cause, relativePath, "HOSTILE_INPUT"));
     }
-  } finally {
-    closeSync(fd);
   }
+  // Strict UTF-8 decoding: lossy `Buffer.toString("utf8")` maps invalid
+  // bytes to the same U+FFFD as valid emitted content containing that
+  // character, so a corrupted file could compare equal. Malformed
+  // input fails closed instead of ever reading as "converged".
+  let content: string;
+  try {
+    content = new TextDecoder("utf8", {
+      fatal: true,
+      // A byte order mark is a difference: `generate` refuses such a file.
+      ignoreBOM: true,
+    }).decode(read.bytes);
+  } catch {
+    return hostile(
+      relativePath,
+      "on-disk target is not valid UTF-8 (refusing lossy replacement-character decoding)",
+    );
+  }
+  return ok({ exists: true, content });
 }
 
 /** Typed refusal for a path option that is not a usable string. */
