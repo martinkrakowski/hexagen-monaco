@@ -11,6 +11,7 @@ import {
   MAX_SCAN_REQUEST_BYTES,
   MAX_SCAN_ZIP_BYTES,
 } from "@/lib/project-scan/limits";
+import * as slots from "@/lib/project-scan/scan-slots";
 import { logger } from "../../../../lib/structured-logger";
 
 export const runtime = "nodejs";
@@ -47,6 +48,14 @@ function isZipFile(file: File): boolean {
   );
 }
 
+function scanBusy(): NextResponse {
+  const retryAfterSeconds = slots.SCAN_BUSY_RETRY_SECONDS;
+  return NextResponse.json(
+    { error: slots.SCAN_BUSY_MESSAGE, reason: "busy", retryAfterSeconds },
+    { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } },
+  );
+}
+
 export async function POST(request: NextRequest) {
   // Rate limit first. It is the cheapest rejection, and a cross-origin or
   // flooding caller must not be handed an anonymous-session cookie.
@@ -67,6 +76,8 @@ async function handleScanRequest(
   // because a peek never counts.
   const exhausted = quota.precheck();
   if (exhausted) return exhausted;
+  // Before the body is read: a busy server holds no upload in memory.
+  if (!slots.scanSlotAvailable()) return scanBusy();
 
   // Counted while it is read, so a body that declares no length is held to the
   // same limit as one that does. The zip part has its own limit below.
@@ -143,11 +154,18 @@ async function handleScanRequest(
     );
   }
 
+  // The slot comes before the charge, so a refused scan is not counted.
+  const release = slots.acquireScanSlot();
+  if (!release) return scanBusy();
+
   // Charge here and only here. Everything above is cheap validation and stays
   // free, so a malformed upload never burns a credit; below this line the CLI
   // subprocess is the point of no return. One request, one charge.
   const denied = quota.charge();
-  if (denied) return denied;
+  if (denied) {
+    release();
+    return denied;
+  }
 
   try {
     const outcome = await LocalScanRunner.fromMonorepoRoot().run({
@@ -181,6 +199,8 @@ async function handleScanRequest(
       },
       { status: 200 },
     );
+  } finally {
+    release();
   }
 }
 
