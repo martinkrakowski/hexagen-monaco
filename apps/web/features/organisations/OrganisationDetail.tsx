@@ -106,7 +106,6 @@ export function OrganisationDetail({ orgId }: { readonly orgId: string }) {
     return result.success;
   };
 
-  /** The organisation is gone for this user: fall back to the personal space. */
   const depart = async () => {
     ticket.current++;
     selectTenant(null);

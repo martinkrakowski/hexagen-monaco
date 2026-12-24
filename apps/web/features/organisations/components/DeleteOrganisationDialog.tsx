@@ -6,7 +6,6 @@ import { FormField, Input } from "@hexagen/ui";
 import type { OrgsGatewayError } from "@/lib/adapters/http-orgs.adapter";
 import { ConfirmDialog } from "./ConfirmDialog";
 
-/** `projectCount` is set when the organisation still owns projects. */
 export type DeleteRefusal = Pick<OrgsGatewayError, "message" | "projectCount">;
 
 interface DeleteOrganisationDialogProps {

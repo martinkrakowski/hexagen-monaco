@@ -61,7 +61,6 @@ export interface OrgInviteReceipt {
   expiresAt: string;
 }
 
-/** `GET /api/orgs/[orgId]/members`: present members and live invitations. */
 export interface OrgRoster {
   members: OrgMemberListing[];
   pendingInvites: Pick<OrgInvite, "githubLogin" | "role" | "expiresAt">[];

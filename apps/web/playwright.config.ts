@@ -25,7 +25,6 @@ export default defineConfig({
     reuseExistingServer: !isCI,
     env: {
       LLM_API_KEY: "mock-key",
-      // Lets a browser test sign its own session cookie.
       NEXTAUTH_SECRET: "e2e-only-not-a-secret",
     },
   },
