@@ -13,7 +13,7 @@ import {
 } from "../telemetry/llm-span";
 import {
   providerStatusMessage,
-  withoutResponseText,
+  providerThrownError,
 } from "./provider-error-message";
 
 export class ServerLLMAdapter implements LLMProviderPort {
@@ -86,7 +86,7 @@ export class ServerLLMAdapter implements LLMProviderPort {
           const data = (await response.json()) as LLMCompletionResponse;
           return ok(data);
         } catch (error) {
-          return err(withoutResponseText(error));
+          return err(providerThrownError(error));
         }
       },
       // A provider failure returned as an error Result must mark the span
@@ -179,7 +179,7 @@ export class ServerLLMAdapter implements LLMProviderPort {
         code: SpanStatusCode.ERROR,
         message: error instanceof Error ? error.name : "Error",
       });
-      yield err(error instanceof Error ? error : new Error(String(error)));
+      yield err(providerThrownError(error));
     } finally {
       span.end();
     }

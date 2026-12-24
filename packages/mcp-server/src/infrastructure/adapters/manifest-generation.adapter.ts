@@ -17,7 +17,7 @@ import {
   renderManifestYaml,
   parseJSON,
   providerStatusMessage,
-  withoutResponseText,
+  providerThrownError,
   checkClarificationTriggers,
   compileTopologyUserPrompt,
   TOPOLOGY_SYSTEM_PROMPT,
@@ -57,6 +57,8 @@ async function callLLM(
       temperature: 0.3,
     }),
     signal,
+  }).catch((error: unknown) => {
+    throw providerThrownError(error);
   });
 
   if (!response.ok) {
@@ -66,7 +68,7 @@ async function callLLM(
   }
 
   const data = (await response.json().catch((error: unknown) => {
-    throw withoutResponseText(error);
+    throw providerThrownError(error);
   })) as {
     choices: Array<{ message: { content: string } }>;
   };

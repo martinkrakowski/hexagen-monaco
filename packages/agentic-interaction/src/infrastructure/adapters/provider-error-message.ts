@@ -30,13 +30,23 @@ export function providerStatusMessage(status: number): string {
   );
 }
 
+const FAILED_REQUEST = "The request to the model provider failed";
+
 /**
- * A JSON parse error quotes the text it could not read, so it is replaced.
- * Every other value passes through unchanged.
+ * A thrown message can quote what was sent or received (a header value, a part
+ * of the response), so only the error's name is kept. An abort passes through:
+ * the runtime writes it, and callers act on it.
  */
-export function withoutResponseText(error: unknown): Error {
-  if (error instanceof SyntaxError) {
-    return new Error(UNREADABLE_PROVIDER_RESPONSE);
+export function providerThrownError(error: unknown): Error {
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return error;
   }
-  return error instanceof Error ? error : new Error(String(error));
+  const name = error instanceof Error ? error.name : "Error";
+  const message =
+    name === "SyntaxError"
+      ? UNREADABLE_PROVIDER_RESPONSE
+      : name === "TimeoutError"
+        ? "The model provider did not respond in time"
+        : FAILED_REQUEST;
+  return Object.assign(new Error(message), { name });
 }

@@ -6,7 +6,7 @@ import type {
 import { ok, err, type Result } from "@hexagen/shared";
 import {
   providerStatusMessage,
-  withoutResponseText,
+  providerThrownError,
 } from "./provider-error-message";
 
 export class OpenAICompatibleAdapter implements CloudLLMProviderPort {
@@ -73,7 +73,7 @@ export class OpenAICompatibleAdapter implements CloudLLMProviderPort {
       if (error instanceof DOMException && error.name === "AbortError") {
         return err(new Error("Request aborted"));
       }
-      return err(withoutResponseText(error));
+      return err(providerThrownError(error));
     }
   }
 
@@ -147,7 +147,7 @@ export class OpenAICompatibleAdapter implements CloudLLMProviderPort {
       if (error instanceof DOMException && error.name === "AbortError") {
         return;
       }
-      yield err(error instanceof Error ? error : new Error(String(error)));
+      yield err(providerThrownError(error));
     }
   }
 }

@@ -120,3 +120,18 @@ describe("manifest generation adapter — provider failures", () => {
     });
   }
 });
+
+describe("manifest generation adapter — thrown fetch", () => {
+  it("gives a fixed message without the key", async () => {
+    // Real `fetch`: it quotes a header value with a line break in its message.
+    const adapter = new OpenAIManifestGenerationAdapter({
+      apiKey: "fake-key-marker\nrest",
+      baseUrl: "http://provider.invalid",
+    });
+
+    await assert.rejects(
+      adapter.generateManifestPipeline({ description: "an online shop" }),
+      { message: "The request to the model provider failed" },
+    );
+  });
+});

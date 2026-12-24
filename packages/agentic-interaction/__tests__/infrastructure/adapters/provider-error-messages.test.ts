@@ -13,10 +13,10 @@ async function first(stream: AsyncGenerator<Outcome>): Promise<Outcome> {
   return next.value as Outcome;
 }
 
-function cloudStream() {
+function cloudStream(key = "test-key") {
   return streamStructuredRequest(
     {
-      secretVault: { getSecret: () => "test-key" },
+      secretVault: { getSecret: () => key },
       fallbackChain: {
         primary: {
           providerId: "test",
@@ -93,3 +93,46 @@ describe.each(calls.filter(([name]) => name.endsWith(".complete")))(
     });
   },
 );
+
+// Real `fetch`: it rejects a header value with a line break, and its message
+// quotes the value. Nothing is sent.
+const BAD_KEY = "fake-key-marker\nrest";
+const URL_ = "http://provider.invalid";
+const badServer = () => new ServerLLMAdapter(BAD_KEY, URL_, "m");
+const badCompatible = () => new OpenAICompatibleAdapter(BAD_KEY, URL_, "m");
+
+const badCalls: Array<[string, () => Promise<Outcome>]> = [
+  ["ServerLLMAdapter.complete", () => badServer().complete(request as never)],
+  [
+    "ServerLLMAdapter.streamComplete",
+    () => first(badServer().streamComplete(request as never)),
+  ],
+  [
+    "OpenAICompatibleAdapter.complete",
+    () => badCompatible().complete(request as never),
+  ],
+  [
+    "OpenAICompatibleAdapter.streamComplete",
+    () => first(badCompatible().streamComplete(request as never)),
+  ],
+  ["cloud streaming", () => first(cloudStream(BAD_KEY))],
+];
+
+describe.each(badCalls)("%s when fetch throws", (_name, call) => {
+  it("gives a fixed message without the key", async () => {
+    expect(message(await call())).toBe(
+      "The request to the model provider failed",
+    );
+  });
+});
+
+describe.each(calls)("%s when the connection fails", (_name, call) => {
+  it("gives a fixed message", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("fake-key-marker");
+    });
+    expect(message(await call())).toBe(
+      "The request to the model provider failed",
+    );
+  });
+});

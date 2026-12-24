@@ -8,7 +8,10 @@ import {
 } from "./cloud-llm-types";
 import { reasoningBodyFieldFor } from "./cloud-llm-reasoning";
 import { clampTemperatureFor } from "./cloud-llm-temperature";
-import { providerStatusMessage } from "./provider-error-message";
+import {
+  providerStatusMessage,
+  providerThrownError,
+} from "./provider-error-message";
 import { type Span, SpanStatusCode, trace } from "@opentelemetry/api";
 import { recordLlmUsage, type LlmUsage } from "../telemetry/llm-span";
 
@@ -529,10 +532,7 @@ async function* streamProvider(
       }
     }
   } catch (error) {
-    yield {
-      success: false,
-      error: error instanceof Error ? error : new Error(String(error)),
-    };
+    yield { success: false, error: providerThrownError(error) };
   } finally {
     clearTimeout(timeout);
     request.signal?.removeEventListener("abort", requestAbortHandler);
