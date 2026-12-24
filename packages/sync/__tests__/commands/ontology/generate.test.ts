@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -201,6 +202,22 @@ describe("runOntologyGenerate", () => {
     expect(outcome.exitCode).toBe(2);
     expect(outcome.reason).toContain("no `ontology` key");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a FIFO in place of a generated file without waiting for a writer",
+    async () => {
+      await fs.mkdir(path.join(root, OUT), { recursive: true });
+      execFileSync("mkfifo", [path.join(root, OUT, "schema.ts")]);
+      const outcome = await runOntologyGenerate({ root, force: true });
+      expect(outcome.exitCode).toBe(1);
+      expect(outcome.refused).toEqual([
+        {
+          path: `${OUT}/schema.ts`,
+          reason: "is not a readable regular file",
+        },
+      ]);
+    },
+  );
 
   it.each([
     ["missing", null, "MALFORMED_ONTOLOGY"],

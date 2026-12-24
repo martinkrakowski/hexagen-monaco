@@ -3,7 +3,7 @@ import {
   StructuredConfigContextLimitError,
   StructuredConfigShapeError,
   formatConfigPath,
-} from "./shape";
+} from "./shape-error";
 
 /**
  * Longest config text `parseStructuredConfig` accepts, in characters. Never
