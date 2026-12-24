@@ -18,6 +18,9 @@ const PLANNED: Record<OntologyFileAction, string> = {
   unchanged: "unchanged",
 };
 
+const APPLY_POLICIES =
+  "Run rls.sql after every push or migration, before the application uses the database.";
+
 /** The lines to print: `out` for stdout, `err` for stderr. */
 export function renderOntologyGenerate(
   outcome: OntologyGenerateOutcome,
@@ -25,6 +28,7 @@ export function renderOntologyGenerate(
 ): { out: string[]; err: string[] } {
   const verbs = dryRun ? PLANNED : DONE;
   const out = outcome.files.map((file) => `${verbs[file.action]} ${file.path}`);
+  if (outcome.exitCode === 0 && !dryRun) out.push(APPLY_POLICIES);
   const err = outcome.refused.map(
     (file) => `refused ${file.path}: ${file.reason}`,
   );

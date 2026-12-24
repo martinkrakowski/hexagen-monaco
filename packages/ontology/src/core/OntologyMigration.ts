@@ -430,9 +430,10 @@ class SqlNameRegistry {
   }
 
   /**
-   * Hold the name of an unnamed constraint's index: a later `claim` of it is
-   * refused. A name already taken is no error, as PostgreSQL then picks
-   * another one for the constraint.
+   * Hold the identity name of a table the `from` document already has: a later
+   * `claim` of it is refused. A name already taken is no error: an older
+   * migration left that constraint unnamed, and PostgreSQL then picked another
+   * name for it.
    */
   reserve(id: string, kind: string): void {
     if (!this.sqlNames.has(id)) this.sqlNames.set(id, kind);
@@ -1292,20 +1293,21 @@ function emitCreateTable(
       `  "${key}" ${columnSqlType(prop, tableId, key, `entities[${safeEcho(entity.name)}].properties.${safeEcho(key)}`)} NOT NULL`,
     );
   }
+  statements.push(`CREATE TABLE "${tableId}" (\n${lines.join(",\n")}\n);`);
+  // Identity keys get the index `schema.ts` declares, with its name and columns:
+  // drizzle-kit push would replace a constraint of the same name by it.
   if (entity.identity_keys.length > 0) {
-    lines.push(
-      `  UNIQUE ("tenant_id", ${entity.identity_keys
-        .map((key) => `"${key}"`)
-        .join(", ")})`,
-    );
-  }
-  if (entity.identity_keys.length > 0) {
-    registry.reserve(
-      uniqueIndexName(tableId, entity.identity_keys),
+    const indexName = uniqueIndexName(tableId, entity.identity_keys);
+    registry.claim(
+      indexName,
+      `entities[${safeEcho(entity.name)}]`,
       "unique index",
     );
+    const columns = entity.identity_keys.map((key) => `"${key}"`).join(", ");
+    statements.push(
+      `CREATE UNIQUE INDEX "${indexName}" ON "${tableId}" ("tenant_id", ${columns});`,
+    );
   }
-  statements.push(`CREATE TABLE "${tableId}" (\n${lines.join(",\n")}\n);`);
   changes.push({
     kind: "add_entity",
     entity: entity.name,

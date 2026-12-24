@@ -12,7 +12,10 @@
 // input documents that differ only in key/array order emit byte-identical
 // files.
 
-import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
+import {
+  planPostgresRlsPolicies,
+  renderPostgresRlsScript,
+} from "./PostgresRlsPolicies.js";
 import { linkTableFor } from "./LinkTables.js";
 import { uniqueIndexName } from "./UniqueIndexNames.js";
 import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
@@ -983,11 +986,14 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
     }
 
     // 6. Row-level security script (fail closed on any refusal).
-    const rlsResult = compilePostgresRlsPolicies(normalized, {
+    const rlsResult = planPostgresRlsPolicies(normalized, {
       isProxy: this.isProxy,
     });
     if (!rlsResult.success) throw rlsResult.error;
-    const rlsFile: EmittedFile = { path: "rls.sql", content: rlsResult.value };
+    const rlsFile: EmittedFile = {
+      path: "rls.sql",
+      content: renderPostgresRlsScript(rlsResult.value),
+    };
 
     // 7. Identifier planning with collision + type + bound checks.
     const registry = new NameRegistry();

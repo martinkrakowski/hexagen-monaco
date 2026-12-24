@@ -8,9 +8,9 @@ CREATE TABLE "invoice" (
   "source_record_id" text NOT NULL,
   "source_location" text NOT NULL,
   "invoice_number" text NOT NULL,
-  "taxRegion" "invoice_tax_region_enum" NOT NULL,
-  UNIQUE ("tenant_id", "invoice_number")
+  "taxRegion" "invoice_tax_region_enum" NOT NULL
 );
+CREATE UNIQUE INDEX "invoice_tenant_id_invoice_number_key" ON "invoice" ("tenant_id", "invoice_number");
 ALTER TABLE "invoice" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "invoice" FORCE ROW LEVEL SECURITY;
 CREATE POLICY "invoice_tenant_isolation" ON "invoice" AS RESTRICTIVE FOR ALL USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
