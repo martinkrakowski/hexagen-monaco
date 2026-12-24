@@ -144,11 +144,16 @@ function validatePutInput(
   return { payloadJson };
 }
 
-export function deleteDocumentsOfMember(
+export async function deleteDocumentsOfMember(
   session: PlatformDbSession,
   ownerId: string,
   userId: string,
 ): Promise<number> {
+  // The member's proposals still awaiting a decision go too.
+  await session.run(
+    "DELETE FROM architecture_changes WHERE owner_id = ? AND created_by = ? AND status = 'proposed'",
+    [ownerId, userId],
+  );
   // Deliberately does NOT touch owner_document_revs. A removed member
   // who is re-added, or a document under a re-created project, must not restart.
   return session

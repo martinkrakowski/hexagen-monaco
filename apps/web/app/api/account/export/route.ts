@@ -123,6 +123,26 @@ export async function GET(request: NextRequest) {
     );
   }
   const entitlement = await store.billing.resolve(owner.ownerId);
+  // With the feature off the bundle has no such key.
+  let architectureChanges: Record<string, unknown>[] | undefined;
+  if (process.env.ARCHITECTURE_CHANGES === "on") {
+    try {
+      architectureChanges = await store.architectureChanges.listForUser(
+        owner.ownerId,
+      );
+    } catch (cause) {
+      // eslint-disable-next-line no-console -- persistence diagnostics must not leave the process
+      console.error("[account/export] listForUser failed:", cause);
+      return NextResponse.json(
+        {
+          error: "persistence",
+          message: "Unable to load architecture changes for export",
+          statusCode: 500,
+        },
+        { status: 500 },
+      );
+    }
+  }
 
   const bundle = {
     schemaVersion: 1 as const,
@@ -144,6 +164,7 @@ export async function GET(request: NextRequest) {
       items: documents.items,
     },
     entitlement,
+    ...(architectureChanges && { architectureChanges }),
   };
 
   const filename = `hexagen-account-export-${bundle.exportedAt.slice(0, 10)}.json`;

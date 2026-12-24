@@ -282,6 +282,27 @@ export function openPlatformDb(dbPath: string): Database.Database {
     CREATE INDEX IF NOT EXISTS idx_owner_documents_project
       ON owner_documents (owner_id, project_id);
 
+    -- Proposed changes to a saved project. A row goes with its project.
+    CREATE TABLE IF NOT EXISTS architecture_changes (
+      id             TEXT PRIMARY KEY,
+      owner_id       TEXT NOT NULL,
+      project_id     TEXT NOT NULL,
+      created_by     TEXT NOT NULL,
+      base_rev       INTEGER NOT NULL,
+      result_rev     INTEGER,
+      request        TEXT NOT NULL,
+      commands       TEXT NOT NULL,
+      before_payload TEXT,
+      status         TEXT NOT NULL,
+      created_at     INTEGER NOT NULL,
+      expires_at     INTEGER NOT NULL,
+      decided_at     INTEGER,
+      FOREIGN KEY (owner_id, project_id)
+        REFERENCES saved_projects (owner_id, id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_architecture_changes_project
+      ON architecture_changes (owner_id, project_id, created_by);
+
     -- Per-author-per-tenant rev high-water mark. NO foreign key (so the
     -- saved_projects ON DELETE CASCADE cannot touch it — the reported bug returns
     -- through the cascade). The counter is moved only by document writes that go

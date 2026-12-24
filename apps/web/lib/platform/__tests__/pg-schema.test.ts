@@ -55,6 +55,9 @@ const timestamptzColumns = [
   "repair_runs.created_at",
   "repair_attempts.created_at",
   "decision_calls.created_at",
+  "architecture_changes.created_at",
+  "architecture_changes.expires_at",
+  "architecture_changes.decided_at",
 ];
 
 const booleanColumns = [
@@ -73,6 +76,8 @@ const jsonbColumns = [
   "owner_documents.payload",
   "scan_records.findings_sample",
   "audit_log.detail",
+  "architecture_changes.commands",
+  "architecture_changes.before_payload",
 ];
 
 describe("pg-schema", () => {
@@ -93,7 +98,7 @@ describe("pg-schema", () => {
   it("every SQLite table and column exists in Postgres, with matching nullability and type", async () => {
     // A discovery query that returned nothing would make every loop below pass
     // without asserting anything.
-    expect(sqliteTables).toHaveLength(23);
+    expect(sqliteTables).toHaveLength(24);
     for (const table of sqliteTables) {
       expect(sqliteColumns(table.name).length).toBeGreaterThan(0);
       for (const col of sqliteColumns(table.name)) {
@@ -284,11 +289,11 @@ describe("pg-schema", () => {
     expect(doc).toBeUndefined();
   });
 
-  it("0002 to 0005 are applied (schema_migrations has versions 1 to 5)", async () => {
+  it("0002 to 0006 are applied (schema_migrations has versions 1 to 6)", async () => {
     const versions = await db.all<{ version: number }>(
       "SELECT version FROM schema_migrations ORDER BY version",
     );
-    expect(versions.map((r) => r.version)).toEqual([1, 2, 3, 4, 5]);
+    expect(versions.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6]);
     // And A3-00's Postgres-only objects exist on the migrated test database.
     const cols = await db.all<{ column_name: string }>(
       "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_log' AND column_name = 'detail'",

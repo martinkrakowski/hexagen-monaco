@@ -13,6 +13,7 @@ import { createTestPgDb } from "../../../test-support/pg-test-db";
 const EXPECTED_TABLES = [
   "users",
   "accounts",
+  "architecture_changes",
   "sessions",
   "verification_tokens",
   "saved_projects",
@@ -54,13 +55,13 @@ describe("pg-migrate", () => {
 
   it("a fresh database gets all migrations and all tables", async () => {
     const { applied } = await runPgMigrations(pool);
-    expect(applied).toEqual([1, 2, 3, 4, 5]);
+    expect(applied).toEqual([1, 2, 3, 4, 5, 6]);
 
     const m = await pool.query<{
       version: number;
       name: string;
     }>("SELECT version, name FROM schema_migrations ORDER BY version");
-    expect(m.rows).toHaveLength(5);
+    expect(m.rows).toHaveLength(6);
     expect(m.rows[0]).toMatchObject({ version: 1, name: "initial" });
     expect(m.rows[1]).toMatchObject({
       version: 2,
@@ -72,6 +73,10 @@ describe("pg-migrate", () => {
       name: "decision_receipts",
     });
     expect(m.rows[4]).toMatchObject({ version: 5, name: "project_creator" });
+    expect(m.rows[5]).toMatchObject({
+      version: 6,
+      name: "architecture_changes",
+    });
 
     const tables = await pool.query<{ tablename: string }>(
       "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename != 'schema_migrations'",
@@ -96,7 +101,7 @@ describe("pg-migrate", () => {
     // Running the full list now applies 0002, which creates the counter table
     // and backfills last_rev = MAX(rev) per author.
     const second = await runPgMigrations(pool);
-    expect(second.applied).toEqual([2, 3, 4, 5]);
+    expect(second.applied).toEqual([2, 3, 4, 5, 6]);
 
     const row = await pool.query<{ last_rev: number }>(
       "SELECT last_rev FROM owner_document_revs WHERE owner_id = $1 AND user_id = $2",

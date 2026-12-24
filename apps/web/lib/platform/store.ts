@@ -44,6 +44,10 @@ import {
   createDecisionReceiptsStore,
   type DecisionReceiptsStore,
 } from "./decision-receipts-store";
+import {
+  createArchitectureChangesStore,
+  type ArchitectureChangesStore,
+} from "./architecture-changes-store";
 
 export interface PlatformStore {
   readonly auth: AuthRepository;
@@ -63,6 +67,7 @@ export interface PlatformStore {
    */
   readonly decisionReceipts: DecisionReceiptsStore;
   projectsFor(ownerId: string): SavedProjectsStore;
+  readonly architectureChanges: ArchitectureChangesStore;
   runsFor(ownerId: string): RunHistoryRepository;
   scansFor(ownerId: string): ScanRecordsStore;
   /** Per-person working documents: tenant AND author, both from the session. */
@@ -102,6 +107,7 @@ export function createPlatformStoreOn(
     audit: createAuditLogRepository(platformDb),
     shares: createProjectSharesRepository(platformDb),
     decisionReceipts: createDecisionReceiptsStore(platformDb),
+    architectureChanges: createArchitectureChangesStore(platformDb),
     projectsFor(ownerId) {
       return createSavedProjectsStore(platformDb, ownerId);
     },

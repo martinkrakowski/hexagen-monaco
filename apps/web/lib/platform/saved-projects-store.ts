@@ -172,6 +172,33 @@ export interface SavedProjectsStore extends SavedProjectsPersistencePort {
   ): Promise<Result<ProjectWriteResult | null, PersistenceError>>;
 }
 
+/**
+ * H1.4: the ONE update path. It always increments `rev` and stamps
+ * `updated_by`, and both preconditions are optional columns of the same
+ * WHERE clause rather than separate statements:
+ *
+ *   both NULL          -> unconditional write (no If-Match)
+ *   @expected_rev      -> H1.4 canonical, monotonic
+ *   @expected_updated_at -> legacy If-Match, the clock (see parseIfMatch)
+ *
+ * A second statement is how one of them ends up missing the rev bump; a
+ * row whose rev did not move is a lost update that no precondition can
+ * afterwards detect.
+ */
+export const UPDATE_PROJECT_SQL = `
+  UPDATE saved_projects
+      SET name = @name,
+          payload = @payload,
+          updated_at = hx_ts(@updated_at),
+          rev = rev + 1,
+          updated_by = @updated_by
+    WHERE owner_id = @owner_id
+      AND id = @id
+      AND (CAST(@expected_rev AS INTEGER) IS NULL OR rev = @expected_rev)
+      AND (CAST(@expected_updated_at AS BIGINT) IS NULL OR updated_at = hx_ts(@expected_updated_at))
+  RETURNING rev
+`;
+
 export function createSavedProjectsStore(
   db: PlatformDb,
   ownerId: string,
@@ -203,32 +230,6 @@ export function createSavedProjectsStore(
       updated_at = excluded.updated_at,
       ord = excluded.ord,
       rev = saved_projects.rev + 1
-  `;
-  /**
-   * H1.4: the ONE update path. It always increments `rev` and stamps
-   * `updated_by`, and both preconditions are optional columns of the same
-   * WHERE clause rather than separate statements:
-   *
-   *   both NULL          -> unconditional write (no If-Match)
-   *   @expected_rev      -> H1.4 canonical, monotonic
-   *   @expected_updated_at -> legacy If-Match, the clock (see parseIfMatch)
-   *
-   * A second statement is how one of them ends up missing the rev bump; a
-   * row whose rev did not move is a lost update that no precondition can
-   * afterwards detect.
-   */
-  const updateProject = `
-    UPDATE saved_projects
-        SET name = @name,
-            payload = @payload,
-            updated_at = hx_ts(@updated_at),
-            rev = rev + 1,
-            updated_by = @updated_by
-      WHERE owner_id = @owner_id
-        AND id = @id
-        AND (CAST(@expected_rev AS INTEGER) IS NULL OR rev = @expected_rev)
-        AND (CAST(@expected_updated_at AS BIGINT) IS NULL OR updated_at = hx_ts(@expected_updated_at))
-    RETURNING rev
   `;
   const selectCreators =
     "SELECT id, created_by FROM saved_projects WHERE owner_id = ?";
@@ -444,7 +445,7 @@ export function createSavedProjectsStore(
         if (updated === parsed.value) {
           return { success: true, value: parsed.value };
         }
-        const written = await db.get<{ rev: number }>(updateProject, {
+        const written = await db.get<{ rev: number }>(UPDATE_PROJECT_SQL, {
           id,
           owner_id: ownerId,
           name: updated.name,
@@ -548,7 +549,7 @@ export function createSavedProjectsStore(
         // for telling NotFound from Conflict: two writers without a
         // precondition can both read the same rev, and each must be told the
         // rev its own write produced.
-        const written = await db.get<{ rev: number }>(updateProject, {
+        const written = await db.get<{ rev: number }>(UPDATE_PROJECT_SQL, {
           id: project.id,
           owner_id: ownerId,
           name: project.name,

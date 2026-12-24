@@ -3,6 +3,7 @@ import revsAndDetail from "./0002_owner_document_revs_and_audit_detail.sql?raw";
 import byok from "./0003_byok.sql?raw";
 import decisionReceipts from "./0004_decision_receipts.sql?raw";
 import projectCreator from "./0005_project_creator.sql?raw";
+import architectureChanges from "./0006_architecture_changes.sql?raw";
 
 export interface PgMigration {
   version: number;
@@ -30,4 +31,5 @@ export const PG_MIGRATIONS: readonly PgMigration[] = [
     sql: decisionReceipts,
   },
   { version: 5, name: "project_creator", sql: projectCreator },
+  { version: 6, name: "architecture_changes", sql: architectureChanges },
 ];
