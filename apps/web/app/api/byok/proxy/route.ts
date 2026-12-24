@@ -16,7 +16,6 @@ export async function POST(request: NextRequest) {
   }
 
   let body: {
-    ciphertext?: string;
     provider?: string;
     payload?: Record<string, unknown>;
   };
@@ -25,13 +24,6 @@ export async function POST(request: NextRequest) {
   } catch {
     return NextResponse.json(
       { error: "Invalid JSON in request body" },
-      { status: 400 },
-    );
-  }
-
-  if (!body.ciphertext || typeof body.ciphertext !== "string") {
-    return NextResponse.json(
-      { error: "'ciphertext' is required and must be a string" },
       { status: 400 },
     );
   }
@@ -55,7 +47,6 @@ export async function POST(request: NextRequest) {
 
   const useCase = getProxyRequestUseCase();
   const result = await useCase.execute({
-    ciphertext: body.ciphertext,
     provider: body.provider,
     payload: body.payload,
     userId: session.user.sub,
@@ -64,8 +55,8 @@ export async function POST(request: NextRequest) {
   if (!result.success) {
     const errorKind = result.error.kind;
     const status =
-      errorKind === "key_revoked"
-        ? 403
+      errorKind === "key_not_found"
+        ? 404
         : errorKind === "invalid_ciphertext" ||
             errorKind === "decryption_failed"
           ? 400
@@ -75,9 +66,5 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: result.error.message }, { status });
   }
 
-  const response: Record<string, unknown> = { data: result.value.data };
-  if (result.value.rotatedCiphertext) {
-    response.rotatedCiphertext = result.value.rotatedCiphertext;
-  }
-  return NextResponse.json(response);
+  return NextResponse.json({ data: result.value.data });
 }

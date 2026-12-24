@@ -1,70 +1,85 @@
 import assert from "node:assert/strict";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 import { ProxyRequestUseCase } from "../../../src/application/use-cases/proxy-request.use-case.js";
 import { StubEncryptionAdapter } from "../../doubles/stub-encryption.adapter.js";
-import { StubRevocationAdapter } from "../../doubles/stub-revocation.adapter.js";
 import { StubProviderProxyAdapter } from "../../doubles/stub-provider-proxy.adapter.js";
 import { StubAuditLogAdapter } from "../../doubles/stub-audit-log.adapter.js";
-import { StubKeyMetadataAdapter } from "../../doubles/stub-key-metadata.adapter.js";
+import {
+  StubKeyStoreAdapter,
+  storedKey,
+} from "../../doubles/stub-key-store.adapter.js";
+import { EncryptApiKeyUseCase } from "../../../src/application/use-cases/encrypt-api-key.use-case.js";
+import { RevokeKeyUseCase } from "../../../src/application/use-cases/revoke-key.use-case.js";
 import { AesGcmEncryptionAdapter } from "../../../src/infrastructure/adapters/aes-gcm-encryption.adapter.js";
 import { constructAAD } from "../../../src/domain/value-objects/aad.vo.js";
 import type { ProviderProxyRequest } from "../../../src/application/ports/out/provider-proxy-port.port.js";
 
 async function setupProxyDeps(options?: {
-  revocation?: StubRevocationAdapter;
   encryption?: StubEncryptionAdapter;
   providerProxy?: StubProviderProxyAdapter;
   auditLog?: StubAuditLogAdapter;
-  metadataStore?: StubKeyMetadataAdapter;
+  keyStore?: StubKeyStoreAdapter;
+  ciphertext?: string;
 }) {
   const encryption = options?.encryption ?? new StubEncryptionAdapter();
-  const revocation = options?.revocation ?? new StubRevocationAdapter();
   const providerProxy =
     options?.providerProxy ?? new StubProviderProxyAdapter();
   const auditLog = options?.auditLog ?? new StubAuditLogAdapter();
-  const metadataStore = options?.metadataStore ?? new StubKeyMetadataAdapter();
-  if (!options?.metadataStore) {
-    await metadataStore.store({
-      keyId: "key-1",
-      userId: "user-1",
-      provider: "openai",
-      keyVersion: 1,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      revokedAt: null,
-      revokedBy: null,
-    });
+  const keyStore = options?.keyStore ?? new StubKeyStoreAdapter();
+  if (!options?.keyStore) {
+    await keyStore.saveKey(
+      storedKey(options?.ciphertext ? { ciphertext: options.ciphertext } : {}),
+    );
   }
 
   const useCase = new ProxyRequestUseCase(
     encryption,
-    revocation,
+    keyStore,
     providerProxy,
     auditLog,
-    metadataStore,
   );
 
-  return {
-    useCase,
-    encryption,
-    revocation,
-    providerProxy,
-    auditLog,
-    metadataStore,
-  };
+  return { useCase, encryption, providerProxy, auditLog, keyStore };
+}
+
+/** A key that was stored and then revoked. */
+async function revokedStore(): Promise<StubKeyStoreAdapter> {
+  const keyStore = new StubKeyStoreAdapter();
+  await keyStore.saveKey(storedKey());
+  await keyStore.revokeKey("user-1", "key-1");
+  return keyStore;
+}
+
+/** Keeps what was sent on, and may act while the call is running. */
+class RecordingProxy extends StubProviderProxyAdapter {
+  readonly sent: ProviderProxyRequest[] = [];
+  constructor(private readonly during?: () => Promise<unknown>) {
+    super();
+  }
+  override async proxy(request: ProviderProxyRequest) {
+    this.sent.push(request);
+    await this.during?.();
+    return super.proxy(request);
+  }
+  override async streamProxy(request: ProviderProxyRequest) {
+    this.sent.push(request);
+    await this.during?.();
+    return super.streamProxy(request);
+  }
 }
 
 describe("ProxyRequestUseCase", () => {
-  it("returns proxy response data on valid ciphertext and non-revoked key", async () => {
-    const { useCase } = await setupProxyDeps();
+  it("returns proxy response data for a live key and marks it used", async () => {
+    const { useCase, keyStore } = await setupProxyDeps();
 
     const result = await useCase.execute({
-      ciphertext: "v1:some-ciphertext",
       provider: "openai",
       payload: { model: "gpt-4", messages: [] },
       userId: "user-1",
     });
 
     assert.strictEqual(result.success, true);
+    assert.notStrictEqual(keyStore.rows[0].lastUsedAt, null);
     if (result.success) {
       assert.ok(result.value.data);
       assert.strictEqual(
@@ -76,20 +91,12 @@ describe("ProxyRequestUseCase", () => {
     }
   });
 
-  it("returns err with kind key_revoked when key is revoked", async () => {
-    const revocation = new StubRevocationAdapter();
-    await revocation.revoke({
-      userId: "user-1",
-      provider: "openai",
-      keyId: "some-key",
-      revokedAt: new Date().toISOString(),
-      revokedBy: "admin",
+  it("returns err with kind key_not_found when the key is revoked", async () => {
+    const { useCase } = await setupProxyDeps({
+      keyStore: await revokedStore(),
     });
 
-    const { useCase } = await setupProxyDeps({ revocation });
-
     const result = await useCase.execute({
-      ciphertext: "v1:some-ciphertext",
       provider: "openai",
       payload: {},
       userId: "user-1",
@@ -97,15 +104,16 @@ describe("ProxyRequestUseCase", () => {
 
     assert.strictEqual(result.success, false);
     if (!result.success) {
-      assert.strictEqual(result.error.kind, "key_revoked");
+      assert.strictEqual(result.error.kind, "key_not_found");
     }
   });
 
   it("returns err with kind invalid_ciphertext when decryption fails", async () => {
-    const { useCase } = await setupProxyDeps();
+    const { useCase } = await setupProxyDeps({
+      ciphertext: "invalid-no-prefix",
+    });
 
     const result = await useCase.execute({
-      ciphertext: "invalid-no-prefix",
       provider: "openai",
       payload: {},
       userId: "user-1",
@@ -122,7 +130,6 @@ describe("ProxyRequestUseCase", () => {
     const { useCase } = await setupProxyDeps({ providerProxy });
 
     const result = await useCase.execute({
-      ciphertext: "v1:some-ciphertext",
       provider: "openai",
       payload: {},
       userId: "user-1",
@@ -134,70 +141,60 @@ describe("ProxyRequestUseCase", () => {
     }
   });
 
-  it("sets rotatedCiphertext when decrypt version < active version", async () => {
+  it("stores a re-encrypted value when the secret is not the current one", async () => {
     const encryption = new StubEncryptionAdapter({ activeVersion: 2 });
-    const { useCase } = await setupProxyDeps({ encryption });
+    const { useCase, keyStore } = await setupProxyDeps({ encryption });
 
     const result = await useCase.execute({
-      ciphertext: "v1:some-ciphertext",
       provider: "openai",
       payload: {},
       userId: "user-1",
     });
 
     assert.strictEqual(result.success, true);
-    if (result.success) {
-      assert.strictEqual(typeof result.value.rotatedCiphertext, "string");
-    }
+    assert.strictEqual(keyStore.rows[0].ciphertext, "v2:STUB_ENCRYPTED");
+    assert.strictEqual(keyStore.rows[0].secretVersion, 2);
   });
 
-  it("does not set rotatedCiphertext when decrypt version === active version", async () => {
+  it("writes nothing when the value already uses the current secret", async () => {
     const encryption = new StubEncryptionAdapter({ activeVersion: 1 });
-    const { useCase } = await setupProxyDeps({ encryption });
+    const { useCase, keyStore } = await setupProxyDeps({ encryption });
 
     const result = await useCase.execute({
-      ciphertext: "v1:some-ciphertext",
       provider: "openai",
       payload: {},
       userId: "user-1",
     });
 
     assert.strictEqual(result.success, true);
-    if (result.success) {
-      assert.strictEqual(result.value.rotatedCiphertext, undefined);
-    }
+    assert.strictEqual(keyStore.rows[0].ciphertext, "v1:some-ciphertext");
   });
 
-  it("records audit event on revoked key access", async () => {
-    const revocation = new StubRevocationAdapter();
-    const auditLog = new StubAuditLogAdapter();
-    await revocation.revoke({
-      userId: "user-1",
-      provider: "openai",
-      keyId: "some-key",
-      revokedAt: new Date().toISOString(),
-      revokedBy: "admin",
+  it("records a refused use, without key material", async () => {
+    const { useCase, auditLog } = await setupProxyDeps({
+      keyStore: await revokedStore(),
     });
-
-    const { useCase } = await setupProxyDeps({ revocation, auditLog });
 
     await useCase.execute({
-      ciphertext: "v1:some-ciphertext",
       provider: "openai",
       payload: {},
       userId: "user-1",
     });
 
-    const events = auditLog.getEvents();
-    assert.ok(events.some((e) => e.eventType === "byok.key_revoked"));
+    assert.deepStrictEqual(
+      auditLog.getEvents().map((e) => [e.eventType, e.keyId, e.details]),
+      [["byok.use_refused", undefined, { reason: "no_live_key" }]],
+    );
   });
 
   it("records audit event on decryption failure", async () => {
     const auditLog = new StubAuditLogAdapter();
-    const { useCase } = await setupProxyDeps({ auditLog });
+    const { useCase } = await setupProxyDeps({
+      ciphertext: "invalid-no-prefix",
+      auditLog,
+    });
 
     await useCase.execute({
-      ciphertext: "invalid-no-prefix",
       provider: "openai",
       payload: {},
       userId: "user-1",
@@ -208,11 +205,10 @@ describe("ProxyRequestUseCase", () => {
   });
 
   describe("streamExecute", () => {
-    it("returns ReadableStream on valid ciphertext and non-revoked key", async () => {
+    it("returns ReadableStream for a live key", async () => {
       const { useCase } = await setupProxyDeps();
 
       const result = await useCase.streamExecute({
-        ciphertext: "v1:some-ciphertext",
         provider: "openai",
         payload: { model: "gpt-4", messages: [], stream: true },
         userId: "user-1",
@@ -228,20 +224,12 @@ describe("ProxyRequestUseCase", () => {
       }
     });
 
-    it("returns err with kind key_revoked when key is revoked", async () => {
-      const revocation = new StubRevocationAdapter();
-      await revocation.revoke({
-        userId: "user-1",
-        provider: "openai",
-        keyId: "some-key",
-        revokedAt: new Date().toISOString(),
-        revokedBy: "admin",
+    it("returns err with kind key_not_found when the key is revoked", async () => {
+      const { useCase } = await setupProxyDeps({
+        keyStore: await revokedStore(),
       });
 
-      const { useCase } = await setupProxyDeps({ revocation });
-
       const result = await useCase.streamExecute({
-        ciphertext: "v1:some-ciphertext",
         provider: "openai",
         payload: {},
         userId: "user-1",
@@ -249,15 +237,16 @@ describe("ProxyRequestUseCase", () => {
 
       assert.strictEqual(result.success, false);
       if (!result.success) {
-        assert.strictEqual(result.error.kind, "key_revoked");
+        assert.strictEqual(result.error.kind, "key_not_found");
       }
     });
 
     it("returns err with kind invalid_ciphertext when decryption fails", async () => {
-      const { useCase } = await setupProxyDeps();
+      const { useCase } = await setupProxyDeps({
+        ciphertext: "invalid-no-prefix",
+      });
 
       const result = await useCase.streamExecute({
-        ciphertext: "invalid-no-prefix",
         provider: "openai",
         payload: {},
         userId: "user-1",
@@ -274,7 +263,6 @@ describe("ProxyRequestUseCase", () => {
       const { useCase } = await setupProxyDeps({ providerProxy });
 
       const result = await useCase.streamExecute({
-        ciphertext: "v1:some-ciphertext",
         provider: "openai",
         payload: {},
         userId: "user-1",
@@ -286,38 +274,32 @@ describe("ProxyRequestUseCase", () => {
       }
     });
 
-    it("sets rotatedCiphertext when decrypt version < active version", async () => {
+    it("stores a re-encrypted value when the secret is not the current one", async () => {
       const encryption = new StubEncryptionAdapter({ activeVersion: 2 });
-      const { useCase } = await setupProxyDeps({ encryption });
+      const { useCase, keyStore } = await setupProxyDeps({ encryption });
 
       const result = await useCase.streamExecute({
-        ciphertext: "v1:some-ciphertext",
         provider: "openai",
         payload: {},
         userId: "user-1",
       });
 
       assert.strictEqual(result.success, true);
-      if (result.success) {
-        assert.strictEqual(typeof result.value.rotatedCiphertext, "string");
-      }
+      assert.strictEqual(keyStore.rows[0].ciphertext, "v2:STUB_ENCRYPTED");
     });
 
-    it("does not set rotatedCiphertext when decrypt version === active version", async () => {
+    it("writes nothing when the value already uses the current secret", async () => {
       const encryption = new StubEncryptionAdapter({ activeVersion: 1 });
-      const { useCase } = await setupProxyDeps({ encryption });
+      const { useCase, keyStore } = await setupProxyDeps({ encryption });
 
       const result = await useCase.streamExecute({
-        ciphertext: "v1:some-ciphertext",
         provider: "openai",
         payload: {},
         userId: "user-1",
       });
 
       assert.strictEqual(result.success, true);
-      if (result.success) {
-        assert.strictEqual(result.value.rotatedCiphertext, undefined);
-      }
+      assert.strictEqual(keyStore.rows[0].ciphertext, "v1:some-ciphertext");
     });
 
     it("records streaming audit event on success", async () => {
@@ -325,7 +307,6 @@ describe("ProxyRequestUseCase", () => {
       const { useCase } = await setupProxyDeps({ auditLog });
 
       await useCase.streamExecute({
-        ciphertext: "v1:some-ciphertext",
         provider: "openai",
         payload: {},
         userId: "user-1",
@@ -347,7 +328,6 @@ describe("ProxyRequestUseCase", () => {
       const { useCase } = await setupProxyDeps({ providerProxy, auditLog });
 
       await useCase.streamExecute({
-        ciphertext: "v1:some-ciphertext",
         provider: "openai",
         payload: {},
         userId: "user-1",
@@ -365,19 +345,105 @@ describe("ProxyRequestUseCase", () => {
     });
   });
 
-  it("returns invalid_ciphertext when no key is on record", async () => {
+  it("answers key_not_found when no key is on record", async () => {
     const { useCase } = await setupProxyDeps({
-      metadataStore: new StubKeyMetadataAdapter(),
+      keyStore: new StubKeyStoreAdapter(),
     });
     const result = await useCase.execute({
-      ciphertext: "v1:some-ciphertext",
       provider: "openai",
       payload: {},
       userId: "user-1",
     });
-    assert.strictEqual(result.success, false);
-    if (!result.success) {
-      assert.strictEqual(result.error.kind, "invalid_ciphertext");
+    assert.strictEqual(!result.success && result.error.kind, "key_not_found");
+  });
+
+  it("finishes the request, and writes nothing, when the key is revoked meanwhile", async () => {
+    for (const method of ["execute", "streamExecute"] as const) {
+      const keyStore = new StubKeyStoreAdapter();
+      await keyStore.saveKey(storedKey());
+      const { useCase, auditLog } = await setupProxyDeps({
+        keyStore,
+        encryption: new StubEncryptionAdapter({ activeVersion: 2 }),
+        providerProxy: new RecordingProxy(() =>
+          keyStore.revokeKey("user-1", "key-1"),
+        ),
+      });
+
+      const result = await useCase[method]({
+        provider: "openai",
+        payload: {},
+        userId: "user-1",
+      });
+
+      assert.strictEqual(result.success, true);
+      assert.strictEqual(keyStore.rows[0].ciphertext, "");
+      assert.strictEqual(keyStore.rows[0].secretVersion, 1);
+      assert.ok(
+        !auditLog.getEvents().some((e) => e.eventType === "byok.key_rotated"),
+      );
+    }
+  });
+
+  it("uses a key for a provider other than openai that the encrypt use case stored", async () => {
+    const encryption = new AesGcmEncryptionAdapter({
+      SERVER_ENCRYPTION_SECRET: Buffer.alloc(32, 7).toString("base64"),
+    });
+    const keyStore = new StubKeyStoreAdapter();
+    const auditLog = new StubAuditLogAdapter();
+    const apiKey = `sk-ant-${"x".repeat(40)}`;
+    const stored = await new EncryptApiKeyUseCase(
+      encryption,
+      keyStore,
+      auditLog,
+    ).execute({ apiKey, provider: "anthropic", userId: "user-1" });
+    assert.ok(stored.success);
+    const providerProxy = new RecordingProxy();
+    const { useCase } = await setupProxyDeps({
+      encryption: encryption as unknown as StubEncryptionAdapter,
+      keyStore,
+      providerProxy,
+    });
+    const input = {
+      provider: "anthropic" as const,
+      payload: {},
+      userId: "user-1",
+    };
+
+    assert.strictEqual((await useCase.execute(input)).success, true);
+    assert.strictEqual((await useCase.streamExecute(input)).success, true);
+    assert.deepStrictEqual(
+      providerProxy.sent.map((r) => [r.provider, r.rawKey]),
+      [
+        ["anthropic", apiKey],
+        ["anthropic", apiKey],
+      ],
+    );
+  });
+
+  it("looks up the provider asked for, beside a revoked key of another", async () => {
+    for (const [revoked, live] of [
+      ["anthropic", "openai"],
+      ["openai", "anthropic"],
+    ] as const) {
+      const keyStore = new StubKeyStoreAdapter();
+      await keyStore.saveKey(storedKey({ keyId: "gone", provider: revoked }));
+      await keyStore.saveKey(storedKey({ keyId: "here", provider: live }));
+      await keyStore.revokeKey("user-1", "gone");
+      const providerProxy = new RecordingProxy();
+      const { useCase } = await setupProxyDeps({ keyStore, providerProxy });
+      const call = (provider: typeof live | typeof revoked) =>
+        useCase.execute({ provider, payload: {}, userId: "user-1" });
+
+      const refused = await call(revoked);
+      assert.strictEqual(
+        !refused.success && refused.error.kind,
+        "key_not_found",
+      );
+      assert.strictEqual((await call(live)).success, true);
+      assert.deepStrictEqual(
+        providerProxy.sent.map((r) => r.provider),
+        [live],
+      );
     }
   });
 
@@ -397,36 +463,22 @@ describe("ProxyRequestUseCase", () => {
     });
     assert.ok(encrypted.success);
 
-    const metadataStore = new StubKeyMetadataAdapter();
-    await metadataStore.store({
-      keyId: "key-a",
-      userId: "user-1",
-      provider: "anthropic",
-      keyVersion: 1,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      revokedAt: null,
-      revokedBy: null,
-    });
-    const forwarded: ProviderProxyRequest[] = [];
-    class RecordingProxy extends StubProviderProxyAdapter {
-      override async proxy(request: ProviderProxyRequest) {
-        forwarded.push(request);
-        return super.proxy(request);
-      }
-      override async streamProxy(request: ProviderProxyRequest) {
-        forwarded.push(request);
-        return super.streamProxy(request);
-      }
-    }
+    const keyStore = new StubKeyStoreAdapter();
+    await keyStore.saveKey(
+      storedKey({
+        keyId: "key-a",
+        provider: "anthropic",
+        ciphertext: encrypted.value.ciphertext,
+      }),
+    );
+    const providerProxy = new RecordingProxy();
     const useCase = new ProxyRequestUseCase(
       encryption,
-      new StubRevocationAdapter(),
-      new RecordingProxy(),
+      keyStore,
+      providerProxy,
       new StubAuditLogAdapter(),
-      metadataStore,
     );
     const input = {
-      ciphertext: encrypted.value.ciphertext,
       provider: "anthropic" as const,
       payload: {},
       userId: "user-1",
@@ -435,11 +487,78 @@ describe("ProxyRequestUseCase", () => {
     assert.strictEqual((await useCase.execute(input)).success, true);
     assert.strictEqual((await useCase.streamExecute(input)).success, true);
     assert.deepStrictEqual(
-      forwarded.map((r) => [r.provider, r.rawKey]),
+      providerProxy.sent.map((r) => [r.provider, r.rawKey]),
       [
         ["anthropic", rawKey],
         ["anthropic", rawKey],
       ],
     );
+  });
+
+  it("puts no raw key and no encrypted value into any audit event", async () => {
+    const encryption = new StubEncryptionAdapter({ activeVersion: 2 });
+    const auditLog = new StubAuditLogAdapter();
+    const keyStore = new StubKeyStoreAdapter();
+    const { useCase } = await setupProxyDeps({
+      encryption,
+      auditLog,
+      keyStore,
+    });
+    const user = { provider: "openai" as const, userId: "user-1" };
+    const save = () =>
+      new EncryptApiKeyUseCase(encryption, keyStore, auditLog).execute({
+        ...user,
+        apiKey: `sk-${"x".repeat(40)}`,
+      });
+    const call = () => useCase.execute({ ...user, payload: {} });
+
+    await save();
+    await save();
+    await call(); // The stub cannot decrypt the version it just wrote.
+    await keyStore.saveKey(storedKey());
+    await call(); // Re-encrypts.
+    const revoke = new RevokeKeyUseCase(keyStore, auditLog);
+    await revoke.execute({ ...user, revokedBy: "user-1" });
+    await call();
+
+    const events = auditLog.getEvents();
+    assert.deepStrictEqual(
+      [...new Set(events.map((e) => e.eventType))].sort(),
+      [
+        "byok.decrypt_failure",
+        "byok.key_revoked",
+        "byok.key_rotated",
+        "byok.key_stored",
+        "byok.proxy_called",
+        "byok.use_refused",
+      ],
+    );
+    assert.doesNotMatch(
+      JSON.stringify(events),
+      /sk-|STUB_ENCRYPTED|some-ciphertext/,
+    );
+  });
+
+  it("names the signed-in user when it notes a use and re-encrypts", async () => {
+    for (const method of ["execute", "streamExecute"] as const) {
+      const keyStore = new StubKeyStoreAdapter();
+      await keyStore.saveKey(storedKey({ userId: "user-7" }));
+      const used = vi.spyOn(keyStore, "markUsed");
+      const replaced = vi.spyOn(keyStore, "replaceEncryptedValue");
+      const encryption = new StubEncryptionAdapter({ activeVersion: 2 });
+      const { useCase } = await setupProxyDeps({ keyStore, encryption });
+
+      await useCase[method]({
+        provider: "openai",
+        payload: {},
+        userId: "user-7",
+      });
+
+      assert.deepStrictEqual(used.mock.calls, [["user-7", "key-1"]]);
+      assert.deepStrictEqual(
+        replaced.mock.calls.map(([userId, keyId]) => [userId, keyId]),
+        [["user-7", "key-1"]],
+      );
+    }
   });
 });

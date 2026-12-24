@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth.js";
-import { getMetadataAdapter } from "@/lib/byok-wire.js";
+import { getKeyStore } from "@/lib/byok-wire.js";
 import type { ByokProvider } from "@hexagen/byok";
 import { BYOK_PROVIDERS } from "@hexagen/byok";
 import { resolveActiveGenerationModel } from "../../../lib/wire.server";
 
-// getMetadataAdapter (byok-wire) transitively imports SQLite (better-sqlite3) for
-// the durable key-metadata store — must run on the Node runtime, not edge.
+// getKeyStore (byok-wire) transitively imports SQLite (better-sqlite3) for the
+// key store — must run on the Node runtime, not edge.
 export const runtime = "nodejs";
 
 /** Whether the architecture change routes answer. */
@@ -86,28 +86,14 @@ export async function GET() {
     });
   }
 
-  const metadataAdapter = getMetadataAdapter();
-  const byokResults = await Promise.all(
-    BYOK_PROVIDERS.map((p) => metadataAdapter.findByUserAndProvider(userId, p)),
-  );
-
-  const errorResult = byokResults.find((r) => !r.success);
-  if (errorResult && !errorResult.success) {
+  const keys = await getKeyStore().listLiveKeys(userId);
+  if (!keys.success) {
     return NextResponse.json(
       { error: "Unable to check BYOK key status" },
       { status: 500 },
     );
   }
-
-  const hasByokKeyMap = BYOK_PROVIDERS.reduce(
-    (acc, p, i) => {
-      const res = byokResults[i];
-      acc[p] =
-        res.success && res.value !== null && res.value.revokedAt === null;
-      return acc;
-    },
-    {} as Record<ByokProvider, boolean>,
-  );
+  const withKey = new Set(keys.value.map((key) => key.provider));
 
   // Check for server-side environment keys
   const serverKeyEnvVars: Record<ByokProvider, string> = {
@@ -120,7 +106,7 @@ export async function GET() {
   const capabilities: CapabilityProbeResult[] = BYOK_PROVIDERS.map(
     (provider) => {
       const hasServerKey = serverKeyEnvVars[provider].length > 0;
-      const hasByokKey = hasByokKeyMap[provider];
+      const hasByokKey = withKey.has(provider);
       const status = resolveTierForProvider(provider, hasServerKey, hasByokKey);
 
       return {
