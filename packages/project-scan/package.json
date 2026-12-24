@@ -1,0 +1,48 @@
+{
+  "name": "@hexagen/project-scan",
+  "version": "0.20.0",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./classify-scan-exit": {
+      "types": "./dist/infrastructure/classify-scan-exit.d.ts",
+      "default": "./dist/infrastructure/classify-scan-exit.js"
+    },
+    "./hexagen-bin": {
+      "types": "./dist/infrastructure/hexagen-bin.d.ts",
+      "default": "./dist/infrastructure/hexagen-bin.js"
+    },
+    "./scan-child": {
+      "types": "./dist/infrastructure/scan-child.d.ts",
+      "default": "./dist/infrastructure/scan-child.js"
+    },
+    "./zip-entry-name": {
+      "types": "./dist/infrastructure/zip-entry-name.d.ts",
+      "default": "./dist/infrastructure/zip-entry-name.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "eslint": "^8.57.0",
+    "typescript": "^5.4.5",
+    "vitest": "^4.1.9"
+  }
+}
