@@ -32,6 +32,7 @@
     { "path": "./packages/ontology" },
     { "path": "./packages/project-configuration" },
     { "path": "./packages/project-generation" },
+    { "path": "./packages/project-scan" },
     { "path": "./packages/prompt-compiler" },
     { "path": "./packages/reconciliation-engine" },
     { "path": "./packages/report-governance" },

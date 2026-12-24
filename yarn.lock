@@ -1303,6 +1303,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@hexagen/project-scan@workspace:*, @hexagen/project-scan@workspace:packages/project-scan":
+  version: 0.0.0-use.local
+  resolution: "@hexagen/project-scan@workspace:packages/project-scan"
+  dependencies:
+    "@types/node": "npm:^20.0.0"
+    eslint: "npm:^8.57.0"
+    typescript: "npm:^5.4.5"
+    vitest: "npm:^4.1.9"
+  languageName: unknown
+  linkType: soft
+
 "@hexagen/prompt-compiler@workspace:*, @hexagen/prompt-compiler@workspace:packages/prompt-compiler":
   version: 0.0.0-use.local
   resolution: "@hexagen/prompt-compiler@workspace:packages/prompt-compiler"
@@ -13114,6 +13125,7 @@ __metadata:
     "@hexagen/ontology": "workspace:*"
     "@hexagen/project-configuration": "workspace:*"
     "@hexagen/project-generation": "workspace:*"
+    "@hexagen/project-scan": "workspace:*"
     "@hexagen/prompt-compiler": "workspace:*"
     "@hexagen/reconciliation-engine": "workspace:*"
     "@hexagen/shared": "workspace:*"

@@ -206,6 +206,7 @@ const nextConfig = {
     "@hexagen/messaging",
     "@hexagen/project-configuration",
     "@hexagen/project-generation",
+    "@hexagen/project-scan",
     "@hexagen/prompt-compiler",
     "@hexagen/reconciliation-engine",
     "@hexagen/shared",
