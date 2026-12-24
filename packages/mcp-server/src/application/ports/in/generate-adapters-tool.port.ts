@@ -14,6 +14,7 @@ export interface GenerateAdaptersInput {
   contextName: string;
   portNames: string[];
   maxRetries?: number;
+  signal?: AbortSignal;
 }
 
 export type GenerateAdaptersOutput = AdapterGenerationResponse;

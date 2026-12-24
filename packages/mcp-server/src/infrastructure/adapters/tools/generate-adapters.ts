@@ -23,13 +23,14 @@ export const generateAdaptersTool: ToolDefinition = {
     },
     required: ["context_name", "port_names"],
   },
-  handler: async (args, deps) => {
+  handler: async (args, deps, signal) => {
     try {
       const a = args as Record<string, unknown>;
       const result = await deps.generateAdaptersToolUseCase.execute({
         contextName: a.context_name as string,
         portNames: a.port_names as string[],
         maxRetries: a.max_retries as number | undefined,
+        signal,
       });
       return {
         content: [

@@ -18,12 +18,13 @@ export const generateTopologyTool: ToolDefinition = {
     },
     required: ["description"],
   },
-  handler: async (args, deps) => {
+  handler: async (args, deps, signal) => {
     try {
       const a = args as Record<string, unknown>;
       const result = await deps.generateTopologyToolUseCase.execute({
         description: a.description as string,
         maxRetries: a.max_retries as number | undefined,
+        signal,
       });
       return {
         content: [

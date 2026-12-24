@@ -13,6 +13,7 @@ import type { TopologyGenerationResponse } from "../out/manifest-generation-orch
 export interface GenerateTopologyInput {
   description: string;
   maxRetries?: number;
+  signal?: AbortSignal;
 }
 
 export type GenerateTopologyOutput = TopologyGenerationResponse;
