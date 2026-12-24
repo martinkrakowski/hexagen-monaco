@@ -13111,6 +13111,7 @@ __metadata:
     "@hexagen/manifest-generation": "workspace:*"
     "@hexagen/messaging": "workspace:*"
     "@hexagen/model-settings": "workspace:*"
+    "@hexagen/ontology": "workspace:*"
     "@hexagen/project-configuration": "workspace:*"
     "@hexagen/project-generation": "workspace:*"
     "@hexagen/prompt-compiler": "workspace:*"

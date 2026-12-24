@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "access": {
+    "roles": {
+      "owner": ["general", "restricted"],
+      "clerk": ["general"]
+    }
+  },
+  "entities": [
+    {
+      "name": "Customer",
+      "bounded_context": "intake",
+      "sensitivity_group": "general",
+      "identity_keys": ["email"],
+      "provenance": ["seed"],
+      "properties": {
+        "id": { "type": "uuid" },
+        "email": { "type": "string" },
+        "display_name": { "type": "string" }
+      }
+    },
+    {
+      "name": "Project",
+      "bounded_context": "delivery",
+      "sensitivity_group": "restricted",
+      "identity_keys": ["project_code"],
+      "provenance": ["seed"],
+      "properties": {
+        "id": { "type": "uuid" },
+        "project_code": { "type": "string" },
+        "status": { "type": "enum", "enum_values": ["open", "closed"] }
+      }
+    }
+  ],
+  "links": [
+    {
+      "name": "SPONSORS",
+      "from": "Customer",
+      "to": "Project",
+      "cardinality": "one_to_many",
+      "join": { "from_field": "id", "to_field": "id" }
+    },
+    {
+      "name": "FOLLOWS",
+      "from": "Customer",
+      "to": "Project",
+      "cardinality": "many_to_many",
+      "join": { "from_field": "id", "to_field": "id" }
+    }
+  ],
+  "kinetic_actions": [
+    {
+      "name": "close_project",
+      "bounded_context": "delivery",
+      "target": "Project",
+      "allowed_roles": ["owner"],
+      "payload": { "reason": { "type": "string" } },
+      "invariants": [
+        { "scope": "target", "field": "status", "op": "neq", "value": "closed" }
+      ]
+    }
+  ]
+}
