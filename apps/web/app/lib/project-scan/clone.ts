@@ -379,11 +379,17 @@ export async function preflightRepository(
     reference.owner,
   )}/${encodeURIComponent(reference.repo)}`;
 
+  // One time limit for the headers and the body.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let response: Response;
+  const timedOut: CloneFailure = {
+    ok: false,
+    code: "timeout",
+    detail: "preflight timed out",
+  };
+  let body: string | null;
   try {
-    response = await fetchImpl(url, {
+    const response = await fetchImpl(url, {
       method: "GET",
       // `manual`, not `follow`. A followed redirect is a request to a host the
       // response body chose, which is precisely the SSRF shape this packet is
@@ -398,35 +404,37 @@ export async function preflightRepository(
         "User-Agent": "hexagen-brownfield-scan",
       },
     });
+
+    if (response.status >= 300 && response.status < 400) {
+      discardBody(response);
+      return {
+        ok: false,
+        code: "clone_failed",
+        detail: `preflight redirected (${response.status})`,
+      };
+    }
+    if (!response.ok) {
+      discardBody(response);
+      return {
+        ok: false,
+        code: "clone_failed",
+        detail: `preflight status ${response.status}`,
+      };
+    }
+
+    body = await readCappedText(response, controller.signal);
+    // A cancelled read looks like the end of the body, so ask the signal.
+    if (controller.signal.aborted) return timedOut;
   } catch (error) {
-    const aborted = controller.signal.aborted;
+    if (controller.signal.aborted) return timedOut;
     return {
       ok: false,
-      code: aborted ? "timeout" : "clone_failed",
-      detail: aborted
-        ? "preflight timed out"
-        : `preflight request failed: ${messageOf(error)}`,
+      code: "clone_failed",
+      detail: `preflight request failed: ${messageOf(error)}`,
     };
   } finally {
     clearTimeout(timer);
   }
-
-  if (response.status >= 300 && response.status < 400) {
-    return {
-      ok: false,
-      code: "clone_failed",
-      detail: `preflight redirected (${response.status})`,
-    };
-  }
-  if (!response.ok) {
-    return {
-      ok: false,
-      code: "clone_failed",
-      detail: `preflight status ${response.status}`,
-    };
-  }
-
-  const body = await readCappedText(response);
   if (body === null) {
     return {
       ok: false,
@@ -493,11 +501,26 @@ export async function preflightRepository(
   return { ok: true, sizeBytes, defaultBranch };
 }
 
-/** Read a response body through a byte counter, or `null` if it exceeds the cap. */
-async function readCappedText(response: Response): Promise<string | null> {
+/** Release a body nobody will read, without waiting for it. */
+function discardBody(response: Response): void {
+  void response.body?.cancel().catch(() => {});
+}
+
+/**
+ * Read a response body through a byte counter, or `null` if it exceeds the cap
+ * or cannot be read. An abort of `signal` cancels the read.
+ */
+async function readCappedText(
+  response: Response,
+  signal: AbortSignal,
+): Promise<string | null> {
   const stream = response.body;
   if (stream === null) return "";
   const reader = stream.getReader();
+  // A body need not end on the signal given to `fetch`, so cancel it here.
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -507,13 +530,15 @@ async function readCappedText(response: Response): Promise<string | null> {
       if (value === undefined) continue;
       total += value.byteLength;
       if (total > MAX_PREFLIGHT_BODY_BYTES) {
-        await reader.cancel().catch(() => {});
+        void reader.cancel().catch(() => {});
         return null;
       }
       chunks.push(value);
     }
   } catch {
     return null;
+  } finally {
+    signal.removeEventListener("abort", cancel);
   }
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString(
     "utf8",

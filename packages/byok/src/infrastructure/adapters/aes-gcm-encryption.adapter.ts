@@ -101,7 +101,15 @@ export class AesGcmEncryptionAdapter implements ServerEncryptionPort {
 
   /** Throws when the encryption secrets are missing or unusable. */
   constructor(env: NodeJS.ProcessEnv = process.env) {
-    this.ring = loadSecretRing(env);
+    try {
+      this.ring = loadSecretRing(env);
+    } catch (error) {
+      // The code is safe to log, where the message is not.
+      const code = env.SERVER_ENCRYPTION_SECRET?.trim()
+        ? "BYOK_SECRET_INVALID"
+        : "BYOK_SECRET_MISSING";
+      throw Object.assign(error as Error, { code });
+    }
   }
 
   async encrypt(

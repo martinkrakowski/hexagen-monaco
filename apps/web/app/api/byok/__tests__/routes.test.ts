@@ -13,7 +13,9 @@ import { GET as status } from "../status/route";
 import { POST as chat } from "../../llm/chat/route";
 
 // Made-up, obviously non-secret test values.
-const API_KEY = `sk-ant-${"x".repeat(36)}wxyz`;
+const API_KEY = `sk-${"x".repeat(36)}wxyz`;
+const PROVIDER_STREAM =
+  'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n';
 const STALE = "v2:1:a-value-an-old-browser-still-holds";
 
 const signIn = (sub: string | null) =>
@@ -28,12 +30,12 @@ const post = (body: unknown) =>
     body: JSON.stringify(body),
   });
 
-const save = () => encrypt(post({ apiKey: API_KEY, provider: "anthropic" }));
+const save = () => encrypt(post({ apiKey: API_KEY, provider: "openai" }));
 const callChat = (extra: Record<string, unknown> = {}) =>
   chat(
     post({
       messages: [{ role: "user", content: "hi" }],
-      byokProvider: "anthropic",
+      byokProvider: "openai",
       ...extra,
     }),
   );
@@ -41,7 +43,7 @@ const hasKeys = async () => (await (await status()).json()).hasKeys;
 
 describe("own-key routes", () => {
   const fetchMock = vi.fn<typeof fetch>(
-    async () => new Response('{"ok":true}'),
+    async () => new Response(PROVIDER_STREAM),
   );
 
   beforeEach(async () => {
@@ -71,7 +73,7 @@ describe("own-key routes", () => {
     // No stored or encrypted value comes back.
     expect(await saved.json()).toEqual({
       keyId: expect.any(String),
-      provider: "anthropic",
+      provider: "openai",
       lastFour: "wxyz",
       createdAt: expect.any(String),
     });
@@ -81,7 +83,9 @@ describe("own-key routes", () => {
       const streamed = await callChat(extra);
       expect(streamed.status).toBe(200);
       expect(streamed.headers.get("x-byok-rotated-ciphertext")).toBeNull();
-      expect(await streamed.text()).toBe('{"ok":true}');
+      expect(await streamed.text()).toBe(
+        'data: {"type":"chunk","content":"ok"}\n\ndata: {"type":"done"}\n\n',
+      );
     }
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -98,17 +102,17 @@ describe("own-key routes", () => {
     signIn("user-owner");
     await save();
     signIn("user-other");
-    expect((await revoke(post({ provider: "anthropic" }))).status).toBe(404);
+    expect((await revoke(post({ provider: "openai" }))).status).toBe(404);
     expect((await callChat()).status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
 
     signIn("user-owner");
     expect(await hasKeys()).toBe(true);
-    const revoked = await revoke(post({ provider: "anthropic" }));
+    const revoked = await revoke(post({ provider: "openai" }));
     expect(await revoked.json()).toEqual({ revoked: true });
     expect((await callChat()).status).toBe(404);
     expect(await hasKeys()).toBe(false);
-    expect((await revoke(post({ provider: "anthropic" }))).status).toBe(404);
+    expect((await revoke(post({ provider: "openai" }))).status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
 
     expect((await save()).status).toBe(201);
@@ -120,7 +124,7 @@ describe("own-key routes", () => {
     await getKeyStore().saveKey({
       keyId: "key-garbled",
       userId: "user-garbled",
-      provider: "anthropic",
+      provider: "openai",
       ciphertext: "made-up-unreadable-value",
       secretVersion: 1,
       lastFour: "wxyz",
@@ -136,7 +140,7 @@ describe("own-key routes", () => {
     await save();
     signIn("user-attacker");
     const userId = "user-victim";
-    const body = { provider: "anthropic", payload: {}, userId };
+    const body = { provider: "openai", payload: {}, userId };
 
     expect((await revoke(post(body))).status).toBe(404);
     expect((await callChat({ userId })).status).toBe(404);
@@ -152,7 +156,7 @@ describe("own-key routes", () => {
       .spyOn(getKeyStore(), "revokeKey")
       .mockResolvedValue({ success: true, value: false } as never);
 
-    const response = await revoke(post({ provider: "anthropic" }));
+    const response = await revoke(post({ provider: "openai" }));
 
     expect(stuck).toHaveBeenCalledTimes(2);
     expect(response.status).toBe(503);

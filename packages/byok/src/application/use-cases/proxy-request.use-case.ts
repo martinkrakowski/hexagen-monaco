@@ -20,6 +20,11 @@ interface OpenedKey {
   readonly aad: AAD;
 }
 
+/** What the audit log may hold about a failed call: the status only. */
+function statusOf(error: ByokError): { status?: number } {
+  return error.kind === "provider_error" ? { status: error.statusCode } : {};
+}
+
 export class ProxyRequestUseCase implements ProxyRequestPort {
   constructor(
     private readonly encryption: ServerEncryptionPort,
@@ -139,7 +144,7 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
         userId: input.userId,
         provider: input.provider,
         timestamp: new Date().toISOString(),
-        details: { failed: true },
+        details: { failed: true, ...statusOf(proxyResult.error) },
       });
       return proxyResult;
     }
@@ -171,6 +176,7 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
       rawKey,
       provider: input.provider,
       payload: input.payload,
+      signal: input.signal,
     });
 
     if (!streamResult.success) {
@@ -179,7 +185,11 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
         userId: input.userId,
         provider: input.provider,
         timestamp: new Date().toISOString(),
-        details: { failed: true, streaming: true },
+        details: {
+          failed: true,
+          streaming: true,
+          ...statusOf(streamResult.error),
+        },
       });
       return streamResult;
     }

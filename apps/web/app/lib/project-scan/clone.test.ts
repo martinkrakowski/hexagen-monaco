@@ -1,5 +1,7 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners, once } from "node:events";
 import { mkdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
@@ -517,6 +519,146 @@ describe("preflightRepository", () => {
       // field from any message.
       assert.ok("detail" in result);
       assert.equal("message" in result, false);
+    }
+  });
+});
+
+describe("preflightRepository time limit", () => {
+  const timedOut = {
+    ok: false,
+    code: "timeout",
+    detail: "preflight timed out",
+  };
+
+  /** A body that never ends and pays no heed to the request's signal. */
+  function endlessResponse(status = 200) {
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({ cancel });
+    return { cancel, response: new Response(stream, { status }) };
+  }
+
+  it("ends a dripping body at the limit and closes the connection", async () => {
+    let closed: Promise<unknown> | undefined;
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.flushHeaders();
+      const drip = setInterval(() => response.write(" "), 200);
+      closed = once(response, "close").then(() => clearInterval(drip));
+    });
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    const { port } = server.address() as AddressInfo;
+    try {
+      const result = await preflightRepository(REFERENCE, {
+        fetchImpl: (_url, init) => fetch(`http://127.0.0.1:${port}/`, init),
+        timeoutMs: 300,
+      });
+      assert.deepEqual(result, timedOut);
+      await closed;
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it("cancels a body that does not end on the signal", async () => {
+    const { cancel, response } = endlessResponse();
+    const result = await preflightRepository(REFERENCE, {
+      fetchImpl: async () => response,
+      timeoutMs: 50,
+    });
+    assert.deepEqual(result, timedOut);
+    assert.equal(cancel.mock.calls.length, 1);
+  });
+
+  it("cancels a body whose headers arrive after the limit", async () => {
+    const { cancel, response } = endlessResponse();
+    const result = await preflightRepository(REFERENCE, {
+      fetchImpl: async (_url, init) => {
+        await once(init?.signal as AbortSignal, "abort");
+        return response;
+      },
+      timeoutMs: 50,
+    });
+    assert.deepEqual(result, timedOut);
+    assert.equal(cancel.mock.calls.length, 1);
+  });
+
+  it("answers too large without waiting for the cancel", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start: (body) => body.enqueue(new Uint8Array(1024 * 1024 + 1)),
+      cancel: () => new Promise<void>(() => {}),
+    });
+    const result = await preflightRepository(REFERENCE, {
+      fetchImpl: async () => new Response(stream),
+    });
+    assert.deepEqual(result, {
+      ok: false,
+      code: "clone_failed",
+      detail: "preflight body too large",
+    });
+  });
+
+  it("reports a limit that passes before the headers as timeout", async () => {
+    const result = await preflightRepository(REFERENCE, {
+      fetchImpl: async (_url, init) => {
+        await once(init?.signal as AbortSignal, "abort");
+        throw new DOMException("aborted", "AbortError");
+      },
+      timeoutMs: 50,
+    });
+    assert.deepEqual(result, timedOut);
+  });
+
+  it("swallows a failing cancel of an unread body", async () => {
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", record);
+    try {
+      for (const status of [302, 404]) {
+        const stream = new ReadableStream({
+          cancel: () => Promise.reject(new Error("cancel failed")),
+        });
+        await preflightRepository(REFERENCE, {
+          fetchImpl: async () => new Response(stream, { status }),
+        });
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+  });
+
+  it("cancels the body of a redirect and of an error status", async () => {
+    for (const status of [302, 404]) {
+      const { cancel, response } = endlessResponse(status);
+      const result = await preflightRepository(REFERENCE, {
+        fetchImpl: async () => response,
+      });
+      assert.equal(result.ok, false);
+      assert.equal(cancel.mock.calls.length, 1, `status ${status}`);
+    }
+  });
+
+  it("leaves no timer or listener after a body read in time", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let signal: AbortSignal | undefined;
+      const result = await preflightRepository(REFERENCE, {
+        fetchImpl: async (_url, init) => {
+          signal = init?.signal as AbortSignal;
+          return jsonResponse({ size: 1, default_branch: "main" });
+        },
+      });
+      assert.deepEqual(result, {
+        ok: true,
+        sizeBytes: 1024,
+        defaultBranch: "main",
+      });
+      assert.equal(vi.getTimerCount(), 0);
+      assert.equal(getEventListeners(signal as AbortSignal, "abort").length, 0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
