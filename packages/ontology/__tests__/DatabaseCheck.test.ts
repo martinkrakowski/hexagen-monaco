@@ -13,6 +13,11 @@ const report = (value: unknown) => async () => [
   { report: JSON.stringify(value) },
 ];
 const role = { superuser: false, bypass: false };
+const settings = ["app.role", "app.tenant_id"].map((name) => ({
+  name,
+  set: false,
+  defaults: [],
+}));
 const tables = ["customer", "project", "customer_project"].map((name) => ({
   name,
   kind: "r",
@@ -29,13 +34,27 @@ describe("assertDatabaseReady", () => {
     ["no rows array", async () => undefined as never],
     ["no report", async () => [{}]],
     ["text that is not JSON", async () => [{ report: "{" }]],
-    ["no roles", report({ roles: [], tables })],
-    ["no tables", report({ roles: [role] })],
-    ["a table less", report({ roles: [role], tables: tables.slice(1) })],
+    ["no roles", report({ roles: [], settings, tables })],
+    [
+      "settings without their defaults",
+      report({
+        roles: [role],
+        settings: settings.map(({ name }) => ({ name, set: false })),
+        tables,
+      }),
+    ],
+    ["no tables", report({ roles: [role], settings })],
+    ["no settings", report({ roles: [role], tables })],
+    ["a setting less", report({ roles: [role], settings: [], tables })],
+    [
+      "a table less",
+      report({ roles: [role], settings, tables: tables.slice(1) }),
+    ],
     [
       "columns that are no list",
       report({
         roles: [role],
+        settings,
         tables: tables.map((table) => ({ ...table, columns: null })),
       }),
     ],
@@ -46,7 +65,7 @@ describe("assertDatabaseReady", () => {
   });
 
   it("refuses two rows, though each would be read", async () => {
-    const one = await report({ roles: [role], tables })();
+    const one = await report({ roles: [role], settings, tables })();
     const two = async () => [...one, ...one];
     await expect(assertDatabaseReady(two)).rejects.toMatchObject({
       findings: [UNKNOWN],
@@ -65,11 +84,13 @@ describe("assertDatabaseReady", () => {
 
   it("refuses values it does not know", async () => {
     const odd = tables.map((table) => ({ ...table, enabled: "yes" }));
+    const unsure = settings.map(({ name }) => ({ name, defaults: [] }));
     const error = await assertDatabaseReady(
-      report({ roles: [{}], tables: odd }),
+      report({ roles: [{}], settings: unsure, tables: odd }),
     ).catch((e: unknown) => e as DatabaseNotReadyError);
     const { findings } = error as DatabaseNotReadyError;
     expect(findings[0]).toContain("the connected role");
+    expect(findings.join()).toContain("app.tenant_id already has a value");
     expect(findings).toContain(
       "customer: row level security is not enabled; run rls.sql",
     );

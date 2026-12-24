@@ -162,8 +162,9 @@ Applying the policies:
 Checking the database before the application starts:
 
 `generate` also writes `verify.ts`. Call it before the application answers
-requests, and do not start when it throws. hexagen cannot add the call to your
-code, and none of its templates uses a generated schema.
+requests, and do not start when it throws. Run it on a fresh connection, without
+a tenant: one on which no tenant or role has been set. hexagen cannot add the
+call to your code, and none of its templates uses a generated schema.
 
 ```ts
 import { assertDatabaseReady } from "./generated/verify";
@@ -173,6 +174,8 @@ await assertDatabaseReady(async (sql) => (await pool.query(sql)).rows);
 
 - It reads the system catalogs in one statement and changes no object. The error
   names each table and object, and says what to run.
+- Run it after the migration has finished, with a `statement_timeout`: it waits
+  for a locked table and can then pass on the state before that migration.
 - It requires: every table, with row level security enabled and forced; both
   policies, with their kind, command, roles and conditions; no other permissive
   policy (accept one of yours with
@@ -180,18 +183,31 @@ await assertDatabaseReady(async (sql) => (await pool.query(sql)).rows);
   and the link columns, all `NOT NULL`; the reference columns and their
   expressions; the unique constraint on `tenant_ref` and both foreign keys of
   each link, validated, not deferrable and in force.
+- A policy or reference column may use only built-in functions, operators, types
+  and casts; a reference column needs a deterministic collation. No table may be
+  a partition, a parent or a child of another, and `session_replication_role`
+  must be `origin`.
+- The settings that the policies read, `app.tenant_id` and `app.role` unless the
+  ontology names others, have no value before the application sets one: none
+  from the role, the database, the server or the connection string. Set them for
+  one transaction, with `set_config(name, value, true)`.
+- A migration that adds a link leaves the new column nullable, so that rows can
+  be filled. The check refuses the database until you have filled it and run
+  `ALTER TABLE "<table>" ALTER COLUMN "<column>" SET NOT NULL`.
 - It refuses a connection as a superuser or with `BYPASSRLS`, which no policy
   holds. `allowRoleThatBypassesRowSecurity` is for a migration tool, never for
   the application.
 - Database rights (`GRANT`) are not checked, because the generator does not
   know the database roles. Nor are roles that the connected role can switch to,
-  indexes, other columns, or objects the schema does not describe, such as
-  views, functions and tables that left the ontology.
+  indexes, other columns, triggers and rules on the generated tables, or objects
+  the schema does not describe, such as views, functions and tables that left
+  the ontology.
 - It knows the conditions as PostgreSQL 16, 17 and 18 print them. It sets
   `search_path` and `quote_all_identifiers` for the transaction of its
   statement, so do not call it inside a transaction of your own.
 - Ship `verify.ts` from the same generation as `rls.sql`: a role that left the
-  ontology shows only in the text of a condition.
+  ontology shows only in the text of a condition. An older `verify.ts` does not
+  check a table or link added later.
 
 Exit codes: `0` done, `1` an existing file was refused, `2` could not run (no
 `ontology` key, a refused path, a file over its limit, a file that failed the

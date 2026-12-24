@@ -37,6 +37,9 @@ const TABLES: Table[] = [
   {"name":"customer_project","columns":[{"name":"tenant_id","type":"uuid"},{"name":"customer_id","type":"uuid"},{"name":"customer_id_ref","type":"text","expression":"(((tenant_id)::text || ':'::text) || (customer_id)::text)"},{"name":"project_id","type":"uuid"},{"name":"project_id_ref","type":"text","expression":"(((tenant_id)::text || ':'::text) || (project_id)::text)"}],"keys":[{"column":"customer_id","target":"customer","references":"id"},{"name":"customer_project_customer_id_ref_fk","column":"customer_id_ref","target":"customer","references":"tenant_ref"},{"column":"project_id","target":"project","references":"id"},{"name":"customer_project_project_id_ref_fk","column":"project_id_ref","target":"project","references":"tenant_ref"}],"policies":[{"name":"customer_project_tenant_isolation","permissive":false,"command":"*","using":"(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)","check":"(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"},{"name":"customer_project_role_read","permissive":true,"command":"r","using":"(current_setting('app.role'::text, true) = 'owner'::text)","check":null}]},
 ];
 
+/** The settings the policies read. */
+const SETTINGS: string[] = ["app.role","app.tenant_id"];
+
 const SQL = [
   "WITH found AS MATERIALIZED (",
   "  SELECT t.name, pg_catalog.to_regclass(pg_catalog.quote_ident(t.name))::pg_catalog.oid AS oid",
@@ -46,15 +49,34 @@ const SQL = [
   "    pg_catalog.set_config('quote_all_identifiers', 'off', true) AS quoting FROM found",
   ")",
   "SELECT pg_catalog.json_build_object(",
+  "  'replication', pg_catalog.current_setting('session_replication_role'),",
+  "  'settings', (SELECT COALESCE(pg_catalog.json_agg(pg_catalog.json_build_object(",
+  "    'name', s.name, 'set', NOT (COALESCE(pg_catalog.current_setting(s.name, true), '') OPERATOR(pg_catalog.=) '' OR (pg_catalog.lower(s.name COLLATE pg_catalog.\"C\") OPERATOR(pg_catalog.=) 'role' AND COALESCE(pg_catalog.current_setting(s.name, true), '') OPERATOR(pg_catalog.=) 'none')),",
+  "    'defaults', (SELECT COALESCE(pg_catalog.json_agg(CASE",
+  "        WHEN d.setrole OPERATOR(pg_catalog.=) 0::pg_catalog.oid THEN CASE WHEN d.setdatabase OPERATOR(pg_catalog.=) 0::pg_catalog.oid THEN 'all roles' ELSE 'the database' END",
+  "        WHEN d.setdatabase OPERATOR(pg_catalog.=) 0::pg_catalog.oid THEN 'the role' ELSE 'the role in this database' END), '[]')",
+  "      FROM pg_catalog.pg_db_role_setting d, pg_catalog.unnest(d.setconfig) AS e(entry)",
+  "      WHERE (d.setrole OPERATOR(pg_catalog.=) 0::pg_catalog.oid",
+  "          OR d.setrole OPERATOR(pg_catalog.=) (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) session_user))",
+  "        AND (d.setdatabase OPERATOR(pg_catalog.=) 0::pg_catalog.oid",
+  "          OR d.setdatabase OPERATOR(pg_catalog.=) (SELECT b.oid FROM pg_catalog.pg_database b WHERE b.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()))",
+  "        AND pg_catalog.lower(pg_catalog.split_part(e.entry, '=', 1) COLLATE pg_catalog.\"C\") OPERATOR(pg_catalog.=) pg_catalog.lower(s.name COLLATE pg_catalog.\"C\")",
+  "        AND NOT (pg_catalog.substr(e.entry, pg_catalog.length(s.name) OPERATOR(pg_catalog.+) 2) OPERATOR(pg_catalog.=) '' OR (pg_catalog.lower(s.name COLLATE pg_catalog.\"C\") OPERATOR(pg_catalog.=) 'role' AND pg_catalog.substr(e.entry, pg_catalog.length(s.name) OPERATOR(pg_catalog.+) 2) OPERATOR(pg_catalog.=) 'none')))))",
+  "    , '[]') FROM pg_catalog.unnest(ARRAY['app.role', 'app.tenant_id']::pg_catalog.text[]) AS s(name)),",
   "  'roles', (SELECT pg_catalog.json_agg(pg_catalog.json_build_object('superuser', r.rolsuper, 'bypass', r.rolbypassrls))",
   "    FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) ANY (ARRAY[current_user, session_user]::pg_catalog.name[])),",
   "  'tables', (SELECT COALESCE(pg_catalog.json_agg(pg_catalog.json_build_object(",
   "    'name', f.name,",
   "    'kind', c.relkind, 'enabled', c.relrowsecurity, 'forced', c.relforcerowsecurity,",
+  "    'inherits', EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h",
+  "      WHERE h.inhrelid OPERATOR(pg_catalog.=) c.oid OR h.inhparent OPERATOR(pg_catalog.=) c.oid),",
   "    'columns', (SELECT COALESCE(pg_catalog.json_agg(pg_catalog.json_build_object(",
   "        'name', a.attname, 'type', pg_catalog.format_type(a.atttypid, a.atttypmod), 'notNull', a.attnotnull, 'generated', a.attgenerated,",
   "        'expression', (SELECT pg_catalog.pg_get_expr(CASE WHEN pin.path IS NOT NULL THEN d.adbin END, d.adrelid)",
   "          FROM pg_catalog.pg_attrdef d WHERE d.adrelid OPERATOR(pg_catalog.=) a.attrelid AND d.adnum OPERATOR(pg_catalog.=) a.attnum),",
+  "        'builtIn', (SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_attrdef'::pg_catalog.regclass AND e.objid OPERATOR(pg_catalog.=) d.oid AND e.refclassid OPERATOR(pg_catalog.<>) 'pg_catalog.pg_class'::pg_catalog.regclass)",
+  "          FROM pg_catalog.pg_attrdef d WHERE d.adrelid OPERATOR(pg_catalog.=) a.attrelid AND d.adnum OPERATOR(pg_catalog.=) a.attnum),",
+  "        'deterministic', (SELECT o.collisdeterministic FROM pg_catalog.pg_collation o WHERE o.oid OPERATOR(pg_catalog.=) a.attcollation),",
   "        'unvalidated', EXISTS (SELECT 1 FROM pg_catalog.pg_constraint n WHERE n.conrelid OPERATOR(pg_catalog.=) a.attrelid",
   "          AND n.contype OPERATOR(pg_catalog.=) 'n' AND NOT n.convalidated AND a.attnum OPERATOR(pg_catalog.=) ANY (n.conkey)))), '[]')",
   "      FROM pg_catalog.pg_attribute a WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped),",
@@ -76,7 +98,8 @@ const SQL = [
   "        'name', p.polname, 'permissive', p.polpermissive, 'command', p.polcmd,",
   "        'roles', pg_catalog.array_to_string(p.polroles, ','),",
   "        'using', pg_catalog.pg_get_expr(CASE WHEN pin.path IS NOT NULL THEN p.polqual END, p.polrelid),",
-  "        'check', pg_catalog.pg_get_expr(CASE WHEN pin.path IS NOT NULL THEN p.polwithcheck END, p.polrelid)) ORDER BY p.polname), '[]')",
+  "        'check', pg_catalog.pg_get_expr(CASE WHEN pin.path IS NOT NULL THEN p.polwithcheck END, p.polrelid),",
+  "        'builtIn', NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_policy'::pg_catalog.regclass AND e.objid OPERATOR(pg_catalog.=) p.oid AND e.refclassid OPERATOR(pg_catalog.<>) 'pg_catalog.pg_class'::pg_catalog.regclass)) ORDER BY p.polname), '[]')",
   "      FROM pg_catalog.pg_policy p WHERE p.polrelid OPERATOR(pg_catalog.=) c.oid)))",
   "    , '[]') FROM found f LEFT JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) f.oid)",
   ")::pg_catalog.text AS report FROM pin",
@@ -93,7 +116,9 @@ type Member =
   | "enabled" | "forced" | "columns" | "type" | "notNull" | "generated"
   | "expression" | "unvalidated" | "constraints" | "definition" | "target"
   | "references" | "validated" | "deferrable" | "enforced" | "actions"
-  | "triggers" | "policies" | "permissive" | "command" | "using" | "check";
+  | "triggers" | "policies" | "permissive" | "command" | "using" | "check"
+  | "replication" | "inherits" | "builtIn" | "deterministic" | "settings"
+  | "set" | "defaults";
 type Row = Partial<Record<Member, unknown>>;
 type Add = (object: string, problem: string, fix: string) => void;
 
@@ -124,6 +149,8 @@ async function read(query: Query): Promise<Row> {
   }
 }
 
+const NOT_BUILT_IN = "uses a function, operator, type or cast that is not built in";
+
 function checkColumns(table: Table, found: Row, add: Add): void {
   const columns = rows(found.columns);
   for (const wanted of table.columns) {
@@ -132,10 +159,16 @@ function checkColumns(table: Table, found: Row, add: Add): void {
     if (column === undefined) add(object, "is missing", APPLY);
     else if (column.type !== wanted.type) add(object, "has another type", COLUMN);
     else if (wanted.expression === undefined) {
-      if (column.notNull !== true || column.unvalidated !== false) add(object, "is not NOT NULL", COLUMN);
-      else if (column.generated !== "") add(object, "is generated", COLUMN);
+      if (column.notNull !== true || column.unvalidated !== false) {
+        // A migration adds a link column that may be null, to be filled first.
+        const link = table.keys.some((k) => k.column === wanted.name);
+        const set = 'ALTER TABLE "' + table.name + '" ALTER COLUMN "' + wanted.name + '" SET NOT NULL';
+        add(object, "is not NOT NULL", link ? "fill it, then run " + set : COLUMN);
+      } else if (column.generated !== "") add(object, "is generated", COLUMN);
     } else if (column.generated !== "s") add(object, "is not a stored generated column", COLUMN);
     else if (column.expression !== wanted.expression) add(object, "has another expression", COLUMN);
+    else if (column.builtIn !== true) add(object, NOT_BUILT_IN, COLUMN);
+    else if (column.deterministic !== true) add(object, "has a nondeterministic collation", COLUMN);
   }
 }
 
@@ -182,12 +215,26 @@ function checkPolicies(table: Table, found: Row, allowed: readonly string[], add
       : policy.using !== wanted.using || policy.check !== wanted.check ? "condition"
       : null;
     if (differs !== null) add(object, "has another " + differs, RUN_RLS);
+    else if (policy.builtIn !== true) add(object, NOT_BUILT_IN, "drop it, then run rls.sql");
   }
   for (const policy of policies) {
     const name = String(policy.name);
     if (policy.permissive === false || table.policies.some((wanted) => wanted.name === name)) continue;
     if (allowed.includes(table.name + "." + name)) continue;
     add("permissive policy " + JSON.stringify(name), "opens what the generated policies close", "drop it, or name it in allowPermissivePolicies");
+  }
+}
+
+// A value that is there before the application sets one is what every session
+// without a tenant or a role of its own would read. The value is never shown.
+function checkSettings(found: Row[], findings: string[]): void {
+  for (const name of SETTINGS) {
+    const setting = found.find((s) => s.name === name) ?? unknownAnswer();
+    const defaults = Array.isArray(setting.defaults) ? setting.defaults : unknownAnswer();
+    if (setting.set === false && defaults.length === 0) continue;
+    const source = defaults.length === 0 ? "" : " (a default of " + defaults.join(", ") + ")";
+    findings.push("the connection: " + name + " already has a value before the application set one" + source +
+      "; remove the default, or run the check on a new connection before a tenant is set");
   }
 }
 
@@ -200,6 +247,11 @@ export async function assertDatabaseReady(query: Query, options: DatabaseCheckOp
   if (options.allowRoleThatBypassesRowSecurity !== true && !roles.every((r) => r.superuser === false && r.bypass === false)) {
     findings.push("the connected role: it is SUPERUSER or has BYPASSRLS, so no policy holds for it; connect as a role without them");
   }
+  // 'replica' skips the triggers of foreign keys; only 'origin' is accepted.
+  if (report.replication !== "origin") {
+    findings.push("the connection: session_replication_role is not 'origin', so foreign keys may not be enforced; reset it");
+  }
+  checkSettings(rows(report.settings), findings);
   const tables = rows(report.tables);
   for (const table of TABLES) {
     const add: Add = (object, problem, fix) =>
@@ -208,6 +260,10 @@ export async function assertDatabaseReady(query: Query, options: DatabaseCheckOp
     if (found.kind !== "r") {
       findings.push(table.name + ": the table is missing or is not an ordinary table; " + APPLY);
       continue;
+    }
+    // Rows of a child or a partition are read without this table's policies.
+    if (found.inherits !== false) {
+      findings.push(table.name + ": the table is a partition, a parent or a child of another table; detach or drop that relation");
     }
     if (found.enabled !== true) add("row level security", "is not enabled", RUN_RLS);
     if (found.forced !== true) add("row level security", "is not forced", RUN_RLS);
