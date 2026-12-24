@@ -113,6 +113,15 @@ const NUMBER_BASE_TYPES: ReadonlySet<string> = new Set([
   "decimal",
   "numeric",
   "real",
+  "double precision",
+  "float4",
+  "float8",
+  "int2",
+  "int4",
+  "int8",
+  "serial",
+  "bigserial",
+  "smallserial",
 ]);
 
 /** String-ish base types that map to the `"string"` ontology property type. */

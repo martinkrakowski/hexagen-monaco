@@ -1,4 +1,6 @@
 import { describe, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import type { UserSecretVaultPort } from "@hexagen/web-driver";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 
@@ -19,6 +21,10 @@ vi.mock("@/lib/wire.shared", () => ({
   resolveWebLlmApiKey: vi.fn(() => "server-key"),
 }));
 vi.mock("@/lib/byok-wire.js", () => ({ getProxyRequestUseCase: vi.fn() }));
+const fetchWithCsrf = vi.hoisted(() =>
+  vi.fn<(url: string, init: RequestInit) => Promise<Response>>(),
+);
+vi.mock("@/lib/csrf-fetch", () => ({ fetchWithCsrf }));
 vi.mock("@hexagen/agentic-interaction", () => ({
   HandleServerChatUseCase: class {
     async handleRequest() {
@@ -32,6 +38,9 @@ vi.mock("@hexagen/agentic-interaction", () => ({
 }));
 
 import { POST } from "../route";
+import { getProxyRequestUseCase } from "@/lib/byok-wire.js";
+import { createLLMProvider } from "@/lib/wire.shared";
+import { useCloudLLM } from "../../../../../features/governance-assistant/hooks/useCloudLlm";
 
 // An anonymous chat POST with NO forwarding headers (no X-Forwarded-For /
 // X-Real-IP) and only a distinguishing User-Agent — the header-less case where
@@ -120,5 +129,90 @@ describe("POST /api/llm/chat — message checks", () => {
       ),
     );
     assert.strictEqual(response.status, 200);
+  });
+});
+
+function rawPost(body: string, agent: string): NextRequest {
+  return new NextRequest("http://localhost/api/llm/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": agent },
+    body,
+  });
+}
+
+describe("POST /api/llm/chat — what the web chat sends", () => {
+  // A request names `provider` also for the operator's model; only
+  // `byokProvider` selects the user's own key.
+  it("answers the hook's request with the operator's model", async () => {
+    fetchWithCsrf.mockResolvedValue(
+      new Response(JSON.stringify({ error: "stop here" }), { status: 400 }),
+    );
+    const vault = {
+      retrieve: async () => ({ success: true, value: "made-up-value" }),
+    } as unknown as UserSecretVaultPort;
+    const { result } = renderHook(() => useCloudLLM());
+    act(() => result.current.setVault(vault));
+    await act(() =>
+      result.current.sendMessage("hi", { provider: "openai", model: "m" }),
+    );
+    const sent = String(fetchWithCsrf.mock.calls[0][1].body);
+    assert.strictEqual(JSON.parse(sent).provider, "openai");
+    vi.mocked(createLLMProvider).mockClear();
+
+    const response = await POST(rawPost(sent, "web-chat"));
+
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(vi.mocked(createLLMProvider).mock.calls.length, 1);
+    assert.strictEqual(vi.mocked(getProxyRequestUseCase).mock.calls.length, 0);
+  });
+});
+
+describe("POST /api/llm/chat — body and failures", () => {
+  it("refuses a body over 2 MiB before it is parsed", async () => {
+    const response = await POST(
+      rawPost("x".repeat(2 * 1024 * 1024 + 1), "too-large"),
+    );
+    assert.strictEqual(response.status, 413);
+  });
+
+  it("accepts the largest messages it allows, in three-byte characters", async () => {
+    const content = "\u20ac".repeat(200_000);
+    const response = await POST(
+      chatPost(
+        [
+          { role: "user", content },
+          { role: "assistant", content },
+        ],
+        "largest",
+      ),
+    );
+    assert.strictEqual(response.status, 200);
+  });
+
+  it.each(["null", "[]", '"text"', "7"])(
+    "answers 400 for the body %s",
+    async (body) => {
+      const response = await POST(rawPost(body, `shape-${body}`));
+      assert.strictEqual(response.status, 400);
+    },
+  );
+
+  it("answers a fixed text for a thrown error and logs its name only", async () => {
+    const marker = "MARKER0do0not0show";
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(createLLMProvider).mockImplementationOnce(() => {
+      throw new TypeError(marker);
+    });
+    const response = await POST(
+      chatPost([{ role: "user", content: "hi" }], "thrown"),
+    );
+    assert.strictEqual(response.status, 500);
+    assert.deepStrictEqual(await response.json(), {
+      error: "The request could not be completed.",
+    });
+    assert.deepStrictEqual(log.mock.calls, [
+      ["[Server Chat] Error handling request:", "TypeError"],
+    ]);
+    log.mockRestore();
   });
 });
