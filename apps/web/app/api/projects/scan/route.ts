@@ -5,7 +5,7 @@ import {
   openScanQuota,
   type ScanQuotaGate,
 } from "@/lib/project-scan/scan-quota";
-import { CliHexagenScanAdapter } from "@/lib/project-scan/cli-hexagen-scan.adapter";
+import { LocalScanRunner } from "@/lib/project-scan/local-scan-runner.adapter";
 import {
   MAX_PROJECT_NAME_CHARS,
   MAX_SCAN_REQUEST_BYTES,
@@ -150,15 +150,21 @@ async function handleScanRequest(
   if (denied) return denied;
 
   try {
-    const adapter = CliHexagenScanAdapter.fromMonorepoRoot();
-    const outcome = await adapter.scanZip({ zip: buffer, projectName });
+    const outcome = await LocalScanRunner.fromMonorepoRoot().run({
+      source: { kind: "zip", bytes: buffer },
+      projectName,
+    });
     if (outcome.kind === "rejected") {
       return NextResponse.json(
         { error: outcome.message, reason: outcome.reason },
         { status: 400 },
       );
     }
-    return NextResponse.json(outcome.result);
+    // No signal is passed, so an upload scan is never cancelled.
+    if (outcome.kind === "cancelled") throw new Error("scan cancelled");
+    // The upload answer carries neither of these two.
+    const { findings, layoutTooLarge, ...result } = outcome.result;
+    return NextResponse.json(result);
   } catch (err) {
     logger.error("Project scan failed", {
       error: err instanceof Error ? err.message : String(err),

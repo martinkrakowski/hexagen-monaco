@@ -75,7 +75,7 @@ const NO_LAYOUT: DetectedLayoutReading = {
 };
 
 /**
- * The truncation marker `clip()` appends in `cli-hexagen-scan.adapter.ts` and
+ * The truncation marker `clip()` appends in `local-scan-runner.adapter.ts` and
  * `artifact-parse.ts`. Checked BEFORE parsing so a clipped layout is reported
  * as clipped rather than as malformed — the two need different advice, and
  * "your layout.yaml is invalid" would be a lie about a file that is fine.

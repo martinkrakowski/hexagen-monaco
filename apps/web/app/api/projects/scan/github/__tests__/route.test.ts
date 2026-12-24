@@ -506,6 +506,32 @@ describe("NDJSON stream", () => {
     assert.equal(execFileMock.mock.calls.length, 0);
   });
 
+  it("ends in an error when the CLI's result cannot be read", async () => {
+    resolveHexagenBin.mockReturnValue("/opt/hexagen/bin/hexagen");
+    execFileMock.mockImplementationOnce((_file, _args, _options, callback) =>
+      callback(
+        Object.assign(new Error("exit 1"), {
+          code: 1,
+          stdout: `${JSON.stringify({ schemaVersion: "9.0.0" })}\n`,
+        }),
+        "",
+        "",
+      ),
+    );
+
+    const parsed = await frames(
+      await postJson(VALID_BODY, { sid: freshSid() }),
+    );
+
+    const last = parsed[parsed.length - 1];
+    assert.equal(last.type, "error");
+    assert.equal(last.code, "scan_could_not_run");
+    assert.equal(
+      parsed.some((frame) => frame.type === "done"),
+      false,
+    );
+  });
+
   describe("the findings list", () => {
     const REPO_DIR = "/tmp/hexagen-clone-test/repo";
     const FINDING = {
