@@ -1316,6 +1316,95 @@ function diffLinks(
   }
 }
 
+/** The columns, foreign keys and unique index that one link stands for. */
+export interface OntologyLinkColumns {
+  readonly link: string;
+  /** The holder table, or the junction table of a many-to-many link. */
+  readonly tableId: string;
+  readonly columns: readonly string[];
+  readonly foreignKeys: readonly {
+    readonly name: string;
+    readonly column: string;
+    readonly references: string;
+  }[];
+  readonly uniqueIndex?: string;
+  /** The entities the link columns point to, one for each column of the link. */
+  readonly targets: readonly string[];
+}
+
+/**
+ * The names the migration and `schema.ts` give a link of a validated document.
+ * It takes no decision of its own: it reads the same helpers as the diff.
+ */
+export function describeLinkColumns(link: OntologyLink): OntologyLinkColumns {
+  const fromTableId = snakeCase(link.from);
+  const toTableId = snakeCase(link.to);
+  let tableId: string;
+  let ends: { column: string; target: string }[];
+  let indexed: string[] | undefined;
+  if (link.cardinality === "many_to_many") {
+    const junction = linkTableFor(link, fromTableId, toTableId);
+    tableId = junction.tableId;
+    ends = [
+      { column: junction.fromColumn, target: fromTableId },
+      { column: junction.toColumn, target: toTableId },
+    ];
+    indexed = [junction.fromColumn, junction.toColumn];
+  } else {
+    const placement = foreignKeyPlacement(link, fromTableId, toTableId);
+    tableId = placement.holderTableId;
+    ends = [{ column: placement.column, target: placement.targetTableId }];
+    if (link.cardinality === "one_to_one") indexed = [placement.column];
+  }
+  return {
+    link: link.name,
+    tableId,
+    targets: ends.map(({ target }) =>
+      target === fromTableId ? link.from : link.to,
+    ),
+    columns: ends.flatMap(({ column }) => [
+      column,
+      referenceColumnName(column),
+    ]),
+    foreignKeys: ends.flatMap(({ column, target }) => [
+      {
+        name: plainForeignKeyName(tableId, column, target),
+        column,
+        references: `${target}.id`,
+      },
+      {
+        name: referenceForeignKeyName(tableId, column),
+        column: referenceColumnName(column),
+        references: `${target}.${TENANT_REF_COLUMN}`,
+      },
+    ]),
+    ...(indexed === undefined
+      ? {}
+      : { uniqueIndex: uniqueIndexName(tableId, indexed) }),
+  };
+}
+
+/** A table of both documents whose identity keys differ. */
+export interface OntologyIdentityKeyChange {
+  readonly tableId: string;
+  /** It had identity keys before, so it has an index that has to go. */
+  readonly replaced: boolean;
+}
+
+/** The migration writes nothing for these; `schema.ts` declares the index. */
+export function listIdentityKeyChanges(
+  before: OntologyDocument,
+  after: OntologyDocument,
+): OntologyIdentityKeyChange[] {
+  const old = new Map(before.entities.map((e) => [e.name, e.identity_keys]));
+  return after.entities.flatMap((entity) => {
+    const keys = old.get(entity.name);
+    return keys === undefined || keys.join() === entity.identity_keys.join()
+      ? []
+      : [{ tableId: snakeCase(entity.name), replaced: keys.length > 0 }];
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Emission helpers
 // ---------------------------------------------------------------------------

@@ -327,7 +327,7 @@ async function readAndDecode(
   });
 }
 
-function defaultEmitters(): readonly TargetEmitterPort[] {
+export function defaultEmitters(): readonly TargetEmitterPort[] {
   return [createPostgresTargetEmitter({ isProxy: types.isProxy })];
 }
 
