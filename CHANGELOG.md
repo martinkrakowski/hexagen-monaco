@@ -11,7 +11,7 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
-Web app: daily limits now count per account, also for chat, decision extraction and governance suggestions, with a limit for all accounts together. Per account and UTC day: 3 generations, 30 chat messages, 5 scans. Each number is a setting (`QUOTA_USER_*`, `QUOTA_GLOBAL_*`).
+Web app: daily limits now count per account, also for chat, decision extraction and governance suggestions, with a limit for all accounts together. Per account and UTC day: 3 generations, 30 chat messages, 5 scans. Each number is a setting (`QUOTA_USER_*`, `QUOTA_GLOBAL_*`). A free account generates at most 12 bounded contexts at a time (`QUOTA_USER_CONTEXTS`). After a dropped connection the web app no longer sends a generation again by itself.
 
 Web app: Generate now updates the open project. Errors are shown, and the view changes only after a successful save.
 

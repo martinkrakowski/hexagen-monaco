@@ -127,6 +127,21 @@ export interface QuotaStore {
   close(): void;
 }
 
+/** Most bounded contexts a free account generates at a time (every account). */
+export const DEFAULT_CONTEXT_LIMIT = 12;
+
+export function contextLimit(): number {
+  return limitSetting("QUOTA_USER_CONTEXTS", DEFAULT_CONTEXT_LIMIT);
+}
+
+/** The refusal for too many bounded contexts, or null. */
+export function contextLimitMessage(contexts: unknown): string | null {
+  const count = Array.isArray(contexts) ? contexts.length : 0;
+  const limit = contextLimit();
+  if (count <= limit) return null;
+  return `A free account can use up to ${limit} bounded contexts at a time. This one has ${count}. Reduce the number of contexts and try again.`;
+}
+
 /** Longest optional text a generation request may carry into a prompt. */
 const OPTION_MAX_CHARS = {
   additionalContext: 10_000,

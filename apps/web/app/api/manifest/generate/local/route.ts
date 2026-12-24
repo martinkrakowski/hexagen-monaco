@@ -6,7 +6,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimit } from "../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../lib/enforce-quota";
-import { longOptionMessage } from "../../../../../lib/quota-store";
+import {
+  contextLimit,
+  longOptionMessage,
+} from "../../../../../lib/quota-store";
 import { GenerateManifestFromDescriptionUseCase } from "@hexagen/agentic-interaction";
 import {
   createProjectDescription,
@@ -160,6 +163,7 @@ export async function POST(
   if (!quota.ok)
     return quota.response as NextResponse<GenerateManifestResponse>;
 
+  let overContextLimit = false;
   try {
     // Dependencies come from the composition root (HEX-003). The WebLLM load,
     // the secret vault, the selector adapter's second hard-coded fallback chain
@@ -189,6 +193,13 @@ export async function POST(
       selectorAdapter,
       transactionManager,
       stage6Reviewer ?? undefined,
+      {
+        maxContexts: contextLimit(),
+        onContextLimit: () => {
+          overContextLimit = true;
+          quota.refund?.({ includeTotal: false });
+        },
+      },
     );
     const result = await useCase.execute({
       description: projectDescription,
@@ -203,7 +214,7 @@ export async function POST(
           details:
             "The LLM was unable to generate a valid manifest from the description",
         },
-        { status: 500 },
+        { status: overContextLimit ? 400 : 500 },
       );
     }
 

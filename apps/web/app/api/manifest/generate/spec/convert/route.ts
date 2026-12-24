@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkRateLimit } from "../../../../../../lib/rate-limiter";
 import { enforceDailyQuota } from "../../../../../../lib/enforce-quota";
+import { contextLimitMessage } from "../../../../../../lib/quota-store";
 import {
   ExecuteLooseSpecConversionUseCase,
   MAX_LOOSE_SPEC_INPUT_CHARS,
@@ -161,7 +162,14 @@ export async function POST(request: NextRequest) {
           },
         });
 
-        if (result.success) {
+        const tooMany = result.success
+          ? contextLimitMessage(result.value.config.bounded_contexts)
+          : null;
+        if (tooMany) {
+          // The model call was made: the total keeps its count.
+          quota.refund?.({ includeTotal: false });
+          send({ type: "error", message: tooMany });
+        } else if (result.success) {
           send({
             type: "done",
             configJson: result.value.configJson,

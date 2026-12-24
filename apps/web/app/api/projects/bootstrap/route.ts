@@ -78,6 +78,7 @@ import {
   type Manifest,
 } from "@hexagen/sync";
 import { guardMutation } from "@/lib/request-guards";
+import { contextLimitMessage } from "../../../../lib/quota-store";
 import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
 import { resolveHexagenBin } from "@/lib/project-scan/hexagen-bin";
 import { logger } from "../../../../lib/structured-logger";
@@ -464,6 +465,9 @@ function validateBootstrapRequest(body: unknown): Validated<ValidatedRequest> {
       message: `contexts exceeds ${MAX_CONTEXTS} entries`,
     };
   }
+
+  const tooMany = contextLimitMessage(body.contexts);
+  if (tooMany) return { ok: false, message: tooMany };
 
   const contexts: ValidatedContext[] = [];
   const seen = new Set<string>();

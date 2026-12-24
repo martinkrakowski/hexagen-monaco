@@ -53,6 +53,8 @@ fs.writeFileSync(path.join(__dirname, "answers.json"), answers);
 let cliDir: string;
 
 beforeEach(async () => {
+  // These cases are about shape and size, not the account's context limit.
+  vi.stubEnv("QUOTA_USER_CONTEXTS", String(MANIFEST_LIMITS.contexts));
   cliDir = await mkdtemp(path.join(tmpdir(), "hexagen-fake-cli-"));
   const file = path.join(cliDir, "cli.cjs");
   await writeFile(file, CLI_SOURCE, "utf8");
@@ -60,6 +62,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await rm(cliDir, { recursive: true, force: true });
 });
 
