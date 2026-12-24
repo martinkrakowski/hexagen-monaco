@@ -7,6 +7,7 @@ import {
   useArchitectureChange,
   type ArchitectureChangeProject,
 } from "../useArchitectureChange";
+import type { ChangeTarget } from "../../../app/lib/adapters/http-architecture-changes.adapter";
 
 const signal = vi.hoisted(() => ({
   read: (): Promise<unknown> => Promise.resolve({}),
@@ -17,6 +18,8 @@ vi.mock("../../../app/lib/manifest-generation/capability-cache", () => ({
 }));
 
 const UNDO_KEY = "hexagen:architecture-undo";
+const P1: ChangeTarget = { projectId: "p1", tenantId: null };
+const P2: ChangeTarget = { projectId: "p2", tenantId: null };
 
 const json = (status: number, body: unknown, headers?: HeadersInit) =>
   new Response(JSON.stringify(body), { status, headers });
@@ -70,7 +73,6 @@ function page(extra: Partial<ArchitectureChangeProject> = {}) {
     tenantId: null,
     onServer: true,
     canWrite: true,
-    editKey: 0,
     flush: vi.fn(async () => true),
     hold: vi.fn(async () => writes),
     ...extra,
@@ -87,7 +89,9 @@ async function mount(extra: Partial<ArchitectureChangeProject> = {}) {
   const hook = () => view.result.current;
   const change = (next: Partial<ArchitectureChangeProject>) =>
     act(() => view.rerender(Object.assign(props, next) && { ...props }));
-  return { ...view, hook, change, props, writes };
+  const edit = (target: ChangeTarget = P1) =>
+    act(() => hook().noteEdit(target));
+  return { ...view, hook, change, edit, props, writes };
 }
 
 /** A page on which a change has just been accepted. */
@@ -222,7 +226,7 @@ describe("useArchitectureChange", () => {
 
   it("an edit while a proposal is open switches accept off", async () => {
     const view = await proposed();
-    await view.change({ editKey: 1 });
+    await view.edit();
     const state = view.hook().state;
     assert.ok(state.status === "proposal" && state.stale);
     await act(() => view.hook().accept());
@@ -238,7 +242,7 @@ describe("useArchitectureChange", () => {
     await act(async () => {
       asking = view.hook().ask("add billing");
     });
-    await view.change({ editKey: 1 });
+    await view.edit();
     await act(async () => {
       slow.send(proposal());
       await asking;
@@ -258,7 +262,7 @@ describe("useArchitectureChange", () => {
     await act(async () => {
       accepting = view.hook().accept();
     });
-    await view.change({ editKey: 1 });
+    await view.edit();
     await act(async () => {
       gate.send(json(200, {}));
       await accepting;
@@ -433,7 +437,7 @@ describe("useArchitectureChange: undo and local edits", () => {
     const saving = later<boolean>();
     await view.change({ flush: () => saving.response });
     const finish = await start(() => view.hook().undo());
-    await view.change({ editKey: 1 });
+    await view.edit();
     await finish(() => saving.send(true));
     assert.equal(sent().length, 2);
     assert.equal(view.hook().lastAccepted!.problem, "project_changed");
@@ -450,7 +454,7 @@ describe("useArchitectureChange: undo and local edits", () => {
       const slow = later();
       reply(slow.response);
       const finish = await start(() => view.hook()[action]());
-      await view.change({ editKey: 1 });
+      await view.edit();
       await finish(() => slow.send(accepted()));
       assert.equal(view.writes.apply.mock.calls[0]![0].edited, true);
       assert.equal(view.writes.apply.mock.calls[0]![0].onScreen, true);
@@ -467,20 +471,132 @@ describe("useArchitectureChange: undo and local edits", () => {
       const slow = later();
       reply(slow.response);
       const finish = await start(() => view.hook()[action]());
-      await view.change({ projectId: "p2", editKey: 7 });
-      await view.change({ projectId: "p1", editKey: 0 });
+      await view.change({ projectId: "p2" });
+      await view.edit(P2);
+      await view.change({ projectId: "p1" });
       await finish(() => slow.send(accepted()));
       assert.equal(view.writes.apply.mock.calls[0]![0].edited, false);
       assert.equal(view.writes.apply.mock.calls[0]![0].onScreen, true);
     },
   );
 
+  const decisions = [
+    ["accept", proposed],
+    ["undo", afterAccept],
+  ] as const;
+
+  it.each(decisions)(
+    "counts an edit noted in one batch before the switch during %s",
+    async (action, begin) => {
+      const view = await begin();
+      const slow = later();
+      reply(slow.response);
+      const finish = await start(() => view.hook()[action]());
+      act(() => {
+        view.hook().noteEdit(P1);
+        view.rerender({ ...view.props, projectId: "p2" });
+      });
+      await finish(() => slow.send(accepted()));
+      assert.equal(view.writes.apply.mock.calls[0]![0].onScreen, false);
+      assert.equal(view.writes.apply.mock.calls[0]![0].edited, true);
+    },
+  );
+
+  it.each(decisions)(
+    "counts an edit noted in one batch after the switch during %s",
+    async (action, begin) => {
+      const view = await begin();
+      const slow = later();
+      reply(slow.response);
+      const finish = await start(() => view.hook()[action]());
+      act(() => {
+        view.rerender({ ...view.props, projectId: "p2" });
+        view.hook().noteEdit(P1);
+      });
+      await finish(() => slow.send(accepted()));
+      assert.equal(view.writes.apply.mock.calls[0]![0].onScreen, false);
+      assert.equal(view.writes.apply.mock.calls[0]![0].edited, true);
+    },
+  );
+
+  it.each(decisions)(
+    "counts an edit noted after the switch has rendered during %s",
+    async (action, begin) => {
+      const view = await begin();
+      const slow = later();
+      reply(slow.response);
+      const finish = await start(() => view.hook()[action]());
+      await view.change({ projectId: "p2" });
+      await view.edit(P1);
+      await finish(() => slow.send(accepted()));
+      assert.equal(view.writes.apply.mock.calls[0]![0].edited, true);
+    },
+  );
+
+  it.each(decisions)(
+    "does not count an edit of the next project during %s",
+    async (action, begin) => {
+      const view = await begin();
+      const slow = later();
+      reply(slow.response);
+      const finish = await start(() => view.hook()[action]());
+      await view.change({ projectId: "p2" });
+      await view.edit(P2);
+      await finish(() => slow.send(accepted()));
+      assert.equal(view.writes.apply.mock.calls[0]![0].edited, false);
+    },
+  );
+
+  it.each([
+    ["an organisation", null, "org1"],
+    ["a personal", "org1", null],
+  ])(
+    "an edit of %s project with the same id is counted apart",
+    async (_, shownTenant, editedTenant) => {
+      const view = await mount({ tenantId: shownTenant });
+      reply(proposal());
+      await act(() => view.hook().ask("add billing"));
+      const slow = later();
+      reply(slow.response);
+      const finish = await start(() => view.hook().accept());
+      await view.edit({ projectId: "p1", tenantId: editedTenant });
+      await finish(() => slow.send(accepted()));
+      assert.equal(view.writes.apply.mock.calls[0]![0].edited, false);
+    },
+  );
+
+  it("an edit of another project leaves an open proposal current", async () => {
+    const view = await proposed();
+    await view.edit(P2);
+    const state = view.hook().state;
+    assert.ok(state.status === "proposal" && !state.stale);
+  });
+
+  it("an accept in the same batch as a noted edit sends nothing", async () => {
+    const view = await proposed();
+    await act(async () => {
+      view.hook().noteEdit(P1);
+      await view.hook().accept();
+    });
+    assert.equal(sent().length, 1);
+    assert.equal(vi.mocked(view.props.hold).mock.calls.length, 0);
+  });
+
+  it("keeps the identity of noteEdit across renders", async () => {
+    const view = await mount();
+    const { noteEdit } = view.hook();
+    reply(proposal());
+    await act(() => view.hook().ask("add billing"));
+    await view.change({ projectId: "p2" });
+    assert.equal(view.hook().noteEdit, noteEdit);
+  });
+
   it("marks a proposal out of date for an edit made while saving before the request", async () => {
     const saving = later<boolean>();
     const view = await mount({ flush: () => saving.response });
     reply(proposal());
     const finish = await start(() => view.hook().ask("add billing"));
-    await view.change({ editKey: 1 });
+    await view.edit();
     await finish(() => saving.send(true));
     const state = view.hook().state;
     assert.ok(state.status === "proposal" && state.stale);
@@ -605,7 +721,7 @@ describe("useArchitectureChange: a decision that may be tried again", () => {
     const slow = later();
     reply(slow.response);
     const finish = await start(() => view.hook()[action]());
-    if (edit) await view.change({ editKey: 1 });
+    if (edit) await view.edit();
     await finish(() => slow.send(refused(code, status)));
     return view;
   };
@@ -638,7 +754,7 @@ describe("useArchitectureChange: a decision that may be tried again", () => {
 
   it("an earlier edit keeps a rejected-again proposal out of date", async () => {
     const view = await proposed();
-    await view.change({ editKey: 1 });
+    await view.edit();
     reply(refused("rate_limited", 429));
     await act(() => view.hook().reject());
     assert.equal(open(view).stale, true);
@@ -653,9 +769,9 @@ describe("useArchitectureChange: a restored proposal after another project asked
     reply(slow.response, proposal({ changeId: "c2" }));
     const finish = await start(() => view.hook()[action]());
     await view.change({ projectId: "p2" });
-    await view.change({ editKey: 1 });
+    await view.edit(P2);
     await act(() => view.hook().ask("add shipping"));
-    await view.change({ projectId: "p1", editKey: 0 });
+    await view.change({ projectId: "p1" });
     await finish(() => slow.send(refused("rate_limited", 429)));
     const { state } = view.hook();
     assert.ok(state.status === "proposal" && !state.stale);
@@ -682,7 +798,7 @@ describe("useArchitectureChange: a restored proposal after another project asked
       await view.change({ hold: () => holding.response });
       const before = sent().length;
       const finish = await start(() => view.hook().accept());
-      await view.change({ editKey: 1 });
+      await view.edit();
       await finish(() => holding.send(view.writes));
       assert.equal(sent().length, before);
       const { state } = view.hook();
