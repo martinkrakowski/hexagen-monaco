@@ -97,6 +97,10 @@ npx hexagen ontology generate             # write schema.ts, contracts.ts, rls.s
   replaces it. No file is ever deleted.
 - Keep `out_dir` out of your formatter (for example in `.prettierignore`): a
   reformatted file no longer matches the generated one and is written again.
+- Generated files end their lines with LF and are compared byte for byte. If git
+  converts line endings on checkout, add a line for `out_dir` to
+  `.gitattributes`, such as `packages/db/src/generated/** text eol=lf`. A
+  converted file is reported as different until `generate` runs again.
 - The command reads a manifest of at most 4 MiB, counting the context, app and
   workspace-config files it points to, and an ontology of at most 256 KiB.
 - After each write the command checks that the file is in `out_dir` with the
@@ -308,9 +312,9 @@ await assertDatabaseReady(async (sql) => (await pool.query(sql)).rows);
   the application.
 - Database rights (`GRANT`) are not checked, because the generator does not
   know the database roles. Nor are roles that the connected role can switch to,
-  other indexes, other columns, triggers and rules on the generated tables, or objects
-  the schema does not describe, such as views, functions and tables that left
-  the ontology.
+  other indexes, other columns, triggers and rules on the generated tables, the
+  definitions of PostgreSQL's built-in functions, or objects the schema does not
+  describe, such as views, functions and tables that left the ontology.
 - It knows the conditions as PostgreSQL 16, 17 and 18 print them. It sets
   `search_path` and `quote_all_identifiers` for the transaction of its
   statement, so do not call it inside a transaction of your own.
