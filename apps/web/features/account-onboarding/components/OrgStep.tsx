@@ -1,8 +1,9 @@
 "use client";
 
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import { Button, FormField, Input } from "@hexagen/ui";
+import { Button } from "@hexagen/ui";
 import { ORG_SLUG_PATTERN } from "@/lib/adapters/http-orgs.adapter";
+import { OrgNameSlugFields } from "./OrgNameSlugFields";
 import { OnboardingStepShell } from "./OnboardingStepShell";
 import { useNameSlug } from "./useNameSlug";
 
@@ -37,10 +38,6 @@ export function OrgStep({
 
   const trimmedName = name.trim();
   const slugValid = ORG_SLUG_PATTERN.test(slug);
-  const slugShapeMessage =
-    slug.length > 0 && !slugValid
-      ? "Use 2–40 lowercase letters, digits or hyphens, starting and ending with a letter or digit."
-      : undefined;
   const canContinue = trimmedName.length > 0 && slugValid && !busy;
 
   const handleSubmit = () => {
@@ -69,39 +66,16 @@ export function OrgStep({
         </>
       }
     >
-      <div className="space-y-6">
-        <FormField label="Organization name" htmlFor="org-name">
-          <Input
-            id="org-name"
-            value={name}
-            onChange={(e) => handleNameChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleSubmit();
-            }}
-            placeholder="Acme Robotics"
-            disabled={busy}
-            autoFocus
-          />
-        </FormField>
-
-        <FormField
-          label="Slug"
-          htmlFor="org-slug"
-          hint="Suggested from the name until you edit it."
-          validationMessage={slugShapeMessage ?? validationMessage ?? undefined}
-        >
-          <Input
-            id="org-slug"
-            value={slug}
-            onChange={(e) => handleSlugChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleSubmit();
-            }}
-            placeholder="acme-robotics"
-            disabled={busy}
-          />
-        </FormField>
-      </div>
+      <OrgNameSlugFields
+        nameLabel="Organization name"
+        name={name}
+        slug={slug}
+        disabled={busy}
+        validationMessage={validationMessage}
+        onNameChange={handleNameChange}
+        onSlugChange={handleSlugChange}
+        onSubmit={handleSubmit}
+      />
     </OnboardingStepShell>
   );
 }
