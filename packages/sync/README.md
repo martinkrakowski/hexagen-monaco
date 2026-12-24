@@ -113,8 +113,14 @@ Applying the policies:
   run it outside any other. It replaces the policies it creates and leaves other
   policies in place. With psql, use `psql -v ON_ERROR_STOP=1 -f rls.sql`, so
   that a script notices an error.
-- A push drops policies that `schema.ts` does not declare, your own too. For a
-  database with data in it, use `drizzle-kit generate` and `migrate`.
+- A push drops policies that `schema.ts` does not declare and switches
+  row-level security off; `rls.sql` restores both for the generated policies.
+  Your own policies are dropped too.
+- For a database with data in it, use `drizzle-kit generate` and `migrate`.
+- When a driver sends `rls.sql` and it fails, the connection stays in the
+  aborted transaction until `ROLLBACK`, which matters for a pooled client.
+- `rls.sql` does not touch tables that left the ontology; their policies stay
+  as they were.
 - drizzle-kit does not set `FORCE ROW LEVEL SECURITY`; `rls.sql` does, which
   makes the policies hold for the table's owner too. A superuser and a role with
   `BYPASSRLS` are never held by policies.

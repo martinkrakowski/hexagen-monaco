@@ -249,5 +249,9 @@ describe("the example ontology applied to Postgres", () => {
       "customer_tenant_isolation",
       "own_rule",
     ]);
+    const secured = await database.pool.query<{ relname: string }>(
+      "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relrowsecurity AND relforcerowsecurity ORDER BY relname",
+    );
+    expect(secured.rows.map((row) => row.relname)).toEqual(tables);
   });
 });

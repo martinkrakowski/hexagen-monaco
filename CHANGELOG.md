@@ -28,7 +28,7 @@ Web app: pushing a project to GitHub now has limits: a request of up to 8 MiB, 5
 
 **Ontology output: `rls.sql` can run any number of times.** It is one transaction that drops and recreates the policies it creates. Run it after every push or migration, before the application uses the database; `hexagen ontology generate` prints this after writing.
 
-**Ontology migrations: identity keys get a unique index.** A table created by a new migration has the index `schema.ts` declares, with the same name and columns, in place of a unique constraint; an existing table keeps its constraint. `ON CONFLICT (columns)` works with both. `ON CONFLICT ON CONSTRAINT <name>` does not work on a new table.
+**Ontology migrations: identity keys get a unique index.** A table created by a new migration has the index `schema.ts` declares, with the same name and columns, in place of a unique constraint. A migration leaves the constraint of an existing table in place; a push replaces it with the index. `ON CONFLICT (columns)` works with both. `ON CONFLICT ON CONSTRAINT <name>` does not work on a new table.
 
 Web app: a project can be saved as a copy.
 

@@ -174,6 +174,12 @@ describe("long link index names", () => {
     );
   });
 
+  it("creates the index for an identity key of exactly id", () => {
+    expect(migrationSql(doc([]), doc([entity("a", ["id"])]))).toContain(
+      'CREATE UNIQUE INDEX "a_tenant_id_id_key" ON "a" ("tenant_id", "id");',
+    );
+  });
+
   it("gives names that share their first 63 bytes different short names", () => {
     const shared = "k".repeat(60);
     const [first] = emittedIndexNames(doc([entity("a", [`${shared}x`])]));
