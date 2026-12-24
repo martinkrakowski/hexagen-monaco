@@ -66,3 +66,19 @@ it("shows the text of a provider answer", async () => {
   expect(state.status).toBe("idle");
   expect(state.messages[0]!.content).toBe("Hello");
 });
+
+describe("an answer that says how it ended", () => {
+  const delta = (value: object, finish_reason: string | null = null) =>
+    `data: ${JSON.stringify({ choices: [{ delta: value, finish_reason }] })}\n\n`;
+
+  it.each([
+    ["text cut at the limit", delta({ content: "Hello" }, "length"), "Hello"],
+    ["a filtered text", delta({ content: "Hi" }, "content_filter"), "Hi"],
+    ["a refusal alone", delta({ refusal: "I cannot." }), "I cannot."],
+  ])("shows %s as the text", async (_name, frame, text) => {
+    const state = await chatState(`${frame}data: [DONE]\n\n`);
+    expect(state.status).toBe("idle");
+    expect(state.errorMessage).toBeUndefined();
+    expect(state.messages[0]!.content).toBe(text);
+  });
+});
