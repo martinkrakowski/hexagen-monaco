@@ -191,14 +191,16 @@ export async function POST(request: NextRequest) {
   }
   // Extracted so the narrowing survives into the stream closure.
   const config = body.config;
-  // The context limit is checked here so that it costs no quota unit. Every
-  // other parse problem is left for the pipeline to report.
+  // A config the pipeline cannot read stops there, before any model call, and
+  // the pipeline reports why: it costs no quota unit.
+  let readable = true;
   try {
     parseStructuredConfig(config);
   } catch (error) {
     if (error instanceof StructuredConfigContextLimitError) {
       return refuse(400, error.message);
     }
+    readable = false;
   }
 
   // Daily limit (per account, plus the total) — consumed only after the
@@ -217,6 +219,7 @@ export async function POST(request: NextRequest) {
       },
     );
   }
+  if (!readable) quota.refund?.({ includeTotal: true });
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({

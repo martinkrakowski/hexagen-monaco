@@ -70,6 +70,8 @@ type Handler = (request: NextRequest) => Promise<Response>;
 type Route = [string, Handler, Record<string, unknown>];
 
 const messages = [{ role: "user", content: "hi" }];
+const DESCRIPTION = "A shop that takes orders";
+const CONFIG = "bounded_contexts:\n  - name: orders\n";
 
 const MODEL_ROUTES: [...Route, "generation" | "chat"][] = [
   ["llm/chat", chat, { messages }, "chat"],
@@ -80,20 +82,20 @@ const MODEL_ROUTES: [...Route, "generation" | "chat"][] = [
     { manifestYaml: "system: x" },
     "chat",
   ],
-  ["manifest/generate", generate, { description: "d" }, "generation"],
+  ["manifest/generate", generate, { description: DESCRIPTION }, "generation"],
   [
     "manifest/generate/local",
     generateLocal,
-    { description: "d" },
+    { description: DESCRIPTION },
     "generation",
   ],
   [
     "manifest/generate/stage",
     generateStage,
-    { description: "d" },
+    { description: DESCRIPTION },
     "generation",
   ],
-  ["manifest/generate/spec", generateSpec, { config: "a: 1" }, "generation"],
+  ["manifest/generate/spec", generateSpec, { config: CONFIG }, "generation"],
   [
     "manifest/generate/spec/convert",
     convertSpec,
@@ -198,7 +200,7 @@ describe.each(SCAN_ROUTES)("%s", (_name, handler, body) => {
 describe("what counts", () => {
   it("counts a loose spec twice", async () => {
     await call(convertSpec, { looseSpec: "s" });
-    await call(generateSpec, { config: "a: 1" });
+    await call(generateSpec, { config: CONFIG });
     assert.equal(used("generation"), 2);
   });
 
@@ -210,5 +212,46 @@ describe("what counts", () => {
     });
     assert.equal(status, 200);
     assert.equal(used("chat"), 0);
+  });
+});
+
+const long = "a".repeat(20_000);
+
+describe("a request refused before any model call is not counted", () => {
+  it("spec, unreadable config", async () => {
+    // This route reaches a model through the selected port only.
+    const port = { sendRequest: vi.fn(), streamStructuredRequest: vi.fn() };
+    model.selector.mockReturnValueOnce(port);
+    await call(generateSpec, { config: "a: 1" });
+    assert.equal(used("generation"), 0);
+    assert.equal(model.selector.mock.calls.length, 1);
+    assert.equal(port.sendRequest.mock.calls.length, 0);
+    assert.equal(port.streamStructuredRequest.mock.calls.length, 0);
+  });
+
+  it.each([
+    ["generate, short description", generate, { description: "d" }],
+    ["local, short description", generateLocal, { description: "d" }],
+    ...(
+      [
+        ["generate", generate],
+        ["local", generateLocal],
+        ["stage", generateStage],
+      ] as const
+    ).flatMap(([name, handler]) =>
+      ["additionalContext", "platform", "deployment"].map(
+        (field) =>
+          [
+            `${name}, long ${field}`,
+            handler,
+            { description: DESCRIPTION, [field]: long },
+          ] as const,
+      ),
+    ),
+  ] as const)("%s", async (_name, handler, body) => {
+    const { status } = await call(handler, body);
+    assert.equal(status, 400);
+    assert.equal(used("generation"), 0);
+    noModelCall();
   });
 });

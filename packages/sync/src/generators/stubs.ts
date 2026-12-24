@@ -1,7 +1,12 @@
+import { statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { SyncConfig } from "../config.js";
-import { safeWriteFileAtomic, isInScope } from "../fs-utils.js";
+import {
+  safeWriteFileAtomic,
+  isInScope,
+  replacesExisting,
+} from "../fs-utils.js";
 import { mkdirInside } from "../path-containment.js";
 import {
   createEmptyResult,
@@ -18,11 +23,22 @@ import type {
 import { portName, resolveScope } from "../types/manifest.js";
 import {
   analyzePortFile,
+  analyzePortSource,
+  exportedNames,
   generateAdapterFromPort,
   generateUseCaseFromPort,
   relativeImportSpecifier,
   type UseCaseOutPort,
 } from "./port-analyzer.js";
+import {
+  planCrossContext,
+  transportAdapterClassName,
+  transportPaths,
+  transportPortContent,
+  type PortSpec,
+} from "./cross-context.js";
+import { BARRELLED_LAYERS } from "./barrels/recursive.js";
+import { isExcludedDirectory } from "../config/barrel-exclusions.js";
 import { DEFAULT_TEMPLATES, DEFAULT_NAMING } from "./stubs/stub-templates.js";
 import type { StubKind } from "./stubs/stub-templates.js";
 import { buildEmissionPlan } from "../domain/services/emission-plan-builder.js";
@@ -120,6 +136,159 @@ async function writeStubFile(
   return safeWriteFileAtomic(filePath, content, config, report, false);
 }
 
+/** The transport file that exports what a port or adapter stub would. */
+interface TransportTwin {
+  spec: PortSpec;
+  filePath: string;
+}
+
+/** Whether the barrels re-export `filePath`, so that its names can collide. */
+function isBarrelled(moduleDir: string, filePath: string): boolean {
+  const [src, layer, ...rest] = path
+    .relative(moduleDir, filePath)
+    .split(path.sep);
+  return (
+    src === "src" &&
+    BARRELLED_LAYERS.includes(layer ?? "") &&
+    !rest.slice(0, -1).some(isExcludedDirectory)
+  );
+}
+
+/**
+ * Whether two paths name one file: equal, or both on disk with one identity, as
+ * two spellings that differ in letter case do on a case-insensitive disk.
+ */
+function isSameFile(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    // bigint: a Windows file id does not fit in a number.
+    const first = statSync(a, { bigint: true });
+    const second = statSync(b, { bigint: true });
+    return first.dev === second.dev && first.ino === second.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The transport port or adapter that `source`, a stub's content, would export a
+ * second time. Compared by exported name, so a naming or template override that
+ * exports something else is not a twin.
+ */
+function findTransportTwin(
+  source: string,
+  kind: StubKind,
+  stubPath: string,
+  moduleDir: string,
+  transport: readonly PortSpec[],
+): TransportTwin | undefined {
+  if (transport.length === 0 || !isBarrelled(moduleDir, stubPath)) {
+    return undefined;
+  }
+  if (kind !== "inPort" && kind !== "outPort" && kind !== "adapter") {
+    return undefined;
+  }
+  const names = exportedNames(source);
+  for (const spec of transport) {
+    const name = twinName(kind, spec);
+    const paths = transportPaths(moduleDir, spec);
+    const filePath = kind === "adapter" ? paths.adapterPath : paths.portPath;
+    // A naming override can give the stub the transport file itself: one file,
+    // so nothing is exported twice.
+    if (names.has(name) && !isSameFile(filePath, stubPath)) {
+      return { spec, filePath };
+    }
+  }
+  return undefined;
+}
+
+function twinName(kind: StubKind, spec: PortSpec): string {
+  return kind === "adapter"
+    ? transportAdapterClassName(spec)
+    : spec.interfaceName;
+}
+
+async function readIfExists(filePath: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(filePath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
+
+/** Whether the twin is on disk, or this run is allowed to write it. */
+async function twinAvailable(
+  twin: TransportTwin,
+  moduleDir: string,
+  config: SyncConfig,
+): Promise<boolean> {
+  // The adapter is derived from the port, so it needs the port in scope too.
+  const { portPath } = transportPaths(moduleDir, twin.spec);
+  return (
+    (await readIfExists(twin.filePath)) !== undefined ||
+    (isInScope(portPath, config) && isInScope(twin.filePath, config))
+  );
+}
+
+/**
+ * Whether to leave a stub unwritten because the transport emitter writes the same
+ * export. A file already on disk may hold the user's edits: it stays, and the two
+ * files are named in a warning.
+ */
+async function yieldsToTransport(
+  filePath: string,
+  content: string,
+  kind: StubKind,
+  moduleDir: string,
+  transport: readonly PortSpec[],
+  config: SyncConfig,
+): Promise<boolean> {
+  if (transport.length === 0) return false;
+  const existing = await readIfExists(filePath);
+  const twin = findTransportTwin(
+    existing ?? content,
+    kind,
+    filePath,
+    moduleDir,
+    transport,
+  );
+  if (!twin) return false;
+
+  const relative = (p: string) => path.relative(config.workspaceRoot, p);
+  const available = await twinAvailable(twin, moduleDir, config);
+  if (existing !== undefined) {
+    if (available) {
+      config.logger.warn(
+        `${relative(filePath)} and ${relative(twin.filePath)} export the same name, so their barrel does not compile. Neither is deleted. Sync generates ${relative(twin.filePath)}: move what you need out of ${relative(filePath)}, delete it and update its imports.`,
+      );
+    }
+    return false;
+  }
+  config.logger.debug(
+    `not written: ${relative(filePath)} (replaced by ${relative(twin.filePath)})`,
+  );
+  if (!isInScope(filePath, config)) return true;
+  if (!available) {
+    const { portPath } = transportPaths(moduleDir, twin.spec);
+    const excluded = [...new Set([portPath, twin.filePath])]
+      .filter((p) => !isInScope(p, config))
+      .map(relative);
+    config.logger.warn(
+      `${relative(filePath)} is not written because ${relative(twin.filePath)} replaces it, and that is not generated while ${excluded.join(" and ")} is outside --only.`,
+    );
+  }
+  const lost = [...exportedNames(content)].filter(
+    (name) => name !== twinName(kind, twin.spec),
+  );
+  if (lost.length > 0) {
+    config.logger.warn(
+      `${relative(filePath)} is not written because ${relative(twin.filePath)} replaces it; its template also exports ${lost.join(", ")}, which ${lost.length > 1 ? "are" : "is"} not generated.`,
+    );
+  }
+  return true;
+}
+
 async function tryAnalyzeRelatedPort(
   moduleDir: string,
   name: string,
@@ -127,6 +296,8 @@ async function tryAnalyzeRelatedPort(
   context: BoundedContext,
   relatedPortNamingTemplate: string,
   layersConfig: LayersConfig | undefined,
+  replaced: (rawName: string) => Promise<TransportTwin | undefined>,
+  config: SyncConfig,
 ): Promise<ReturnType<typeof analyzePortFile>> {
   const portType = kind === "adapter" ? "out" : "in";
   // Probe where the port is actually EMITTED (the A2 resolver), not the
@@ -153,13 +324,12 @@ async function tryAnalyzeRelatedPort(
   // Both `generateAdapterFromPort` and `generateUseCaseFromPort` now emit valid,
   // self-importing output (the use-case imports its in-port interface and injects
   // out-ports by resolved interface name — #248), so resolving is safe for both.
-  if (
-    !declaredPorts.some(
-      (p) =>
-        normalizeStubName(portName(p), relatedPortNamingTemplate) ===
-        derivedPortName,
-    )
-  ) {
+  const declared = declaredPorts.find(
+    (p) =>
+      normalizeStubName(portName(p), relatedPortNamingTemplate) ===
+      derivedPortName,
+  );
+  if (declared === undefined) {
     return null;
   }
 
@@ -179,7 +349,21 @@ async function tryAnalyzeRelatedPort(
     }
   }
 
-  return null;
+  const twin = await replaced(portName(declared));
+  if (!twin) return null;
+  const onDisk = await readIfExists(twin.filePath);
+  // A use case is emitted before its in-port and stays generic, as it did.
+  if (onDisk === undefined && kind === "useCase") return null;
+  // The emitter runs after the stubs: where it is about to write the port,
+  // derive from the content to come, not from what is on disk now.
+  const rewritten =
+    isInScope(twin.filePath, config) &&
+    (onDisk === undefined || replacesExisting(onDisk, config));
+  if (!rewritten) return analyzePortFile(twin.filePath);
+  return analyzePortSource(
+    twin.filePath,
+    transportPortContent(resolveScope(config.manifest), twin.spec),
+  );
 }
 
 /**
@@ -268,6 +452,38 @@ export async function generateStubs(
     warn: (message) => config.logger.warn(message),
   };
 
+  const transport = planCrossContext(config.manifest).ports.filter(
+    (spec) => spec.contextName === moduleName,
+  );
+
+  // The transport port that stands in for a declared application port, when
+  // that port's own stub is not on disk and is not going to be written.
+  const replacedPort = async (
+    kind: "inPort" | "outPort",
+    rawName: string,
+  ): Promise<TransportTwin | undefined> => {
+    if (transport.length === 0) return undefined;
+    const namingTemplate = resolveNaming(kind, contextNaming, manifestNaming);
+    const name = normalizeStubName(rawName, namingTemplate);
+    const filePath = path.join(
+      moduleDir,
+      resolveEmissionDir(
+        layersConfig,
+        `application/ports/${kind === "inPort" ? "in" : "out"}`,
+      ),
+      renderStubFilename(kind, namingTemplate, name, interpolation),
+    );
+    if ((await readIfExists(filePath)) !== undefined) return undefined;
+    // Warnings were or will be raised by the emission loop.
+    const content = interpolateWithLog(
+      resolveTemplate(kind, manifestTemplates),
+      name,
+      `stubs.templates.${kind}`,
+      { ...interpolation, warn: () => {} },
+    );
+    return findTransportTwin(content, kind, filePath, moduleDir, transport);
+  };
+
   for (const { kind, subdir, names } of plan) {
     const contentTemplate = resolveTemplate(kind, manifestTemplates);
     const namingTemplate = resolveNaming(kind, contextNaming, manifestNaming);
@@ -305,6 +521,9 @@ export async function generateStubs(
           context,
           relatedPortNaming,
           layersConfig,
+          (declared) =>
+            replacedPort(kind === "adapter" ? "outPort" : "inPort", declared),
+          config,
         );
 
         if (portAnalysis) {
@@ -336,9 +555,8 @@ export async function generateStubs(
               moduleDir,
               resolveEmissionDir(layersConfig, "application/ports/out"),
             );
-            const outPorts: UseCaseOutPort[] = (
-              context.layers?.application?.ports?.out ?? []
-            ).map((p) => {
+            const outPorts: UseCaseOutPort[] = [];
+            for (const p of context.layers?.application?.ports?.out ?? []) {
               const base = normalizeStubName(portName(p), outPortNaming);
               const outFile = renderStubFilename(
                 "outPort",
@@ -346,14 +564,19 @@ export async function generateStubs(
                 base,
                 interpolation,
               );
-              const outPortPath = path.join(outPortDir, outFile);
+              const twin = await replacedPort("outPort", portName(p));
+              const outPortPath =
+                twin?.filePath ?? path.join(outPortDir, outFile);
               const analyzed = analyzePortFile(outPortPath);
-              return {
-                interfaceName: analyzed?.interfaceName ?? `${base}Port`,
+              outPorts.push({
+                interfaceName:
+                  analyzed?.interfaceName ??
+                  twin?.spec.interfaceName ??
+                  `${base}Port`,
                 paramName: base.charAt(0).toLowerCase() + base.slice(1),
                 importSpecifier: relativeImportSpecifier(filePath, outPortPath),
-              };
-            });
+              });
+            }
             content = generateUseCaseFromPort(
               portAnalysis,
               name,
@@ -378,6 +601,19 @@ export async function generateStubs(
           `stubs.templates.${kind}`,
           interpolation,
         );
+      }
+
+      if (
+        await yieldsToTransport(
+          filePath,
+          content,
+          kind,
+          moduleDir,
+          transport,
+          config,
+        )
+      ) {
+        continue;
       }
 
       const status = await writeStubFile(filePath, content, config, report);

@@ -7,7 +7,7 @@ import path from "node:path";
 import { NextRequest } from "next/server";
 import { encode } from "next-auth/jwt";
 import { enforceDailyQuota } from "../enforce-quota";
-import { createQuotaStore, type QuotaStore } from "../quota-store";
+import { createQuotaStore, totalLimit, type QuotaStore } from "../quota-store";
 
 const TEST_SECRET = "test-only-secret";
 
@@ -108,7 +108,7 @@ describe("daily limits per account", () => {
       vi.stubEnv("QUOTA_USER_GENERATION", value);
       vi.stubEnv("QUOTA_GLOBAL_CHAT", value);
       assert.equal(await passed(store, "a", "generation", 5), 3);
-      assert.equal(store.peek("user:a", "chat").limit, 30);
+      assert.equal(totalLimit("chat"), 500);
     },
   );
 
