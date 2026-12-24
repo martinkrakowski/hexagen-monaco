@@ -54,19 +54,25 @@ export interface OntologyFileChangeLink extends OntologyLinkColumns {
 }
 
 export interface OntologyFileChange {
+  /** As `planOntologyChange` returns it, also for what `kept` names. */
   readonly report: OntologyChangePlanReport;
   /** `serializeOntologyChangePlan` of the report. */
   readonly json: string;
-  /** The changes of the migration between the versions; no SQL. */
+  /**
+   * The changes of the migration between the versions, without those that
+   * `kept` stands for; no SQL.
+   */
   readonly changes: readonly OntologyMigrationChange[];
-  /** The links that are added or removed, with their columns and keys. */
+  /**
+   * The links that are added or removed, with their columns and keys, without
+   * those that `kept` names.
+   */
   readonly links: readonly OntologyFileChangeLink[];
   readonly identityKeys: readonly OntologyIdentityKeyChange[];
   /**
-   * Removals of a link or property whose column stays with its values: a rename,
-   * or a swap of a property and a link. Where a link becomes a property, its
-   * generated `_ref` column does go. They are in neither `changes` nor `links`,
-   * and the report does not call them destructive.
+   * Renamed links and swaps of a property and a link: a database updated by
+   * `ontology push` keeps their column and its values. The migration SQL does
+   * drop it, or its junction table, and `report` marks it as destructive.
    */
   readonly kept: readonly OntologyKeptColumns[];
   /** `table.field` of each enum property of a removed entity. */
@@ -156,17 +162,7 @@ export function planOntologyFileChange(
     links,
   );
   const changes = migration.value.changes.filter((c) => !covered.has(c));
-  const consequences = report.value.consequences.filter(
-    (item) =>
-      item.kind !== "new_destructive_migration" ||
-      ![...covered].some(
-        (c) =>
-          item.subject ===
-          `${c.kind}:${c.entity}${c.field === undefined ? "" : `.${c.field}`}`,
-      ),
-  );
-  const shown = { ...report.value, consequences };
-  const json = serializeOntologyChangePlan(shown, { isProxy });
+  const json = serializeOntologyChangePlan(report.value, { isProxy });
   if (!json.success) return refused(json.error);
   const generated = new Set<string>();
   for (const emitter of defaultEmitters()) {
@@ -178,7 +174,7 @@ export function planOntologyFileChange(
   }
 
   return ok({
-    report: shown,
+    report: report.value,
     json: json.value,
     changes,
     links: links.filter((link) =>

@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   decodeOntologySource,
   diffOntologyMigrations,
+  planOntologyChange,
   planOntologyFileChange,
 } from "../src/index.js";
+import { destructiveAllowances } from "../src/core/OntologyChangePlan.js";
 
 // The texts are JSON, so `JSON.parse` is the parser.
 const entity = (name: string) => ({
@@ -134,18 +136,22 @@ describe("planOntologyFileChange", () => {
   });
 });
 
-function sqlOf(before: string, after: string): string {
-  const decode = (source: string) => {
-    const decoded = decodeOntologySource(source, {
-      parse: JSON.parse,
-      knownBoundedContexts: new Set(["intake"]),
-      isProxy: types.isProxy,
-    });
-    if (!decoded.success) throw decoded.error;
-    return decoded.value;
-  };
-  const result = diffOntologyMigrations(decode(before), decode(after), {
+function decode(source: string) {
+  const decoded = decodeOntologySource(source, {
+    parse: JSON.parse,
+    knownBoundedContexts: new Set(["intake"]),
     isProxy: types.isProxy,
+  });
+  if (!decoded.success) throw decoded.error;
+  return decoded.value;
+}
+
+/** The migration between two sources, with every removal allowed. */
+function sqlOf(before: string, after: string): string {
+  const [old, now] = [decode(before), decode(after)];
+  const result = diffOntologyMigrations(old, now, {
+    isProxy: types.isProxy,
+    allowDestructive: destructiveAllowances(old.value, now.value),
   });
   if (!result.success) throw result.error;
   return result.value.files[0]!.content;
@@ -193,8 +199,6 @@ describe("columns that a change keeps", () => {
     ]);
     expect(value.changes).toEqual([]);
     expect(value.links).toEqual([]);
-    expect(destructive(value)).toEqual([]);
-    expect(value.json).not.toContain("new_destructive_migration");
   });
 
   const property = { customer_id: { type: "uuid" } };
@@ -207,8 +211,35 @@ describe("columns that a change keeps", () => {
       const value = change(before, after);
       expect(value.kept).toMatchObject([{ kind, column: "customer_id" }]);
       expect(value.changes).toEqual([]);
-      expect(destructive(value)).toEqual([]);
     }
+  });
+
+  const linked = (cardinality: string, name = "a") =>
+    doc([named(name, cardinality)]);
+  it.each([
+    ["a renamed 1:1 link", "one_to_one", "one_to_one"],
+    ["a renamed 1:N link", "one_to_many", "one_to_many"],
+    ["a renamed N:1 link", "many_to_one", "many_to_one"],
+    ["a renamed N:N link", "many_to_many", "many_to_many"],
+    ["a renamed link with another cardinality", "many_to_one", "one_to_one"],
+    ["a property that becomes a link", "property", "many_to_one"],
+    ["a link that becomes a property", "many_to_one", "property"],
+  ])("%s: what the SQL drops, the report marks", (_name, old, now) => {
+    const before = old === "property" ? doc([], property) : linked(old);
+    const after = now === "property" ? doc([], property) : linked(now, "b");
+    expect(sqlOf(before, after)).toMatch(/DROP (TABLE|COLUMN)/);
+    const value = change(before, after);
+    expect(value.kept).toHaveLength(1);
+    expect(destructive(value)).toEqual([
+      old === "property" ? "drop_field:Invoice.customer_id" : "drop_link:a",
+    ]);
+    // The report and its JSON are the plan's own.
+    const planned = planOntologyChange(decode(before), decode(after), {
+      isProxy: types.isProxy,
+    });
+    if (!planned.success) throw planned.error;
+    expect(value.report).toEqual(planned.value);
+    expect(value.json).toContain("new_destructive_migration");
   });
 
   it("a property of another type is still a drop", () => {

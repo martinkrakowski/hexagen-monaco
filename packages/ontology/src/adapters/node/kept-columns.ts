@@ -1,8 +1,8 @@
 // packages/ontology/src/adapters/node/kept-columns.ts
 //
 // The migration diff compares links by name and properties apart from links, so
-// it reports a drop and an add where the column of the database stays. This
-// finds those pairs.
+// it drops and adds where a database updated by `ontology push` keeps the
+// column. This finds those pairs.
 
 import type { OntologyDocument } from "../../core/OntologyAst.js";
 import type {
@@ -21,9 +21,9 @@ export type OntologyKeptColumns =
       readonly to: OntologyLinkColumns;
     }
   /**
-   * A property and a link that use one column of one type. That column and its
-   * values stay. Where a link becomes a property, the link's generated `_ref`
-   * column does go.
+   * A property and a link that use one column of one type. `push` keeps that
+   * column and its values. Where a link becomes a property, the link's
+   * generated `_ref` column does go.
    */
   | {
       readonly kind: "property_to_link" | "link_to_property";
