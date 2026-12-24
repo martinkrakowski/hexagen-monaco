@@ -1,0 +1,23 @@
+{
+  "name": "@hexagen/scan-worker",
+  "version": "0.20.0",
+  "description": "Service that runs repository scans apart from the web server",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "bin": "dist/cli.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/cli.js run",
+    "lint": "eslint . --ext .ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "eslint": "^8.57.0",
+    "typescript": "^5.4.5",
+    "vitest": "^4.1.9"
+  }
+}

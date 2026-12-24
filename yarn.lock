@@ -1353,6 +1353,19 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@hexagen/scan-worker@workspace:apps/scan-worker":
+  version: 0.0.0-use.local
+  resolution: "@hexagen/scan-worker@workspace:apps/scan-worker"
+  dependencies:
+    "@types/node": "npm:^20.0.0"
+    eslint: "npm:^8.57.0"
+    typescript: "npm:^5.4.5"
+    vitest: "npm:^4.1.9"
+  bin:
+    scan-worker: dist/cli.js
+  languageName: unknown
+  linkType: soft
+
 "@hexagen/shared@workspace:*, @hexagen/shared@workspace:packages/shared":
   version: 0.0.0-use.local
   resolution: "@hexagen/shared@workspace:packages/shared"

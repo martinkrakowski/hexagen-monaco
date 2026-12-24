@@ -1,0 +1,5 @@
+name: scan-worker
+driver: cli
+framework: plain-ts
+description: Runs repository scans apart from the web server (ADR-0074)
+depends_on: []
