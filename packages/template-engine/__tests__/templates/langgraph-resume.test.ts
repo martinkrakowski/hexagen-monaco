@@ -50,7 +50,31 @@ interface Adapter {
   resume(
     threadId: string,
     humanInput: string,
-  ): Promise<{ ok: boolean; error?: { kind: string } }>;
+  ): Promise<{ ok: boolean; error?: { kind: string; message: string } }>;
+}
+
+const paused = { next: ["human-review"], config: pausedConfig };
+
+/** A run of the graph that ends when the test says so. */
+function held() {
+  let end!: (error?: Error) => void;
+  const run = new Promise<{ output: string }>((resolve, reject) => {
+    end = (error) => (error ? reject(error) : resolve({ output: "done" }));
+  });
+  return { run, end };
+}
+
+function emit(root: string, answers: Record<string, string | boolean>) {
+  return new AddTemplateUseCase(
+    new FileSystemTemplateRegistry(TEMPLATES_DIR),
+    defaultsQuestionEngine,
+    new FileSystemFileEmitter(TEMPLATES_DIR),
+    new FileSystemTemplateConfigStore(),
+  ).execute({
+    templateIds: ["langgraph"],
+    projectRoot: root,
+    overrideAnswers: { langgraph: answers },
+  });
 }
 
 describe("langgraph adapter — resume continues the paused run", () => {
@@ -59,16 +83,7 @@ describe("langgraph adapter — resume continues the paused run", () => {
 
   beforeAll(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-resume-"));
-    await new AddTemplateUseCase(
-      new FileSystemTemplateRegistry(TEMPLATES_DIR),
-      defaultsQuestionEngine,
-      new FileSystemFileEmitter(TEMPLATES_DIR),
-      new FileSystemTemplateConfigStore(),
-    ).execute({
-      templateIds: ["langgraph"],
-      projectRoot: root,
-      overrideAnswers: { langgraph: { human_in_loop: true } },
-    });
+    await emit(root, { human_in_loop: true });
 
     const emitted = path.join(root, "src/infrastructure/langgraph");
     vi.doMock(path.join(emitted, "graphs/simple-chain.graph.ts"), () => ({
@@ -134,6 +149,147 @@ describe("langgraph adapter — resume continues the paused run", () => {
       assert.equal(result.ok, false);
       assert.equal(result.error?.kind, "invalid-input");
       assert.deepEqual(calls, []);
+    });
+  }
+
+  const times = (name: string) => calls.filter((call) => call === name).length;
+
+  it("lets one of two resumes started together run, and refuses the other", async () => {
+    graph.getState.mockResolvedValue(paused);
+
+    const [first, second] = await Promise.all([
+      adapter.resume("t1", "approved"),
+      adapter.resume("t1", "approved"),
+    ]);
+
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, false);
+    assert.equal(second.error?.kind, "invalid-input");
+    assert.match(second.error!.message, /already being resumed/);
+    assert.equal(times("updateState"), 1);
+    assert.equal(times("invoke"), 1);
+  });
+
+  for (const [how, error] of [
+    ["ends", undefined],
+    ["throws", new Error("boom")],
+  ] as const) {
+    it(`reads the graph's state again for a resume after the first ${how}`, async () => {
+      graph.getState.mockResolvedValue(paused);
+      const slow = held();
+      graph.invoke.mockReturnValueOnce(slow.run);
+
+      const first = adapter.resume("t1", "approved");
+      const meanwhile = await adapter.resume("t1", "approved");
+      slow.end(error);
+      assert.equal((await first).ok, error === undefined);
+      graph.getState.mockResolvedValue({ next: [], config: pausedConfig });
+      const after = await adapter.resume("t1", "approved");
+
+      assert.match(meanwhile.error!.message, /already being resumed/);
+      assert.match(after.error!.message, /is not paused/);
+      assert.equal(graph.getState.mock.calls.length, 2);
+    });
+  }
+
+  it("resumes two different threads together", async () => {
+    graph.getState.mockResolvedValue(paused);
+    const slow = held();
+    graph.invoke.mockReturnValue(slow.run);
+
+    const both = Promise.all([
+      adapter.resume("t1", "approved"),
+      adapter.resume("t2", "approved"),
+    ]);
+    await vi.waitFor(() => assert.equal(graph.invoke.mock.calls.length, 2));
+    slow.end();
+
+    assert.deepEqual(
+      (await both).map((result) => result.ok),
+      [true, true],
+    );
+  });
+
+  it("still refuses a second resume from a re-evaluated module", async () => {
+    graph.getState.mockResolvedValue(paused);
+    const slow = held();
+    graph.invoke.mockReturnValueOnce(slow.run);
+    const first = adapter.resume("t1", "approved");
+
+    vi.resetModules();
+    const reloaded: { langGraphAdapter: Adapter } = await import(
+      path.join(
+        root,
+        "src/infrastructure/langgraph/adapters/langgraph.adapter.ts",
+      )
+    );
+    assert.notEqual(reloaded.langGraphAdapter, adapter);
+    const second = await reloaded.langGraphAdapter.resume("t1", "approved");
+    slow.end();
+    await first;
+
+    assert.match(second.error!.message, /already being resumed/);
+  });
+});
+
+describe("langgraph graphs — building with human review switched on", () => {
+  const roots: string[] = [];
+  const before = process.env.LANGGRAPH_HITL_ENABLED;
+
+  beforeAll(() => {
+    class StateGraph {
+      addNode = () => this;
+      addEdge = () => this;
+      addConditionalEdges = () => this;
+      compile = (options: unknown) => options;
+    }
+    const Annotation = Object.assign((spec: unknown) => spec, {
+      Root: (spec: unknown) => spec,
+    });
+    vi.doMock("@langchain/langgraph", () => ({
+      StateGraph,
+      Annotation,
+      START: "__start__",
+      END: "__end__",
+    }));
+    vi.doMock("@langchain/core/messages", () => ({
+      AIMessage: class {},
+      HumanMessage: class {},
+    }));
+  });
+
+  afterAll(async () => {
+    if (before === undefined) delete process.env.LANGGRAPH_HITL_ENABLED;
+    else process.env.LANGGRAPH_HITL_ENABLED = before;
+    vi.doUnmock("@langchain/langgraph");
+    vi.doUnmock("@langchain/core/messages");
+    for (const root of roots) {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  async function build(graphType: string, humanInLoop: boolean) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-guard-"));
+    roots.push(root);
+    await emit(root, { graph_type: graphType, human_in_loop: humanInLoop });
+    const { buildMainGraph } = await import(
+      path.join(
+        root,
+        `src/infrastructure/langgraph/graphs/${graphType}.graph.ts`,
+      )
+    );
+    process.env.LANGGRAPH_HITL_ENABLED = "true";
+    return buildMainGraph({}) as Promise<{ interruptBefore?: string[] }>;
+  }
+
+  for (const graphType of ["simple-chain", "research-agent"]) {
+    it(`${graphType}: throws for a project generated without human_in_loop`, async () => {
+      await assert.rejects(build(graphType, false), /has no resume route/);
+    });
+
+    it(`${graphType}: compiles the pause for a project generated with it`, async () => {
+      const compiled = await build(graphType, true);
+      assert.deepEqual(compiled.interruptBefore, ["human-review"]);
     });
   }
 });

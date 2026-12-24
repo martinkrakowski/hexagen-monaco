@@ -15,7 +15,8 @@ export interface AgentGraphPort {
    * invoke(), which starts a new run: resume writes ONLY the reviewer's
    * input to the paused state and continues from the pause, so the nodes
    * already run are not run again and the original prompt is kept. A thread
-   * that is not paused is refused as `invalid-input`.
+   * that is not paused, or is already being resumed, is refused as
+   * `invalid-input`.
    */
   resume?(
     threadId: string,
