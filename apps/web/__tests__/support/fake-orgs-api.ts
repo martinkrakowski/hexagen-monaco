@@ -1,4 +1,3 @@
-// Stands in for the organisation routes: same statuses and messages.
 import type { OrgRoster } from "../../app/lib/adapters/http-orgs.adapter";
 import type { OrgRole } from "../../lib/platform";
 

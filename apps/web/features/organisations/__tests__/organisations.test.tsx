@@ -67,6 +67,10 @@ const confirm = (name: string) =>
   fireEvent.click(
     within(screen.getByRole("dialog")).getByRole("button", { name }),
   );
+const lost = (whose: string) =>
+  new RegExp(
+    `${whose} team memberships.*${whose} editor workspaces, governance threads, brownfield drafts, canvas layouts and pending architecture proposals`,
+  );
 const says = (text: RegExp) =>
   assert.match(screen.getByRole("dialog").textContent ?? "", text);
 const type = (label: RegExp, value: string) =>
@@ -81,7 +85,6 @@ const deleteByName = () => {
 beforeEach(() => {
   requests = [];
   setActiveTenantId(null);
-  // jsdom has no showModal or close.
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute("open", "");
   };
@@ -172,7 +175,7 @@ describe("organisation settings", () => {
       assert.equal(button("Remove ada").hasAttribute("disabled"), false),
     );
     click("Remove ada");
-    says(/permanently deletes their editor workspaces and governance threads/);
+    says(lost("their"));
     confirm("Remove member");
     await waitFor(() => assert.ok(screen.queryByText("ada") === null));
   });
@@ -200,6 +203,12 @@ describe("organisation settings", () => {
       within(screen.getByRole("dialog")).getByRole("button", {
         name: "Delete organisation",
       });
+    says(
+      /every member's editor workspaces, governance threads, brownfield drafts and canvas layouts/,
+    );
+    says(
+      /run history, teams and pending invitations, removes all members and revokes its project shares/,
+    );
     assert.ok(submit().hasAttribute("disabled"));
     type(/to confirm/i, "acme");
     assert.ok(submit().hasAttribute("disabled"));
@@ -232,7 +241,7 @@ describe("organisation settings", () => {
     setActiveTenantId("acme");
     await openDetail();
     click("Leave organisation");
-    says(/permanently deletes your editor workspaces and governance threads/);
+    says(lost("your"));
     confirm("Leave");
 
     await waitFor(() => assert.equal(getActiveTenantId(), null));

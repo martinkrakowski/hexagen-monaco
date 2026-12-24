@@ -33,7 +33,7 @@ export function DeleteOrganisationDialog({
   return (
     <ConfirmDialog
       title="Delete organisation"
-      description="This cannot be undone. Projects are never deleted with it."
+      description="This cannot be undone. Projects are never deleted with it. It permanently deletes every member's editor workspaces, governance threads, brownfield drafts and canvas layouts saved on the server for this organisation, its run history, teams and pending invitations, removes all members and revokes its project shares."
       confirmLabel="Delete organisation"
       busy={busy}
       confirmDisabled={!matches}

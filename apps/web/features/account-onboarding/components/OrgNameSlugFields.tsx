@@ -14,7 +14,6 @@ interface OrgNameSlugFieldsProps {
   readonly onSubmit: () => void;
 }
 
-/** The name and slug inputs of every "create organisation" form. */
 export function OrgNameSlugFields({
   nameLabel,
   name,

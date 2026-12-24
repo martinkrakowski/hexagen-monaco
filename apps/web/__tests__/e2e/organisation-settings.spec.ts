@@ -1,4 +1,3 @@
-// Browser flow over mocked routes: the screens, not the server.
 import { test, expect } from "@playwright/test";
 import { encode } from "next-auth/jwt";
 import {

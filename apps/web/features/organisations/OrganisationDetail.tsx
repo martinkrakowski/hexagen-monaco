@@ -40,9 +40,8 @@ type Confirmation = Pick<
   "title" | "description" | "confirmLabel"
 > & { run: () => Promise<unknown> };
 
-/** Leaving and removal also delete what the server holds for that member. */
 const documentsLost = (whose: "your" | "their") =>
-  `This also permanently deletes ${whose} editor workspaces and governance threads saved on the server for this organisation.`;
+  `This also ends ${whose} team memberships here and permanently deletes ${whose} editor workspaces, governance threads, brownfield drafts, canvas layouts and pending architecture proposals saved on the server for this organisation.`;
 
 const formatDate = (iso: string) => new Date(iso).toLocaleDateString();
 
