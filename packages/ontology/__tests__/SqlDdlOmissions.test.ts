@@ -194,7 +194,10 @@ describe("names and keys", () => {
       const result = read(
         `CREATE TABLE t ("${name}" int); CREATE TABLE u (a int);`,
       );
-      expect(result.omitted).toEqual([left("t", "column-name")]);
+      expect(result.omitted).toEqual([
+        left("t", "column-name"),
+        left("t", "left-out-table"),
+      ]);
       expect(result.snapshot.tables.map((t) => t.name)).toEqual(["u"]);
       const table = read(`CREATE TABLE "${name}" (a int NOT NULL);`);
       expect(table.omitted).toEqual([left("", "table-name")]);
@@ -208,6 +211,7 @@ describe("names and keys", () => {
     expect(result.omitted).toEqual([
       left("_migrations", "table-name"),
       left("v", "column-name"),
+      left("v", "left-out-table"),
       left("w", "table-name"),
     ]);
     expect(result.snapshot.tables[0].foreign_keys).toEqual([
@@ -354,5 +358,51 @@ describe("generated schemas", () => {
         serializeBriefJson(read(plain.join("\n")).snapshot),
       );
     }
+  });
+});
+
+describe("what is listed and never refused", () => {
+  it.each([
+    ["a int DEFAULT 5", "default", 1],
+    ["a int DEFAULT NULL", "default", 1],
+    [
+      "a int DEFAULT MARKER_A(MARKER_B), b text DEFAULT 'MARKER_C'::MARKER_D.text",
+      "default",
+      2,
+    ],
+  ])("counts defaults and accepts them strictly: %s", (body, kind, count) => {
+    const sql = `CREATE TABLE t (${body});`;
+    const result = read(sql);
+    expect(result.omitted).toEqual([left("t", kind, count)]);
+    expect(JSON.stringify(result)).not.toContain("MARKER_A");
+    expect(JSON.stringify(result)).not.toContain("MARKER_C");
+    expect(strictCode(sql)).toBe("ok");
+  });
+
+  it("counts schema prefixes of table and reference names only", () => {
+    const sql = `CREATE TABLE MARKER_S.t (
+      a MARKER_T.int REFERENCES MARKER_S.u (id),
+      b int,
+      FOREIGN KEY (b) REFERENCES MARKER_S.u (id)
+    );`;
+    const result = read(sql);
+    expect(result.omitted).toEqual([left("t", "schema-prefix", 3)]);
+    expect(JSON.stringify(result)).not.toContain("MARKER");
+    expect(strictCode(sql)).toBe("ok");
+  });
+
+  it("keeps the strict refusal of a table that also has these", () => {
+    const sql = "CREATE TABLE s.t (a int DEFAULT 1 NOT NULL);";
+    expect(strictCode(sql)).toBe("UNSUPPORTED_TYPE");
+    expect(strictCode("CREATE TABLE s.t (_a int DEFAULT 1);")).toBe(
+      "MALFORMED_ONTOLOGY",
+    );
+  });
+
+  it("lists a left-out table once beside its column count", () => {
+    expect(read("CREATE TABLE t (_a int, _b int);").omitted).toEqual([
+      left("t", "column-name", 2),
+      left("t", "left-out-table"),
+    ]);
   });
 });
