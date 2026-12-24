@@ -265,6 +265,7 @@ describe.each(BACKENDS)("architecture changes (%s)", (kind) => {
       "projects",
       "runs",
       "documents",
+      "byokKeys",
       "entitlement",
     ]);
     assert.equal(list.mock.calls.length, 0);

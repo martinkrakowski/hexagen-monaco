@@ -9,9 +9,9 @@ import {
 import type { EncryptKeyPort } from "@hexagen/byok";
 import type { ProxyRequestPort } from "@hexagen/byok";
 import type { RevokeKeyPort } from "@hexagen/byok";
-import type { KeyMetadataStorePort, RevocationStorePort } from "@hexagen/byok";
-// Key metadata + revocation are backed by a volume-mounted SQLite store so
-// revocations survive container restarts (AUD-007). The native better-sqlite3
+import type { KeyStorePort } from "@hexagen/byok";
+// Encrypted keys are kept in Postgres, or in a volume-mounted SQLite file, so
+// keys and revocations survive container restarts (AUD-007). The native better-sqlite3
 // module lives in apps/web/lib/ (alongside the quota store) and is only ever
 // imported from here — a server-only module — so it stays out of client
 // bundles.
@@ -32,12 +32,8 @@ function getEncryptionAdapter(): AesGcmEncryptionAdapter {
   return _encryptionAdapter;
 }
 
-export function getMetadataAdapter(): KeyMetadataStorePort {
-  return getByokStore().metadata;
-}
-
-function getRevocationAdapter(): RevocationStorePort {
-  return getByokStore().revocation;
+export function getKeyStore(): KeyStorePort {
+  return getByokStore().keys;
 }
 
 function getProxyAdapter(): FetchProviderProxyAdapter {
@@ -58,7 +54,7 @@ export const getEncryptKeyUseCase = (): EncryptKeyPort => {
   if (!_encryptUseCase) {
     _encryptUseCase = new EncryptApiKeyUseCase(
       getEncryptionAdapter(),
-      getMetadataAdapter(),
+      getKeyStore(),
       getAuditLogAdapter(),
     );
   }
@@ -69,10 +65,9 @@ export const getProxyRequestUseCase = (): ProxyRequestPort => {
   if (!_proxyUseCase) {
     _proxyUseCase = new ProxyRequestUseCase(
       getEncryptionAdapter(),
-      getRevocationAdapter(),
+      getKeyStore(),
       getProxyAdapter(),
       getAuditLogAdapter(),
-      getMetadataAdapter(),
     );
   }
   return _proxyUseCase;
@@ -80,11 +75,7 @@ export const getProxyRequestUseCase = (): ProxyRequestPort => {
 
 export const getRevokeKeyUseCase = (): RevokeKeyPort => {
   if (!_revokeUseCase) {
-    _revokeUseCase = new RevokeKeyUseCase(
-      getRevocationAdapter(),
-      getMetadataAdapter(),
-      getAuditLogAdapter(),
-    );
+    _revokeUseCase = new RevokeKeyUseCase(getKeyStore(), getAuditLogAdapter());
   }
   return _revokeUseCase;
 };

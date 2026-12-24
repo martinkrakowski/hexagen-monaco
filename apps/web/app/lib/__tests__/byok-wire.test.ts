@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { KeyMetadata } from "@hexagen/byok";
-import { getMetadataAdapter, clearByokCache } from "../byok-wire";
+import type { NewKey } from "@hexagen/byok";
+import { getKeyStore, clearByokCache } from "../byok-wire";
 
-const KEY: KeyMetadata = {
+const KEY: NewKey = {
   keyId: "wire-key-1",
   userId: "wire-user-1",
   provider: "openai",
-  keyVersion: 1,
+  ciphertext: "made-up-encrypted-value",
+  secretVersion: 1,
+  lastFour: "wxyz",
   createdAt: "2026-01-01T00:00:00.000Z",
-  revokedAt: null,
-  revokedBy: null,
 };
 
 describe("byok-wire durability (AUD-007)", () => {
@@ -35,31 +35,21 @@ describe("byok-wire durability (AUD-007)", () => {
   });
 
   it("keeps a key's revocation across a simulated container restart", async () => {
-    // Store a key and revoke it through the wired metadata adapter.
-    const before = getMetadataAdapter();
-    assert.strictEqual((await before.store(KEY)).success, true);
-    assert.strictEqual(
-      (await before.markRevoked(KEY.keyId, "admin")).success,
-      true,
-    );
+    const before = getKeyStore();
+    assert.strictEqual((await before.saveKey(KEY)).success, true);
+    const revoked = await before.revokeKey(KEY.userId, KEY.keyId);
+    assert.strictEqual(revoked.success && revoked.value, true);
 
-    // Simulate a restart: drop every cached singleton (and, with the durable
-    // store, close the SQLite handle) so the next lookup reopens from disk.
+    // Simulate a restart: close the store so the next lookup reads the disk.
     await clearByokCache();
 
-    const after = getMetadataAdapter();
-    const found = await after.findByKeyId(KEY.keyId);
-    // In-memory adapter: the fresh instance is empty ⇒ null ⇒ this fails (RED).
-    // Durable store: the revocation was persisted to disk ⇒ still present (GREEN).
-    assert.strictEqual(found.success, true);
-    assert.ok(
-      found.success && found.value !== null,
-      "key metadata lost after restart",
-    );
-    assert.ok(
-      found.success && found.value?.revokedAt !== null,
+    const found = await getKeyStore().listKeys(KEY.userId);
+    assert.ok(found.success);
+    assert.strictEqual(found.value.length, 1, "key lost after restart");
+    assert.notStrictEqual(
+      found.value[0]?.revokedAt,
+      null,
       "revocation lost after restart",
     );
-    assert.strictEqual(found.success && found.value?.revokedBy, "admin");
   });
 });
