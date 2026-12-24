@@ -16,6 +16,8 @@ import {
   draftToManifest,
   renderManifestYaml,
   parseJSON,
+  providerStatusMessage,
+  withoutResponseText,
   checkClarificationTriggers,
   compileTopologyUserPrompt,
   TOPOLOGY_SYSTEM_PROMPT,
@@ -58,11 +60,14 @@ async function callLLM(
   });
 
   if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`LLM API error ${response.status}: ${body}`);
+    throw new Error(
+      `LLM API error ${response.status}: ${providerStatusMessage(response.status)}`,
+    );
   }
 
-  const data = (await response.json()) as {
+  const data = (await response.json().catch((error: unknown) => {
+    throw withoutResponseText(error);
+  })) as {
     choices: Array<{ message: { content: string } }>;
   };
 

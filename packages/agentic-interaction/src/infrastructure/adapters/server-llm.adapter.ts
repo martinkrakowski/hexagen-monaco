@@ -11,6 +11,10 @@ import {
   failureOfResult,
   withLlmSpan,
 } from "../telemetry/llm-span";
+import {
+  providerStatusMessage,
+  withoutResponseText,
+} from "./provider-error-message";
 
 export class ServerLLMAdapter implements LLMProviderPort {
   constructor(
@@ -72,16 +76,17 @@ export class ServerLLMAdapter implements LLMProviderPort {
           });
 
           if (!response.ok) {
-            const errorText = await response.text();
             return err(
-              new Error(`LLM API error: ${response.status} ${errorText}`),
+              new Error(
+                `LLM API error: ${response.status} ${providerStatusMessage(response.status)}`,
+              ),
             );
           }
 
           const data = (await response.json()) as LLMCompletionResponse;
           return ok(data);
         } catch (error) {
-          return err(error instanceof Error ? error : new Error(String(error)));
+          return err(withoutResponseText(error));
         }
       },
       // A provider failure returned as an error Result must mark the span
@@ -115,9 +120,8 @@ export class ServerLLMAdapter implements LLMProviderPort {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
         const error = new Error(
-          `LLM API error: ${response.status} ${errorText}`,
+          `LLM API error: ${response.status} ${providerStatusMessage(response.status)}`,
         );
         // The failure is returned as a value, not thrown — mark the span
         // ERROR here, with the error's class name only.

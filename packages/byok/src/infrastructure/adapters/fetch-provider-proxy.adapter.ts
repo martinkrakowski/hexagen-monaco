@@ -29,6 +29,46 @@ function buildProxyHeaders(
   return headers;
 }
 
+// These messages reach the client, so they depend only on the class of the
+// failure and never on what the provider or the runtime reported.
+const STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  400: "The model provider rejected the request",
+  401: "The model provider rejected the API key",
+  403: "The model provider refused access",
+  404: "The model or endpoint was not found",
+  408: "The model provider did not respond in time",
+  413: "The request is too large for the model provider",
+  422: "The model provider rejected the request",
+  429: "The model provider rate limit was reached",
+  504: "The model provider did not respond in time",
+};
+
+function statusError(status: number): ByokError {
+  return {
+    kind: "provider_error",
+    message:
+      STATUS_MESSAGES[status] ??
+      (status >= 500
+        ? "The model provider is unavailable"
+        : "The model provider could not complete the request"),
+    statusCode: status,
+  };
+}
+
+function thrownError(error: unknown): ByokError {
+  const name = error instanceof Error ? error.name : "";
+  return {
+    kind: "provider_error",
+    message:
+      name === "TimeoutError"
+        ? "The model provider did not respond in time"
+        : name === "SyntaxError"
+          ? "The model provider returned an unreadable response"
+          : "Could not reach the model provider",
+    statusCode: 502,
+  };
+}
+
 export class FetchProviderProxyAdapter implements ProviderProxyPort {
   async proxy(
     request: ProviderProxyRequest,
@@ -50,11 +90,7 @@ export class FetchProviderProxyAdapter implements ProviderProxyPort {
         signal: AbortSignal.timeout(30000),
       });
       if (!response.ok) {
-        return err({
-          kind: "provider_error",
-          message: `Provider returned status ${response.status}`,
-          statusCode: response.status,
-        } satisfies ByokError);
+        return err(statusError(response.status));
       }
       const data = (await response.json()) as Record<string, unknown>;
       return ok({ data, statusCode: response.status }) as Result<
@@ -62,14 +98,7 @@ export class FetchProviderProxyAdapter implements ProviderProxyPort {
         ByokError
       >;
     } catch (error) {
-      return err({
-        kind: "provider_error",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Provider proxy request failed",
-        statusCode: 502,
-      } satisfies ByokError);
+      return err(thrownError(error));
     }
   }
 
@@ -94,12 +123,7 @@ export class FetchProviderProxyAdapter implements ProviderProxyPort {
         signal: AbortSignal.timeout(STREAM_TIMEOUT_MS),
       });
       if (!response.ok) {
-        const errorText = await response.text().catch(() => "");
-        return err({
-          kind: "provider_error",
-          message: `Provider returned status ${response.status}${errorText ? `: ${errorText}` : ""}`,
-          statusCode: response.status,
-        } satisfies ByokError);
+        return err(statusError(response.status));
       }
       if (!response.body) {
         return err({
@@ -110,14 +134,7 @@ export class FetchProviderProxyAdapter implements ProviderProxyPort {
       }
       return ok(response.body) as Result<ReadableStream<Uint8Array>, ByokError>;
     } catch (error) {
-      return err({
-        kind: "provider_error",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Provider streaming proxy request failed",
-        statusCode: 502,
-      } satisfies ByokError);
+      return err(thrownError(error));
     }
   }
 }

@@ -8,6 +8,7 @@ import {
 } from "./cloud-llm-types";
 import { reasoningBodyFieldFor } from "./cloud-llm-reasoning";
 import { clampTemperatureFor } from "./cloud-llm-temperature";
+import { providerStatusMessage } from "./provider-error-message";
 import { type Span, SpanStatusCode, trace } from "@opentelemetry/api";
 import { recordLlmUsage, type LlmUsage } from "../telemetry/llm-span";
 
@@ -420,9 +421,8 @@ async function* streamProvider(
         rateLimitRetries++;
         if (rateLimitRetries > MAX_RATE_LIMIT_RETRIES) {
           clearTimeout(timeout);
-          const errorText = await httpResponse.text();
           const error = new Error(
-            `LLM API rate limited (429) after ${MAX_RATE_LIMIT_RETRIES} retries: ${errorText}`,
+            `LLM API rate limited (429) after ${MAX_RATE_LIMIT_RETRIES} retries: ${providerStatusMessage(429)}`,
           );
           yield { success: false, error };
           return;
@@ -442,9 +442,8 @@ async function* streamProvider(
     clearTimeout(timeout);
 
     if (!httpResponse!.ok) {
-      const errorText = await httpResponse!.text();
       const error = new Error(
-        `LLM API error: ${httpResponse!.status} ${errorText}`,
+        `LLM API error: ${httpResponse!.status} ${providerStatusMessage(httpResponse!.status)}`,
       );
       yield { success: false, error };
       return;
