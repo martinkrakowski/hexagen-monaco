@@ -11,7 +11,7 @@ import { withTimeout } from "../utils/timeout";
 import { callStructured } from "../utils/structured-output";
 import { parseIntSafe } from "../utils/parse-env";
 import { MODELS } from "../constants/models";
-import type { Result } from "../../../../shared/result";
+import type { Result } from "../../../shared/result";
 
 const ENDPOINT = process.env.AZURE_OPENAI_ENDPOINT ?? "";
 const API_VERSION = "2024-02-01";

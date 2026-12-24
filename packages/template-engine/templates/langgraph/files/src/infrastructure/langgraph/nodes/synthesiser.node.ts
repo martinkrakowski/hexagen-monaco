@@ -48,7 +48,7 @@ export async function synthesiserNode(
   const response = await llmClient.call(prompt, {
     systemPrompt: SYNTHESISER_SYSTEM_PROMPT,
   });
-  if (!response.ok) {
+  if (!response.success) {
     return {
       errorMessage: `synthesiser failed: ${response.error.message}`,
       output: `Sorry, the request failed: ${response.error.message}`,

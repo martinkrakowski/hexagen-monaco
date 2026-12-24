@@ -11,7 +11,7 @@ import { withTimeout } from "../utils/timeout";
 import { callStructured } from "../utils/structured-output";
 import { parseIntSafe } from "../utils/parse-env";
 import { MODELS } from "../constants/models";
-import type { Result } from "../../../../shared/result";
+import type { Result } from "../../../shared/result";
 
 const BASE_URL = "https://api.anthropic.com/v1";
 const ANTHROPIC_VERSION = "2023-06-01";
@@ -85,7 +85,7 @@ export class AnthropicLLMClientAdapter implements LLMClientPort {
                 (block as { type?: string }).type === "text" &&
                 typeof (block as { text?: string }).text === "string",
             )
-            .map((block) => block.text)
+            .map((block: { type: "text"; text: string }) => block.text)
             .join("")
         : "";
 
