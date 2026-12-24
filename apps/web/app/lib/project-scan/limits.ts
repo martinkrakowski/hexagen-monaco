@@ -16,6 +16,8 @@ export const MAX_PROJECT_NAME_CHARS = 100;
 
 /** Route `maxDuration` is 60s. Exec must finish with headroom for unpack + JSON. */
 export const SCAN_TIMEOUT_MS = 45_000;
+/** Cap on the CLI's captured stdio. */
+export const MAX_SCAN_STDIO_BYTES = 16 * 1024 * 1024;
 
 export const MAX_SCAN_ZIP_ENTRIES = 20_000;
 /**

@@ -12,6 +12,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Web app: a repository scan whose result cannot be read now ends in an error, as an upload scan does.
+
 Web app: building a project is now limited per account and UTC day: 50 generations and 10 exports (ZIP or GitHub), with a limit for all accounts together and 10 requests a minute. Each daily number is a setting (`QUOTA_USER_PROJECT`, `QUOTA_USER_EXPORT`, `QUOTA_GLOBAL_PROJECT`, `QUOTA_GLOBAL_EXPORT`; 0 closes the kind). These routes now check the signed-in account themselves. The file view keeps its files when a request fails and shows the server's message.
 
 The checks after `hexagen arch refactor rename-entity`, `rename-port` and `rename-use-case` (build, typecheck, `lint:arch`) now start `yarn` with an argument list, without a shell except on Windows. A check that prints more than 1 MiB is no longer reported as failed for that reason; the limit is now 16 MiB per output stream. On Linux and macOS, when `yarn` is not on `PATH`, the error now reads `spawn yarn ENOENT`.

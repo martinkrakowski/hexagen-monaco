@@ -1,43 +1,20 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { realpath } from "node:fs/promises";
-import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { safeParseScanEnvelope } from "@hexagen/shared";
 import { guardMutation } from "@/lib/request-guards";
 import {
   openScanQuota,
   type ScanQuotaGate,
 } from "@/lib/project-scan/scan-quota";
-import { classifyScanExit } from "@/lib/project-scan/classify-scan-exit";
+import { LocalScanRunner } from "@/lib/project-scan/local-scan-runner.adapter";
+import { MAX_PROJECT_NAME_CHARS } from "@/lib/project-scan/limits";
+import type {
+  ScanFailure,
+  ScanProgressEvent,
+} from "@/lib/project-scan/scan-runner.port";
 import {
-  hexagenScanArgv,
-  resolveHexagenBin,
-} from "@/lib/project-scan/hexagen-bin";
-import {
-  removeInstalledPackages,
-  scanChildEnv,
-} from "@/lib/project-scan/scan-child";
-import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
-import {
-  MAX_PROJECT_NAME_CHARS,
-  MAX_SCAN_ERROR_CHARS,
-  MAX_SCAN_LAYOUT_EXCERPT_CHARS,
-  MAX_SCAN_REPORT_CHARS,
-  SCAN_TIMEOUT_MS,
-} from "@/lib/project-scan/limits";
-import { forwardScanFindings } from "@/lib/project-scan/scan-findings";
-import { createServerPathHider } from "@/lib/project-scan/server-paths";
-import type { ProjectScanResponse } from "@/lib/project-scan/types";
-import {
-  cloneRepository,
-  createCloneWorkspace,
   isGitHubScanEnabled,
   parseRepoReference,
   preflightRepository,
-  type CloneProgress,
-  type CloneWorkspace,
   type RepoReference,
   type RepoReferenceRejection,
 } from "@/lib/project-scan/clone";
@@ -87,12 +64,6 @@ const GITHUB_SCAN_MUTATION_GUARD = {
 
 const NDJSON_CONTENT_TYPE = "application/x-ndjson";
 
-/** Cap on the CLI's captured stdio. Same figure the zip adapter uses. */
-const MAX_SCAN_STDIO_BYTES = 16 * 1024 * 1024;
-const MAXBUFFER_ERROR_CODE = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-
-const execFileAsync = promisify(execFile);
-
 /* ------------------------------------------------------------------ */
 /* Error surface (F-35)                                                */
 /* ------------------------------------------------------------------ */
@@ -101,12 +72,7 @@ const execFileAsync = promisify(execFile);
  * The F-35 codes this route can emit. No other string may appear in a `code`
  * field, and the route never writes a failure sentence of its own.
  */
-type ScanErrorCode =
-  | "clone_failed"
-  | "repo_too_large"
-  | "quota_exhausted"
-  | "scan_could_not_run"
-  | "timeout";
+type ScanErrorCode = ScanFailure["code"] | "quota_exhausted";
 
 /**
  * One code -> one message. This is the route's local stand-in for F-35's
@@ -318,9 +284,6 @@ function rejectionReason(reason: RepoReferenceRejection): string {
 /* Streaming                                                           */
 /* ------------------------------------------------------------------ */
 
-const STAGE_CLONE = 0;
-const STAGE_SCAN = 1;
-
 interface StreamInput {
   request: NextRequest;
   reference: RepoReference;
@@ -365,111 +328,62 @@ function streamScan(input: StreamInput): NextResponse {
         }
       };
 
-      // Creating the workspace can now REJECT. The base moved out of
-      // os.tmpdir() to <appRoot>/.scan-workspaces, which is writable only
-      // because the image pre-creates and chowns it -- so a provisioning
-      // regression makes mkdtemp fail where it previously could not.
-      //
-      // This call sits above the try/finally that sends frames and closes the
-      // controller, so an escaping rejection would leave the client holding a
-      // 200 with a truncated NDJSON body: no error frame, no `done`, no
-      // close. That silently breaks the contract stated in this file's header
-      // -- every failure is one of the F-35 codes -- in the one case where the
-      // server is misconfigured and most needs to say so.
-      const created = await createCloneWorkspace();
-      if (!created.ok) {
-        logger.error("[scan/github] could not create the clone workspace", {
-          runId: input.runId,
-          // Log-only: every field here can name a server path, so none of it
-          // reaches the response body.
-          detail: created.failure.reason,
-          // Present only when rollback ALSO failed, i.e. a directory was left
-          // behind. Nothing sweeps it until the next process starts, so it is
-          // logged distinctly rather than folded into the reason above.
-          orphanedAt: created.failure.orphanedAt,
-          rollbackReason: created.failure.rollbackReason,
-        });
-        send(errorFrame("scan_could_not_run", input.runId, "workspace"));
-        input.request.signal.removeEventListener("abort", onRequestAbort);
-        closed = true;
-        try {
-          controller.close();
-        } catch {
-          // Already closed by a cancelled consumer.
+      const progressFrame = (event: ScanProgressEvent) => {
+        const stage = event.type === "chunk" || event.stage === "clone" ? 0 : 1;
+        if (event.type === "chunk") {
+          // Real byte counts or none. `receivedBytes` is git's own figure and
+          // is omitted when git printed none; nothing is ever derived from a
+          // percentage.
+          send({
+            type: "chunk",
+            stage,
+            data: event.line,
+            ...(event.receivedBytes === null
+              ? {}
+              : { receivedBytes: event.receivedBytes }),
+          });
+        } else if (event.type === "stage-complete") {
+          send({
+            type: "stage-complete",
+            stage,
+            durationMs: event.durationMs,
+          });
+        } else if (event.stage === "clone") {
+          send({
+            type: "stage-start",
+            stage,
+            label: "Clone",
+            repo: `${input.reference.owner}/${input.reference.repo}`,
+            ref: input.reference.ref,
+          });
+        } else {
+          send({ type: "stage-start", stage, label: "Scan" });
         }
-        return;
-      }
-      const workspace: CloneWorkspace = created.workspace;
+      };
 
+      // Every path out of this block ends in a frame or a cancelled consumer,
+      // never a 200 with a truncated body. The runner removes the clone folder.
       try {
-        send({
-          type: "stage-start",
-          stage: STAGE_CLONE,
-          label: "Clone",
-          repo: `${input.reference.owner}/${input.reference.repo}`,
-          ref: input.reference.ref,
-        });
-
-        const cloneStartedAt = Date.now();
-        const clone = await cloneRepository({
-          reference: input.reference,
-          workspace,
+        const outcome = await LocalScanRunner.fromMonorepoRoot().run({
+          source: { kind: "repository", reference: input.reference },
+          projectName: input.projectName,
           signal: abort.signal,
-          onProgress: (progress: CloneProgress) => {
-            // Real byte counts or none. `receivedBytes` is git's own figure and
-            // is omitted when git printed none; nothing is ever derived from a
-            // percentage.
-            send({
-              type: "chunk",
-              stage: STAGE_CLONE,
-              data: progress.line,
-              ...(progress.receivedBytes === null
-                ? {}
-                : { receivedBytes: progress.receivedBytes }),
-            });
-          },
+          onProgress: progressFrame,
         });
-
-        if (!clone.ok) {
-          logger.warn("[scan/github] clone failed", {
-            runId: input.runId,
-            code: clone.code,
-            detail: clone.detail,
-          });
-          // Terminal. No stage-complete, no artifacts — a failed clone has
-          // produced nothing that could honestly be offered as a partial.
-          send(errorFrame(clone.code, input.runId, "clone"));
-          return;
+        if (outcome.kind === "cancelled") return;
+        if (outcome.kind === "rejected") {
+          throw new Error("a repository scan has no archive to reject");
         }
 
-        send({
-          type: "stage-complete",
-          stage: STAGE_CLONE,
-          durationMs: Date.now() - cloneStartedAt,
-        });
-
-        if (abort.signal.aborted) return;
-
-        send({ type: "stage-start", stage: STAGE_SCAN, label: "Scan" });
-        const scanStartedAt = Date.now();
-        const scan = await runHexagenScan(workspace.repoDir, input.projectName);
-
-        if (!scan.ok) {
-          logger.warn("[scan/github] scan could not run", {
-            runId: input.runId,
-            code: scan.code,
-            detail: scan.detail,
-          });
-          send(errorFrame(scan.code, input.runId, "scan"));
+        if (outcome.failure) {
+          logFailure(outcome.failure, input.runId);
+          // Terminal. No stage-complete for the step that failed, no result.
+          send(
+            errorFrame(outcome.failure.code, input.runId, outcome.failure.step),
+          );
           return;
         }
-
-        send({
-          type: "stage-complete",
-          stage: STAGE_SCAN,
-          durationMs: Date.now() - scanStartedAt,
-        });
-        send({ type: "done", result: scan.result });
+        send({ type: "done", result: outcome.result });
       } catch (error) {
         logger.error("[scan/github] unexpected failure", {
           runId: input.runId,
@@ -477,10 +391,6 @@ function streamScan(input: StreamInput): NextResponse {
         });
         send(errorFrame("scan_could_not_run", input.runId, "unexpected"));
       } finally {
-        // THE cleanup guarantee. Runs on success, on a failed clone, on a
-        // timeout kill, on an unexpected throw, and on an aborted stream —
-        // every path out of `start` passes through here.
-        await workspace.cleanup();
         input.request.signal.removeEventListener("abort", onRequestAbort);
         closed = true;
         try {
@@ -492,8 +402,8 @@ function streamScan(input: StreamInput): NextResponse {
     },
     cancel() {
       // The consumer cancelled. Abort the clone so the subprocess dies now
-      // rather than at its wall-clock deadline; `start`'s `finally` still owns
-      // the directory removal.
+      // rather than at its wall-clock deadline; the runner still removes the
+      // directory.
       abort.abort();
     },
   });
@@ -509,181 +419,28 @@ function streamScan(input: StreamInput): NextResponse {
   });
 }
 
-/* ------------------------------------------------------------------ */
-/* Scan                                                                */
-/* ------------------------------------------------------------------ */
-
-interface ScanFailure {
-  ok: false;
-  code: ScanErrorCode;
-  detail: string;
-}
-
-type ScanOutcome = { ok: true; result: ProjectScanResponse } | ScanFailure;
-
-interface ExecFailure extends Error {
-  stdout?: string | Buffer;
-  stderr?: string | Buffer;
-  code?: number | string;
-  killed?: boolean;
-}
-
-/**
- * Run `hexagen scan --yes --root <dir>` over the clone.
- *
- * Same argv discipline as the zip adapter: `execFile` with an argument array,
- * binary resolved from the monorepo root rather than `process.cwd()`, never a
- * shell string. The result is read from the versioned scan envelope
- * (`@hexagen/shared`), which BF-0.0 made the single contract between the CLI
- * and the web — deliberately WITHOUT the zip adapter's legacy file-probing
- * fallback, since probing for `layout.yaml` and three report filenames is a
- * second, unversioned contract that this route has no reason to inherit.
- */
-async function runHexagenScan(
-  repoDir: string,
-  projectName: string,
-): Promise<ScanOutcome> {
-  const bin = resolveHexagenBin(resolveInstallationRoot());
-  if (bin === null) {
-    return {
-      ok: false,
-      code: "scan_could_not_run",
-      detail: "hexagen binary not found on the server",
-    };
-  }
-
-  try {
-    await removeInstalledPackages(repoDir);
-  } catch {
-    return {
-      ok: false,
-      code: "scan_could_not_run",
-      detail: "the cloned folder could not be prepared for the scan",
-    };
-  }
-
-  const { file, args } = hexagenScanArgv(bin, repoDir);
-  let stdout = "";
-  let exitCode: number | string | null = 0;
-
-  try {
-    const result = await execFileAsync(file, args, {
-      cwd: repoDir,
-      timeout: SCAN_TIMEOUT_MS,
-      maxBuffer: MAX_SCAN_STDIO_BYTES,
-      env: scanChildEnv(repoDir),
+function logFailure(failure: ScanFailure, runId: string): void {
+  const { step, code, detail, orphanedAt, rollbackReason } = failure;
+  if (step === "workspace") {
+    logger.error("[scan/github] could not create the clone workspace", {
+      runId,
+      // Log-only: every field here can name a server path, so none of it
+      // reaches the response body.
+      detail,
+      // Present only when rollback ALSO failed, i.e. a directory was left
+      // behind. Nothing sweeps it until the next process starts, so it is
+      // logged distinctly rather than folded into the reason above.
+      orphanedAt,
+      rollbackReason,
     });
-    stdout = result.stdout;
-  } catch (error) {
-    const failure = error as ExecFailure;
-    if (failure.code === MAXBUFFER_ERROR_CODE) {
-      return {
-        ok: false,
-        code: "scan_could_not_run",
-        detail: "scan output exceeded the stdio buffer",
-      };
-    }
-    if (failure.killed === true) {
-      return {
-        ok: false,
-        code: "timeout",
-        detail: `scan exceeded ${SCAN_TIMEOUT_MS}ms`,
-      };
-    }
-    stdout = failure.stdout ? String(failure.stdout) : "";
-    exitCode = failure.code ?? null;
+    return;
   }
-
-  const verdict = classifyScanExit(exitCode);
-  const envelope = readEnvelope(stdout);
-
-  if (verdict === "could-not-run") {
-    return {
-      ok: false,
-      code: "scan_could_not_run",
-      // Log-only. The CLI's own message can name the clone directory.
-      detail: envelope?.error ?? `hexagen scan exited ${String(exitCode)}`,
-    };
-  }
-
-  // Before any clip: a path that the limit cut in two would no longer match.
-  const hide = await createServerPathHider(
-    [repoDir, path.dirname(repoDir)],
-    [resolveInstallationRoot()],
+  logger.warn(
+    step === "clone"
+      ? "[scan/github] clone failed"
+      : "[scan/github] scan could not run",
+    { runId, code, detail },
   );
-  const shown = (text: string | null | undefined) =>
-    typeof text === "string" ? hide(text) : null;
-  const layout = shown(envelope?.layout);
-  // The linter may resolve links, so the checkout can go by two names.
-  const resolvedDir = await realpath(repoDir).catch(() => repoDir);
-
-  return {
-    ok: true,
-    result: {
-      verdict,
-      exitCode: typeof exitCode === "number" ? exitCode : null,
-      projectName,
-      layoutExcerpt: clip(layout, MAX_SCAN_LAYOUT_EXCERPT_CHARS),
-      layoutTooLarge:
-        layout !== null && layout.length > MAX_SCAN_LAYOUT_EXCERPT_CHARS,
-      filesScanned: envelope?.filesScanned ?? null,
-      reportMarkdown: clip(
-        shown(envelope?.reportMarkdown),
-        MAX_SCAN_REPORT_CHARS,
-      ),
-      errorMessage: clip(shown(envelope?.error), MAX_SCAN_ERROR_CHARS),
-      findings: forwardScanFindings(
-        envelope?.findings,
-        [resolvedDir, repoDir],
-        hide,
-      ),
-    },
-  };
-}
-
-interface EnvelopeFields {
-  layout: string | null;
-  filesScanned: number | null;
-  reportMarkdown: string | null;
-  error: string | null;
-  /** Not covered by the envelope schema. `forwardScanFindings` reads it. */
-  findings: unknown;
-}
-
-/**
- * Read the envelope from the LAST `{`-prefixed stdout line — `hexagen scan`
- * prints human next-steps first and appends the envelope, so requiring stdout
- * to *begin* with `{` would never match the real CLI.
- */
-function readEnvelope(stdout: string): EnvelopeFields | null {
-  const line = stdout
-    .split(/\r?\n/)
-    .map((candidate) => candidate.trim())
-    .filter((candidate) => candidate.startsWith("{"))
-    .at(-1);
-  if (line === undefined) return null;
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  const parsed = safeParseScanEnvelope(raw);
-  if (!parsed.success) return null;
-
-  return {
-    layout: parsed.data.layout ?? null,
-    filesScanned: parsed.data.filesScanned ?? null,
-    reportMarkdown: parsed.data.reportMarkdown ?? null,
-    error: parsed.data.error ?? null,
-    findings: parsed.data.findings,
-  };
-}
-
-function clip(text: string | null, max: number): string | null {
-  if (text === null || text.length === 0) return null;
-  return text.length > max ? `${text.slice(0, max)}\n…` : text;
 }
 
 export async function GET() {
