@@ -1,7 +1,8 @@
 // packages/ontology/__tests__/readRegularFile.test.ts
 //
 // The bounded file reader of the Node adapters, and the two SQL readers on a
-// named pipe. Windows has no `mkfifo`, so the pipe tests are skipped there.
+// named pipe. Windows has no `mkfifo`, so the pipe tests are skipped there, as is the link
+// test.
 
 import { execFileSync } from "node:child_process";
 import {
@@ -63,7 +64,9 @@ describe.each(readers)("%s", (name, read) => {
     1000,
   );
 
-  it("a link is refused", async () => {
+  // Making a symlink needs extra privileges on Windows, and it has no
+  // O_NOFOLLOW to refuse one with.
+  it.skipIf(process.platform === "win32")("a link is refused", async () => {
     const link = join(dir, `${name}-link`);
     symlinkSync(write(`${name}-target`, 3), link);
     expect(await read(link, LIMIT)).toMatchObject({

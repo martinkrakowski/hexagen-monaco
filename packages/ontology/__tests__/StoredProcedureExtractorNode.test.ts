@@ -6,9 +6,12 @@
 import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OntologyCodecError } from "../src/core/OntologyAst.js";
-import { MAX_DISCOVERY_FILES } from "../src/core/SqlDdlReader.js";
+import {
+  MAX_DISCOVERY_FILES,
+  MAX_DISCOVERY_SOURCE_BYTES,
+} from "../src/core/SqlDdlReader.js";
 import { readStoredProcedureProposalsFromNode } from "../src/adapters/node/storedProcedures.js";
 
 const ROUTINE = [
@@ -209,6 +212,50 @@ describe("readStoredProcedureProposalsFromNode", () => {
     if (!missingResult.success) {
       expect(missingResult.error.code).toBe("HOSTILE_INPUT");
       expect(missingResult.error.path).toBe(missing);
+    }
+  });
+
+  it("fails closed when O_NOFOLLOW is unavailable on the platform", async () => {
+    const file = join(makeTempDir(), "nofollow.sql");
+    writeFileSync(file, ROUTINE);
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      return {
+        ...actual,
+        constants: { ...actual.constants, O_NOFOLLOW: undefined },
+      };
+    });
+    try {
+      vi.resetModules();
+      const { readStoredProcedureProposalsFromNode: readWithoutNofollow } =
+        await import("../src/adapters/node/storedProcedures.js");
+      const result = await readWithoutNofollow({ files: [file] });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.code).toBe("HOSTILE_INPUT");
+        expect(result.error.path).toBe(file);
+      }
+    } finally {
+      vi.doUnmock("node:fs");
+      vi.resetModules();
+    }
+  });
+
+  it("refuses files that exceed the byte budget only together", async () => {
+    const dir = makeTempDir();
+    const padding = "-- pad\n".repeat(
+      Math.ceil((MAX_DISCOVERY_SOURCE_BYTES * 0.6) / 7),
+    );
+    const files = ["alpha_routine", "zeta_routine"].map((name) => {
+      const file = join(dir, `${name}.sql`);
+      writeFileSync(file, `${padding}${ROUTINE.replace("audit_row", name)}`);
+      return file;
+    });
+    const result = await readStoredProcedureProposalsFromNode({ files });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.code).toBe("BOUNDS_EXCEEDED");
+      expect(result.error.path).toBe("MAX_DISCOVERY_SOURCE_BYTES");
     }
   });
 
