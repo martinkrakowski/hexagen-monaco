@@ -1,0 +1,138 @@
+{
+  "a property": {
+    "properties": [
+      [
+        "Customer",
+        "phone",
+        {
+          "type": "string"
+        }
+      ]
+    ],
+    "statements": [
+      "ALTER TABLE \"customer\" ADD COLUMN \"phone\" text NOT NULL;"
+    ]
+  },
+  "an enum property": {
+    "properties": [
+      [
+        "Customer",
+        "tier",
+        {
+          "type": "enum",
+          "enum_values": ["gold", "basic"]
+        }
+      ]
+    ],
+    "statements": [
+      "CREATE TYPE \"public\".\"customer_tier_enum\" AS ENUM('basic', 'gold');",
+      "ALTER TABLE \"customer\" ADD COLUMN \"tier\" \"customer_tier_enum\" NOT NULL;"
+    ]
+  },
+  "a link the other way": {
+    "links": [["Customer", "Project", "many_to_one"]],
+    "statements": [
+      "ALTER TABLE \"customer\" ADD COLUMN \"project_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || project_id::text) STORED;",
+      "ALTER TABLE \"customer\" ADD COLUMN \"project_id\" uuid NOT NULL;",
+      "ALTER TABLE \"customer\" ADD CONSTRAINT \"customer_project_id_project_id_fk\" FOREIGN KEY (\"project_id\") REFERENCES \"public\".\"project\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"customer\" ADD CONSTRAINT \"customer_project_id_ref_fk\" FOREIGN KEY (\"project_id_ref\") REFERENCES \"public\".\"project\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;"
+    ]
+  },
+  "a link to the same entity": {
+    "links": [["Project", "Project", "many_to_one"]],
+    "statements": [
+      "ALTER TABLE \"project\" ADD COLUMN \"project_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || project_id::text) STORED;",
+      "ALTER TABLE \"project\" ADD COLUMN \"project_id\" uuid NOT NULL;",
+      "ALTER TABLE \"project\" ADD CONSTRAINT \"project_project_id_project_id_fk\" FOREIGN KEY (\"project_id\") REFERENCES \"public\".\"project\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"project\" ADD CONSTRAINT \"project_project_id_ref_fk\" FOREIGN KEY (\"project_id_ref\") REFERENCES \"public\".\"project\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;"
+    ]
+  },
+  "two links": {
+    "links": [
+      ["Customer", "Project", "many_to_one"],
+      ["Project", "Project", "many_to_one"]
+    ],
+    "statements": [
+      "ALTER TABLE \"customer\" ADD COLUMN \"project_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || project_id::text) STORED;",
+      "ALTER TABLE \"customer\" ADD COLUMN \"project_id\" uuid NOT NULL;",
+      "ALTER TABLE \"project\" ADD COLUMN \"project_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || project_id::text) STORED;",
+      "ALTER TABLE \"project\" ADD COLUMN \"project_id\" uuid NOT NULL;",
+      "ALTER TABLE \"customer\" ADD CONSTRAINT \"customer_project_id_project_id_fk\" FOREIGN KEY (\"project_id\") REFERENCES \"public\".\"project\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"customer\" ADD CONSTRAINT \"customer_project_id_ref_fk\" FOREIGN KEY (\"project_id_ref\") REFERENCES \"public\".\"project\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"project\" ADD CONSTRAINT \"project_project_id_project_id_fk\" FOREIGN KEY (\"project_id\") REFERENCES \"public\".\"project\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"project\" ADD CONSTRAINT \"project_project_id_ref_fk\" FOREIGN KEY (\"project_id_ref\") REFERENCES \"public\".\"project\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;"
+    ]
+  },
+  "links both ways with a new entity": {
+    "entities": ["Office"],
+    "links": [
+      ["Project", "Office", "many_to_one"],
+      ["Office", "Project", "many_to_one"]
+    ],
+    "statements": [
+      "CREATE TABLE \"office\" (\n\t\"id\" uuid PRIMARY KEY NOT NULL,\n\t\"tenant_id\" uuid NOT NULL,\n\t\"source_system\" text NOT NULL,\n\t\"source_record_id\" text NOT NULL,\n\t\"source_location\" text NOT NULL,\n\t\"display_name\" text NOT NULL,\n\t\"email\" text NOT NULL,\n\t\"project_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || project_id::text) STORED,\n\t\"project_id\" uuid NOT NULL,\n\t\"tenant_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || id::text) STORED,\n\tCONSTRAINT \"office_tenant_ref_key\" UNIQUE(\"tenant_ref\")\n);\n",
+      "ALTER TABLE \"office\" ENABLE ROW LEVEL SECURITY;",
+      "ALTER TABLE \"project\" ADD COLUMN \"office_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || office_id::text) STORED;",
+      "ALTER TABLE \"project\" ADD COLUMN \"office_id\" uuid NOT NULL;",
+      "ALTER TABLE \"office\" ADD CONSTRAINT \"office_project_id_project_id_fk\" FOREIGN KEY (\"project_id\") REFERENCES \"public\".\"project\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"office\" ADD CONSTRAINT \"office_project_id_ref_fk\" FOREIGN KEY (\"project_id_ref\") REFERENCES \"public\".\"project\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;",
+      "CREATE UNIQUE INDEX \"office_tenant_id_email_key\" ON \"office\" USING btree (\"tenant_id\",\"email\");",
+      "ALTER TABLE \"project\" ADD CONSTRAINT \"project_office_id_office_id_fk\" FOREIGN KEY (\"office_id\") REFERENCES \"public\".\"office\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"project\" ADD CONSTRAINT \"project_office_id_ref_fk\" FOREIGN KEY (\"office_id_ref\") REFERENCES \"public\".\"office\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;",
+      "CREATE POLICY \"office_tenant_isolation\" ON \"office\" AS RESTRICTIVE FOR ALL TO public;",
+      "CREATE POLICY \"office_role_read\" ON \"office\" AS PERMISSIVE FOR SELECT TO public;"
+    ]
+  },
+  "a link to a new entity": {
+    "entities": ["Office"],
+    "links": [["Project", "Office", "many_to_one"]],
+    "statements": [
+      "CREATE TABLE \"office\" (\n\t\"id\" uuid PRIMARY KEY NOT NULL,\n\t\"tenant_id\" uuid NOT NULL,\n\t\"source_system\" text NOT NULL,\n\t\"source_record_id\" text NOT NULL,\n\t\"source_location\" text NOT NULL,\n\t\"display_name\" text NOT NULL,\n\t\"email\" text NOT NULL,\n\t\"tenant_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || id::text) STORED,\n\tCONSTRAINT \"office_tenant_ref_key\" UNIQUE(\"tenant_ref\")\n);\n",
+      "ALTER TABLE \"office\" ENABLE ROW LEVEL SECURITY;",
+      "ALTER TABLE \"project\" ADD COLUMN \"office_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || office_id::text) STORED;",
+      "ALTER TABLE \"project\" ADD COLUMN \"office_id\" uuid NOT NULL;",
+      "CREATE UNIQUE INDEX \"office_tenant_id_email_key\" ON \"office\" USING btree (\"tenant_id\",\"email\");",
+      "ALTER TABLE \"project\" ADD CONSTRAINT \"project_office_id_office_id_fk\" FOREIGN KEY (\"office_id\") REFERENCES \"public\".\"office\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"project\" ADD CONSTRAINT \"project_office_id_ref_fk\" FOREIGN KEY (\"office_id_ref\") REFERENCES \"public\".\"office\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;",
+      "CREATE POLICY \"office_tenant_isolation\" ON \"office\" AS RESTRICTIVE FOR ALL TO public;",
+      "CREATE POLICY \"office_role_read\" ON \"office\" AS PERMISSIVE FOR SELECT TO public;"
+    ]
+  },
+  "a link from a new entity": {
+    "entities": ["Office"],
+    "links": [["Office", "Customer", "many_to_one"]],
+    "statements": [
+      "CREATE TABLE \"office\" (\n\t\"id\" uuid PRIMARY KEY NOT NULL,\n\t\"tenant_id\" uuid NOT NULL,\n\t\"source_system\" text NOT NULL,\n\t\"source_record_id\" text NOT NULL,\n\t\"source_location\" text NOT NULL,\n\t\"display_name\" text NOT NULL,\n\t\"email\" text NOT NULL,\n\t\"customer_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || customer_id::text) STORED,\n\t\"customer_id\" uuid NOT NULL,\n\t\"tenant_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || id::text) STORED,\n\tCONSTRAINT \"office_tenant_ref_key\" UNIQUE(\"tenant_ref\")\n);\n",
+      "ALTER TABLE \"office\" ENABLE ROW LEVEL SECURITY;",
+      "ALTER TABLE \"office\" ADD CONSTRAINT \"office_customer_id_customer_id_fk\" FOREIGN KEY (\"customer_id\") REFERENCES \"public\".\"customer\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"office\" ADD CONSTRAINT \"office_customer_id_ref_fk\" FOREIGN KEY (\"customer_id_ref\") REFERENCES \"public\".\"customer\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;",
+      "CREATE UNIQUE INDEX \"office_tenant_id_email_key\" ON \"office\" USING btree (\"tenant_id\",\"email\");",
+      "CREATE POLICY \"office_tenant_isolation\" ON \"office\" AS RESTRICTIVE FOR ALL TO public;",
+      "CREATE POLICY \"office_role_read\" ON \"office\" AS PERMISSIVE FOR SELECT TO public;"
+    ]
+  },
+  "a link table": {
+    "links": [["Project", "Project", "many_to_many"]],
+    "statements": [
+      "CREATE TABLE \"project_project_added_0\" (\n\t\"tenant_id\" uuid NOT NULL,\n\t\"source_system\" text NOT NULL,\n\t\"source_record_id\" text NOT NULL,\n\t\"source_location\" text NOT NULL,\n\t\"project_left_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || project_left_id::text) STORED,\n\t\"project_left_id\" uuid NOT NULL,\n\t\"project_right_id_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || project_right_id::text) STORED,\n\t\"project_right_id\" uuid NOT NULL\n);\n",
+      "ALTER TABLE \"project_project_added_0\" ENABLE ROW LEVEL SECURITY;",
+      "ALTER TABLE \"project_project_added_0\" ADD CONSTRAINT \"project_project_added_0_project_left_id_project_id_fk\" FOREIGN KEY (\"project_left_id\") REFERENCES \"public\".\"project\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"project_project_added_0\" ADD CONSTRAINT \"project_project_added_0_project_right_id_project_id_fk\" FOREIGN KEY (\"project_right_id\") REFERENCES \"public\".\"project\"(\"id\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"project_project_added_0\" ADD CONSTRAINT \"project_project_added_0_project_left_id_ref_fk\" FOREIGN KEY (\"project_left_id_ref\") REFERENCES \"public\".\"project\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;",
+      "ALTER TABLE \"project_project_added_0\" ADD CONSTRAINT \"project_project_added_0_project_right_id_ref_fk\" FOREIGN KEY (\"project_right_id_ref\") REFERENCES \"public\".\"project\"(\"tenant_ref\") ON DELETE no action ON UPDATE no action;",
+      "CREATE UNIQUE INDEX \"project_project_added_0_tenant_id_project__da0ee1ad7c53b550_key\" ON \"project_project_added_0\" USING btree (\"tenant_id\",\"project_left_id\",\"project_right_id\");",
+      "CREATE POLICY \"project_project_added_0_tenant_isolation\" ON \"project_project_added_0\" AS RESTRICTIVE FOR ALL TO public;",
+      "CREATE POLICY \"project_project_added_0_role_read\" ON \"project_project_added_0\" AS PERMISSIVE FOR SELECT TO public;"
+    ]
+  },
+  "a new entity": {
+    "entities": ["Office"],
+    "statements": [
+      "CREATE TABLE \"office\" (\n\t\"id\" uuid PRIMARY KEY NOT NULL,\n\t\"tenant_id\" uuid NOT NULL,\n\t\"source_system\" text NOT NULL,\n\t\"source_record_id\" text NOT NULL,\n\t\"source_location\" text NOT NULL,\n\t\"display_name\" text NOT NULL,\n\t\"email\" text NOT NULL,\n\t\"tenant_ref\" text GENERATED ALWAYS AS (tenant_id::text || ':' || id::text) STORED,\n\tCONSTRAINT \"office_tenant_ref_key\" UNIQUE(\"tenant_ref\")\n);\n",
+      "ALTER TABLE \"office\" ENABLE ROW LEVEL SECURITY;",
+      "CREATE UNIQUE INDEX \"office_tenant_id_email_key\" ON \"office\" USING btree (\"tenant_id\",\"email\");",
+      "CREATE POLICY \"office_tenant_isolation\" ON \"office\" AS RESTRICTIVE FOR ALL TO public;",
+      "CREATE POLICY \"office_role_read\" ON \"office\" AS PERMISSIVE FOR SELECT TO public;"
+    ]
+  }
+}
