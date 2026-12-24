@@ -20,6 +20,17 @@ async function setupProxyDeps(options?: {
     options?.providerProxy ?? new StubProviderProxyAdapter();
   const auditLog = options?.auditLog ?? new StubAuditLogAdapter();
   const metadataStore = options?.metadataStore ?? new StubKeyMetadataAdapter();
+  if (!options?.metadataStore) {
+    await metadataStore.store({
+      keyId: "key-1",
+      userId: "user-1",
+      provider: "openai",
+      keyVersion: 1,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      revokedAt: null,
+      revokedBy: null,
+    });
+  }
 
   const useCase = new ProxyRequestUseCase(
     encryption,
@@ -349,5 +360,21 @@ describe("ProxyRequestUseCase", () => {
         ),
       );
     });
+  });
+
+  it("returns invalid_ciphertext when no key is on record", async () => {
+    const { useCase } = await setupProxyDeps({
+      metadataStore: new StubKeyMetadataAdapter(),
+    });
+    const result = await useCase.execute({
+      ciphertext: "v1:some-ciphertext",
+      provider: "openai",
+      payload: {},
+      userId: "user-1",
+    });
+    assert.strictEqual(result.success, false);
+    if (!result.success) {
+      assert.strictEqual(result.error.kind, "invalid_ciphertext");
+    }
   });
 });

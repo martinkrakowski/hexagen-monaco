@@ -59,6 +59,9 @@ const PINNED = {
   // reading `packages/sync/__tests__/refactoring/modern-typescript-syntax.test.ts`,
   // which fails if the bundled compiler drops below TS 5.5.
   "ts-morph": "^27.0.2",
+
+  "@dagrejs/dagre": "^2.0.4",
+  elkjs: "^0.11.1",
 };
 
 /**
@@ -70,8 +73,6 @@ const PINNED = {
  *   zustand                4 (apps/tui) vs 5
  *   @types/node            20 (20 workspaces) vs 22 (root, and CI's runtime)
  *   eslint                 8 (root + 32) vs 9 / 10      — flat config is a migration
- *   @dagrejs/dagre         1 (layout-engine) vs 2
- *   elkjs                  0.9 (layout-engine) vs 0.11
  *   lucide-react           0.453 (apps/web) vs 1
  *
  * `ts-morph` used to be on this list (22 in sync vs 27 in arch-linter). Item
@@ -92,8 +93,6 @@ const KNOWN_SPLITS = [
   "zustand",
   "@types/node",
   "eslint",
-  "@dagrejs/dagre",
-  "elkjs",
   "lucide-react",
 ];
 

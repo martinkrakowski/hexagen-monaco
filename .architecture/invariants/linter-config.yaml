@@ -205,10 +205,6 @@ package_rules:
       - '@hexagen/shared'
       - '@hexagen/core-domain'
 
-  - name: 'layout-engine'
-    allowed_imports: []
-
-
   - name: 'transaction-system'
     allowed_imports:
       - '@hexagen/shared'
@@ -276,14 +272,6 @@ package_rules:
       - '@hexagen/core-domain'
       - '@hexagen/agentic-interaction'
       - '@hexagen/local-llm'
-
-  - name: 'llm-driver'
-    allowed_imports:
-      - '@hexagen/shared'
-      - '@hexagen/core-domain'
-      - '@hexagen/local-llm'
-      - '@hexagen/byok'
-      - '@hexagen/agentic-interaction'
 
 # Turns on `context-declaration-drift`. This repository's
 # `.architecture/contexts/**/context.yaml` files are a CURATED OWNERSHIP

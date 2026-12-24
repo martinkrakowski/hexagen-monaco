@@ -1,3 +1,6 @@
+// @vitest-environment node
+// A server route runs without a DOM. jsdom also replaces the global `File`,
+// which Node's own multipart parser rejects on newer versions.
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";

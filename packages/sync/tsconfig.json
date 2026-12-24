@@ -22,6 +22,7 @@
     { "path": "../project-configuration" },
     { "path": "../template-engine" },
     { "path": "../visualization" },
-    { "path": "../governance" }
+    { "path": "../governance" },
+    { "path": "../ontology" }
   ]
 }

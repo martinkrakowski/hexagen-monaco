@@ -9,7 +9,6 @@ kernel_packages:
   - "@hexagen/prompt-compiler"
   - "@hexagen/reconciliation-engine"
   - "@hexagen/ui-projection-compiler"
-  - "@hexagen/layout-engine"
   - "@hexagen/mcp-server"
   - "@hexagen/local-llm"
   - "@hexagen/agentic-interaction"

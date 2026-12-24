@@ -57,9 +57,12 @@ export async function writeFileExclusive(
 export async function writeFileReplace(
   target: string,
   text: string,
+  /** As for `writeFileExclusive`: called before the temp file and before the rename. */
+  guard?: () => Promise<void>,
 ): Promise<void> {
-  const tmp = await writeTemp(target, text);
+  const tmp = await writeTemp(target, text, guard);
   try {
+    await guard?.();
     await rename(tmp, target);
   } catch (error) {
     await unlink(tmp).catch(() => undefined);

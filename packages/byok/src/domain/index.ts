@@ -13,6 +13,7 @@ export {
   isByokProvider,
   constructAAD,
   aadToBuffer,
+  KEY_FORMAT_VERSION,
   isKeyVersionStale,
 } from "./value-objects/index.js";
 export type { KeyMetadata, EncryptedKey } from "./entities/index.js";

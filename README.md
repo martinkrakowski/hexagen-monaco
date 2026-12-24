@@ -153,7 +153,7 @@ Mutation tools write to the manifest directly, behind deterministic fail-closed 
 
 ## Architecture Topology
 
-Hexagen-Monaco is a modular monolith. Thirty-one bounded contexts live across five planes; the manifest at `.architecture/manifest.yaml` is the single source of truth.
+Hexagen-Monaco is a modular monolith. Twenty-eight bounded contexts live across five planes; the manifest at `.architecture/manifest.yaml` is the single source of truth.
 
 | Plane              | Context                | Responsibility                                                                                 |
 | ------------------ | ---------------------- | ---------------------------------------------------------------------------------------------- |
@@ -163,11 +163,9 @@ Hexagen-Monaco is a modular monolith. Thirty-one bounded contexts live across fi
 | **Core**           | governance             | Decisions, invariants, and architectural policy state                                          |
 | **Core**           | ai-pipeline            | Staged generation pipeline orchestration                                                       |
 | **Core**           | transaction-system     | Speculative state machine, backpressure, semantic caching (frozen)                             |
-| **Core**           | layout-engine          | Deterministic layout for visualization projections                                             |
 | **Core**           | ui-projection-compiler | Compiles projection specs into renderable UI trees                                             |
 | **Core**           | prompt-compiler        | Compiles prompts; ACL between domain and LLM ports                                             |
 | **Core**           | manifest-generation    | Manifest synthesis from architectural specs                                                    |
-| **Core**           | llm-driver             | Domain-side driver for LLM-backed use cases                                                    |
 | **Core**           | report-governance      | Governance reporting and remediation audit trail                                               |
 | **Core**           | byok                   | Bring-your-own-key secret handling for cloud LLMs                                              |
 | **Probabilistic**  | agentic-interaction    | Outbound LLM ports, R16-R18 quality controls, retry + escalation                               |
@@ -374,7 +372,7 @@ yarn turbo run test --dry=json | jq -r '.tasks[] | select(.task=="test") | "\(.p
 ```
 
 Workspaces printing `<NONEXISTENT>` have no `test` script and are contributing nothing. As of
-2026-12-23 that is 2 of 36 — `@hexagen/deployment` and
+2026-12-23 that is 2 of 33 — `@hexagen/deployment` and
 `@hexagen/persistence`. Closing that gap is remediation item **8.11**.
 
 **There is no coverage tooling wired in this repo**: no provider is installed and no Vitest

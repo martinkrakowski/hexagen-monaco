@@ -24,20 +24,20 @@ engagement mode. Hexagen does **not** claim an air-gap product.
 
 ## Named LLM paths (optional)
 
-| Path                                               | Where the prompt goes     | Key custody                                       | Notes                                                                                                                                                   |
-| -------------------------------------------------- | ------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cloud generation (OpenRouter / server-paid models) | Hexagen server → provider | Server-held provider key                          | Metered. This is the hosted product, not the FDE kit.                                                                                                   |
-| BYOK chat / generation                             | Hexagen server → provider | Client-held key, encrypted at rest in the browser | **Server-side proxy** (ADR-0030). The key is never stored in plaintext on the server, but **prompts transit Hexagen's server**. This is not an air-gap. |
-| Browser WebLLM (`preferLocal` success)             | Stays in the browser      | No server key                                     | `useStagedManifestGeneration` runs the client use case with **no HTTP call**. This is the only LLM path that does not transit Hexagen.                  |
-| `/api/manifest/generate/local` fallback            | Hexagen server            | Same as cloud if local cannot run                 | Used when WebLLM cannot run. **Server-mediated.** Do not describe the HTTP route as "local-only".                                                       |
+| Path                                               | Where the prompt goes     | Key custody                                                  | Notes                                                                                                                                                                            |
+| -------------------------------------------------- | ------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloud generation (OpenRouter / server-paid models) | Hexagen server → provider | Server-held provider key                                     | Metered. This is the hosted product, not the FDE kit.                                                                                                                            |
+| BYOK chat / generation                             | Hexagen server → provider | User-supplied key, stored encrypted in the platform database | **Server-side proxy** (ADR-0030, amended 2026-12-23). Not yet available. The key is never stored in plaintext, and **prompts transit Hexagen's server**. This is not an air-gap. |
+| Browser WebLLM (`preferLocal` success)             | Stays in the browser      | No server key                                                | `useStagedManifestGeneration` runs the client use case with **no HTTP call**. This is the only LLM path that does not transit Hexagen.                                           |
+| `/api/manifest/generate/local` fallback            | Hexagen server            | Same as cloud if local cannot run                            | Used when WebLLM cannot run. **Server-mediated.** Do not describe the HTTP route as "local-only".                                                                                |
 
 ## BYOK in one sentence
 
-BYOK is a **server-side proxy** (ADR-0030, "BYOK Server-Proxy Encryption"):
-the API key is client-held and encrypted; decryption happens on the server for
-the duration of the request so the server can call the provider. Prompts
-transit Hexagen. Never describe BYOK as air-gapped, on-prem-only, or
-"the key never leaves the laptop."
+BYOK is a **server-side proxy** (ADR-0030, "BYOK Server-Proxy Encryption",
+amended 2026-12-23), not yet available: the user's API key is stored encrypted
+in the platform database and decrypted in server memory while the server calls
+the provider. Prompts transit Hexagen. Never describe BYOK as air-gapped,
+on-prem-only, or "the key never leaves the laptop."
 
 ## Honest sentence for procurement
 
