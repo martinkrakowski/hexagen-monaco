@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import type { IncomingMessage } from "node:http";
+import { connect } from "node:net";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 
 import type { ScanServer } from "../src/server.js";
 import {
@@ -14,7 +17,31 @@ import {
 
 let server: ScanServer;
 const open: Call[] = [];
+
+/** The server's own view of each request, by caller id. */
+const received = new Map<string, IncomingMessage>();
+const record = (message: unknown) => {
+  const { request } = message as { request: IncomingMessage };
+  received.set(String(request.headers["x-scan-caller"]), request);
+};
+subscribe("http.server.request.start", record);
+afterAll(() => unsubscribe("http.server.request.start", record));
+
+/**
+ * The bodies have been sent: the server must not have consumed them, and its
+ * socket must have stopped taking bytes in long before their end.
+ */
+async function expectUnread(callers: string[], size: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  for (const name of callers) {
+    const request = received.get(callerId(name))!;
+    expect(request.readableDidRead).toBe(false);
+    expect(request.socket.bytesRead).toBeLessThan(size / 2);
+  }
+}
+
 afterEach(async () => {
+  received.clear();
   for (const one of open.splice(0)) one.client.destroy();
   await server?.close();
 });
@@ -154,13 +181,16 @@ describe("the queue over HTTP", () => {
     expect(eleventh.status).toBe(429);
     expect(eleventh.res.headers["retry-after"]).toBe("60");
     expect(eleventh.body).toEqual({ code: "queue_full" });
-    // No body was sent, so none can be held; only the two running were read.
+    for (const one of waiting) one.send(Buffer.alloc(size));
+    await expectUnread(
+      waiting.map((_, n) => `w${n}`),
+      size,
+    );
     expect(job.requests).toHaveLength(2);
 
     job.finish(0);
     expect(await running[0]!.next()).toMatchObject({ type: "done" });
     expect(await waiting[0]!.next()).toEqual({ type: "started" });
-    waiting[0]!.send(Buffer.alloc(size));
     await until(() => job.requests.length === 3);
     expect(job.requests[2]!.archive).toHaveLength(size);
   });
@@ -176,11 +206,15 @@ describe("the queue over HTTP", () => {
 
   it("drops a job after the wait with its code, body unread", async () => {
     const { job } = await busy();
+    const size = 4 * 1024 * 1024;
     const one = scan({
       caller: "w",
+      length: size,
       headers: { "x-scan-max-wait-seconds": "1" },
     });
     expect(await one.next()).toEqual({ type: "queued" });
+    one.send(Buffer.alloc(size));
+    await expectUnread(["w"], size);
     expect(await one.next()).toEqual({
       type: "error",
       code: "queue_wait_expired",
@@ -253,6 +287,29 @@ describe("limits of the server", () => {
     );
     expect(answer).toContain('"code":"body_too_large"');
     expect(job.requests).toHaveLength(0);
+  });
+
+  it("closes a connection over the connection limit", async () => {
+    server = await start(undefined, {
+      SCAN_WORKER_MAX_RUNNING: "1",
+      SCAN_WORKER_MAX_WAITING: "0",
+      SCAN_WORKER_MAX_CONNECTIONS: "2",
+    });
+    const idle = [connect(server.port), connect(server.port)];
+    try {
+      await Promise.all(
+        idle.map(
+          (socket) => new Promise((done) => socket.once("connect", done)),
+        ),
+      );
+      const answer = await raw(
+        server.port,
+        "GET /health HTTP/1.1\r\nhost: x\r\n\r\n",
+      );
+      expect(answer).toBe("");
+    } finally {
+      for (const socket of idle) socket.destroy();
+    }
   });
 
   it("refuses headers over the size limit", async () => {
