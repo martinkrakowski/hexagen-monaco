@@ -258,6 +258,8 @@ The text above is unchanged. The repository owner decided on 2026-12-23 to finis
 
 **Revocation (INV-4).** Revoking is final for that stored key, not for the provider. The user may store a new key for the same provider.
 
-**Limits.** Calls made with a user's own key are not counted against the operator quota (ADR-0063). They have their own rate limit and size limit.
+**Limits.** Calls made with a user's own key are not counted against the operator quota (ADR-0063). They have their own size limit. Saving and removing keys share a limit of ten a minute for each user. A chat with a user's own key shares the chat limit of ten a minute with the operator path. Both limits are counted in one web process: with more than one process, each counts its own.
+
+**Providers.** Chat with a user's own key is available for OpenAI only. Keys for the other providers can be saved, and a chat with one is refused before anything is sent.
 
 **Routes.** The separate proxy route (`/api/byok/proxy`) named above is removed. A call with the user's own key goes through `/api/llm/chat`.

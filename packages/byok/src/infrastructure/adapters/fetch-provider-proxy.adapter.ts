@@ -6,6 +6,7 @@ import type {
   ProviderProxyResponse,
   ProviderStreamProxyRequest,
 } from "../../application/ports/out/provider-proxy-port.port.js";
+import { toChatEvents } from "./chat-event-stream.js";
 
 const PROVIDER_BASE_URLS: Record<ByokProvider, string> = {
   openai: "https://api.openai.com/v1",
@@ -69,119 +70,48 @@ function thrownError(error: unknown): ByokError {
   };
 }
 
-const MAX_FRAME_CHARS = 1_000_000;
-const FRAME_END = /\r\n\r\n|\n\n|\r\r/;
-const REPORTED = "The model provider reported an error";
-// The web chat reads the top-level `type` and `message`; `error` is the shape
-// of the provider APIs.
-const ERROR_LINE = `data: ${JSON.stringify({
-  type: "error",
-  message: REPORTED,
-  error: { message: REPORTED, type: "provider_error" },
-})}`;
-const ERROR_FRAME = `${ERROR_LINE}\n\n`;
-
-function isErrorJson(text: string): boolean {
-  try {
-    const value = JSON.parse(text) as {
-      error?: unknown;
-      type?: unknown;
-    } | null;
-    return Boolean(value?.error) || value?.type === "error";
-  } catch {
-    return false;
-  }
+/**
+ * One call to a provider. It ends at the deadline, when the caller's signal
+ * fires, or on `close`, which also lets go of the timer and the listener.
+ */
+function openCall(timeoutMs: number, caller: AbortSignal | undefined) {
+  const call = new AbortController();
+  const leave = () => call.abort(caller?.reason);
+  const timer = setTimeout(
+    () => call.abort(new DOMException("deadline", "TimeoutError")),
+    timeoutMs,
+  );
+  caller?.addEventListener("abort", leave);
+  if (caller?.aborted) leave();
+  const close = () => {
+    clearTimeout(timer);
+    caller?.removeEventListener("abort", leave);
+    call.abort();
+  };
+  return { call, close };
 }
 
-// Readers take the stream line by line and trim each line, which also drops a
-// byte order mark, so the lines are checked the same way.
-function dataOf(line: string): string | undefined {
-  const trimmed = line.trim();
-  return trimmed.startsWith("data:") ? trimmed.slice(5).trim() : undefined;
-}
-
-/** The frame as it may be passed on, its end included. */
-function checkedFrame(frame: string, end: string): string {
-  // Lines at even places, their endings at odd ones.
-  const parts = frame.split(/(\r\n|\n|\r)/);
-  if (parts.some((part) => /^event: ?error$/.test(part.trim()))) {
-    return ERROR_FRAME;
-  }
-  let replaced = false;
-  const kept = parts.map((part) => {
-    const data = dataOf(part);
-    if (data === undefined || !isErrorJson(data)) return part;
-    replaced = true;
-    return ERROR_LINE;
-  });
-  // A reader may drop a line that nothing ends, so the frame is always closed.
-  if (replaced) return `${kept.join("")}\n\n`;
-  // One value over several data lines, or a bare JSON body in place of events.
-  const data = parts
-    .map(dataOf)
-    .filter((value) => value !== undefined && value !== "[DONE]")
-    .join("\n");
-  return isErrorJson(data || frame.trim()) ? ERROR_FRAME : frame + end;
-}
-
-// A successful status does not end the provider's chance to report a failure:
-// it can arrive as a frame of the stream. Each whole frame is checked, and an
-// error frame is replaced. All other frames pass through as they were.
-function withFixedErrorFrames(
-  source: ReadableStream<Uint8Array>,
-): ReadableStream<Uint8Array> {
-  const reader = source.getReader();
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  const encoder = new TextEncoder();
-  let pending = "";
-
-  function takeWholeFrames(): string {
-    let out = "";
-    let match: RegExpExecArray | null;
-    while ((match = FRAME_END.exec(pending))) {
-      out += checkedFrame(pending.slice(0, match.index), match[0]);
-      pending = pending.slice(match.index + match[0].length);
-    }
-    return out;
-  }
-
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        let out = "";
-        while (!out) {
-          const { done, value } = await reader.read();
-          if (done) {
-            pending += decoder.decode();
-            if (pending)
-              controller.enqueue(encoder.encode(checkedFrame(pending, "")));
-            controller.close();
-            return;
-          }
-          pending += decoder.decode(value, { stream: true });
-          out = takeWholeFrames();
-          if (pending.length > MAX_FRAME_CHARS) throw new Error("frame limit");
-        }
-        controller.enqueue(encoder.encode(out));
-      } catch {
-        reader.cancel().catch(() => {});
-        controller.error(
-          new Error("Could not read the model provider response"),
-        );
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
+export interface FetchProviderProxyOptions {
+  /** Where each provider is reached. For tests against a local server. */
+  readonly baseUrls?: Partial<Record<ByokProvider, string>>;
+  /** The deadline of one streamed call, headers and body together. */
+  readonly timeoutMs?: number;
 }
 
 export class FetchProviderProxyAdapter implements ProviderProxyPort {
+  private readonly baseUrls: Record<ByokProvider, string>;
+  private readonly timeoutMs: number;
+
+  constructor(options: FetchProviderProxyOptions = {}) {
+    this.baseUrls = { ...PROVIDER_BASE_URLS, ...options.baseUrls };
+    this.timeoutMs = options.timeoutMs ?? STREAM_TIMEOUT_MS;
+  }
+
   async proxy(
     request: ProviderProxyRequest,
   ): Promise<Result<ProviderProxyResponse, ByokError>> {
     try {
-      const baseUrl = PROVIDER_BASE_URLS[request.provider];
+      const baseUrl = this.baseUrls[request.provider];
       if (!baseUrl) {
         return err({
           kind: "provider_error",
@@ -194,6 +124,8 @@ export class FetchProviderProxyAdapter implements ProviderProxyPort {
         method: "POST",
         headers: buildProxyHeaders(request.rawKey, request.provider),
         body: JSON.stringify(request.payload),
+        // A redirect would carry the key and the prompt somewhere else.
+        redirect: "error",
         signal: AbortSignal.timeout(30000),
       });
       if (!response.ok) {
@@ -212,38 +144,44 @@ export class FetchProviderProxyAdapter implements ProviderProxyPort {
   async streamProxy(
     request: ProviderStreamProxyRequest,
   ): Promise<Result<ReadableStream<Uint8Array>, ByokError>> {
+    // The stream reader knows one provider's frames only.
+    if (request.provider !== "openai") {
+      return err({
+        kind: "provider_error",
+        message: "Streaming is not available for this provider",
+        statusCode: 400,
+      } satisfies ByokError);
+    }
+    const { call, close } = openCall(this.timeoutMs, request.signal);
+    const { signal } = call;
     try {
-      const baseUrl = PROVIDER_BASE_URLS[request.provider];
-      if (!baseUrl) {
-        return err({
-          kind: "provider_error",
-          message: `Unknown provider: ${request.provider}`,
-          statusCode: 400,
-        } satisfies ByokError);
-      }
-      const url = `${baseUrl}/chat/completions`;
+      const url = `${this.baseUrls[request.provider]}/chat/completions`;
       const payload = { ...request.payload, stream: true };
       const response = await fetch(url, {
         method: "POST",
         headers: buildProxyHeaders(request.rawKey, request.provider),
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(STREAM_TIMEOUT_MS),
+        redirect: "error",
+        signal,
       });
       if (!response.ok) {
+        close();
         return err(statusError(response.status));
       }
       if (!response.body) {
+        close();
         return err({
           kind: "provider_error",
           message: "Provider returned empty body for streaming request",
           statusCode: 502,
         } satisfies ByokError);
       }
-      return ok(withFixedErrorFrames(response.body)) as Result<
+      return ok(toChatEvents(response.body, signal, close)) as Result<
         ReadableStream<Uint8Array>,
         ByokError
       >;
     } catch (error) {
+      close();
       return err(thrownError(error));
     }
   }
