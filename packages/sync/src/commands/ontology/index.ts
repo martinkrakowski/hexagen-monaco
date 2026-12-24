@@ -93,7 +93,7 @@ const pushCommander = new Command("push")
 
 const planCommander = new Command("plan")
   .description(
-    "List what a change of the ontology will do to tables, links, access rules, agent tools, actions and certified elements, compared with an older version of the file. It writes nothing and never connects to a database, so it assumes the database was made from generated files that have the tenant reference columns (exit 0 done, 1 refused, 2 could not run)",
+    "List what a change of the ontology will do to tables, links, access rules, agent tools, actions and certified elements, compared with an older version of the file. It changes nothing in the project and never connects to a database, so it assumes the database was made from generated files that have the tenant reference columns (exit 0 done, 1 refused, 2 could not run)",
   )
   .option(
     "--from-ref <ref>",
