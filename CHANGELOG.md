@@ -14,6 +14,8 @@ is the guard working, not a fault to bypass.
 
 Web app: daily limits now count per account, also for chat, decision extraction and governance suggestions, with a limit for all accounts together. Per account and UTC day: 3 generations, 30 chat messages, 5 scans. Each number is a setting (`QUOTA_USER_*`, `QUOTA_GLOBAL_*`).
 
+Web app: In an organisation, a project can be deleted by its creator, a workspace admin or an organisation admin, and shared by its creator.
+
 **New: `hexagen ontology generate`, with an optional manifest key `ontology: { source, out_dir }`.** The command reads the domain ontology at `source` and writes the generated Drizzle schema, Zod contracts and row-level security policies into `out_dir`. `--dry-run` lists the files and writes nothing. A file in `out_dir` that does not carry the generated comment is never replaced without `--force`, and no file is deleted. `hexagen sync` does not generate these files. Without the key nothing changes. A project that adds the key needs this version or later of both packages: older versions refuse a manifest with a key they do not know.
 
 Web app: a project can be saved as a copy.
@@ -30,7 +32,9 @@ Exit codes and the keys of the JSON line are unchanged. A project that passes wi
 
 **New opt-in rule: `dom-global-in-domain`.** With `domain_globals.enforce: true`, a browser global such as `window`, `document` or `localStorage` used as a value in a `domain/` layer is a violation. A wrong type or an unknown key inside `domain_globals` is a config error (exit 2). It is off by default and adds one more to the count of opt-in rules off.
 
-`hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings. `hexagen report` runs the same linter, so its "Drift vs baseline" section is filled in.
+`hexagen scan` runs the linter installed with the CLI: `@hexagen-monaco/arch-linter` must be installed beside `@hexagen-monaco/sync`. The report of a scan shows the scan's own findings. `hexagen report` runs the same linter, so its "Drift vs baseline" section is filled in. The linter step of `hexagen report` now stops after 60 s (it was 120 s); `ARCH_LINTER_TIMEOUT_MS` changes it.
+
+The installed `hexagen-lint` is started by `hexagen sync`, `hexagen arch validate` and the manifest service with an argument list instead of a command string.
 
 **Every module directory is inside the project.** `hexagen-lint` exits 2 when `layout.yaml`, or a context name or `monorepo.workspaces` in the manifest, puts a module outside the project root, and names the module. `hexagen adopt`, `bootstrap` and `scan` stop with a message when a `workspaces` pattern in `package.json` does the same. To cover folders side by side, pass the folder that contains them as `--root`. Workspace paths are written in one form: `./packages/a/` becomes `packages/a`.
 

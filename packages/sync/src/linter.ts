@@ -1,9 +1,9 @@
 import { promisify } from "node:util";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import type { SyncConfig } from "./config.js";
-import { archLinterCommand, resolveArchLinterBin } from "./arch-linter-bin.js";
+import { resolveArchLinterExec } from "./arch-linter-bin.js";
 
-const execPromise = promisify(exec);
+const execPromise = promisify(execFile);
 
 /**
  * Default wall-clock budget for one arch-linter invocation. Raised from the
@@ -37,7 +37,7 @@ export function resolveLinterTimeoutMs(
 
 /**
  * True when `error` is child_process's timeout kill rather than a linter
- * verdict. `exec` kills the child with SIGTERM once `timeout` elapses
+ * verdict. `execFile` kills the child with SIGTERM once `timeout` elapses
  * (surfacing `killed: true`); some platforms additionally tag it
  * `code: "ETIMEDOUT"`. A timeout means the linter never reached a conclusion —
  * it is emphatically NOT a pass — so callers must escalate it regardless of
@@ -77,7 +77,7 @@ export async function runArchLinter(config: SyncConfig): Promise<void> {
   //
   // Resolved OUTSIDE the try below so the strict abort keeps its own message:
   // inside, the catch would relabel it as the generic "failed in strict mode".
-  const bin = resolveArchLinterBin(config.workspaceRoot);
+  const bin = resolveArchLinterExec(config.workspaceRoot);
   if (bin === null) {
     // A missing bin is "could not verify", exactly like a timeout — and a
     // strict run exists to certify the architecture, so it must not exit 0
@@ -98,7 +98,7 @@ export async function runArchLinter(config: SyncConfig): Promise<void> {
   }
 
   try {
-    const { stdout, stderr } = await execPromise(archLinterCommand(bin), {
+    const { stdout, stderr } = await execPromise(bin.file, bin.args, {
       cwd: config.workspaceRoot,
       timeout: timeoutMs,
     });

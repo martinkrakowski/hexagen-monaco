@@ -23,8 +23,44 @@ import {
   recordLlmUsage,
   withLlmSpan,
 } from "../telemetry/llm-span";
+import { LARGE_OUTPUT_STAGE_TIMEOUT_MS } from "../../application/use-cases/staged-generation/stage-timeout";
 
 export type { CloudLLMPipelineAdapterConfig } from "./cloud-llm-types";
+
+/**
+ * Longest wait for the body of a response to a request without a signal, which
+ * nothing else would end. Twice the longest stage limit: no stage waits that
+ * long for a whole answer, so it only ends a response that has stopped.
+ */
+const BODY_TIMEOUT_WITHOUT_SIGNAL_MS = 2 * LARGE_OUTPUT_STAGE_TIMEOUT_MS;
+
+/** One provider's answer. `tryNext` says to ask the next provider. */
+interface ProviderAttempt {
+  result: Result<LLMResponse>;
+  tryNext?: boolean;
+}
+
+/**
+ * A failure of this adapter. Its message is made of fixed text, the provider id
+ * and the status only: what a provider answered, or a thrown message that may
+ * quote it, is not passed on.
+ */
+function failure(
+  message: string,
+  details: { name?: string; statusCode?: number } = {},
+): Result<LLMResponse> {
+  return {
+    success: false,
+    error: Object.assign(new Error(message), details),
+  };
+}
+
+function cancelled(): Result<LLMResponse> {
+  return {
+    success: false,
+    error: new DOMException("The LLM request was cancelled", "AbortError"),
+  };
+}
 
 export class CloudLLMPipelineAdapter implements SendStructuredRequestPort {
   private readonly fetchFn: typeof fetch;
@@ -55,9 +91,11 @@ export class CloudLLMPipelineAdapter implements SendStructuredRequestPort {
   }
 
   /**
-   * Walks the fallback chain inside the span: the first provider that
-   * answers (success or a non-retryable error Result) is returned as-is;
-   * retryable failures (a thrown/aborted call) move to the next provider.
+   * Walks the fallback chain inside the span: the first provider that answers
+   * (success or a non-retryable status) ends the request. A retryable status, a
+   * time-out before the headers and a failed call or response move to the next
+   * provider; the last of these failures is returned when none is left. A
+   * cancelled request ends at once and asks no further provider.
    */
   private async dispatchWithFallback(
     span: Span,
@@ -76,25 +114,19 @@ export class CloudLLMPipelineAdapter implements SendStructuredRequestPort {
       };
     }
 
-    let lastError: Error | null = null;
+    let last = failure("All cloud LLM providers failed");
 
     for (const provider of providers) {
-      try {
-        const response = await this.callProvider(provider, request);
-        if (response) {
-          this.attributeToServedProvider(span, response, provider, request);
-          return response;
-        }
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-        continue;
+      if (request.signal?.aborted) return cancelled();
+      const { result, tryNext } = await this.callProvider(provider, request);
+      if (!tryNext) {
+        this.attributeToServedProvider(span, result, provider, request);
+        return result;
       }
+      last = result;
     }
 
-    return {
-      success: false,
-      error: lastError ?? new Error("All cloud LLM providers failed"),
-    };
+    return last;
   }
 
   /**
@@ -146,7 +178,7 @@ export class CloudLLMPipelineAdapter implements SendStructuredRequestPort {
   private async callProvider(
     provider: ResolvedProvider,
     request: LLMRequest,
-  ): Promise<Result<LLMResponse> | null> {
+  ): Promise<ProviderAttempt> {
     const messages = request.messages.map((m) => ({
       role: m.role,
       content: m.content,
@@ -166,14 +198,17 @@ export class CloudLLMPipelineAdapter implements SendStructuredRequestPort {
       ...ndjsonResponseFormat,
     };
 
+    // Ends the request, its response included.
     const abortController = new AbortController();
-    const timeout = setTimeout(
-      () => abortController.abort(),
-      provider.timeoutMs ?? 60000,
-    );
-
-    const requestAbortHandler = () => abortController.abort();
-    request.signal?.addEventListener("abort", requestAbortHandler);
+    const abort = () => abortController.abort();
+    const { signal } = request;
+    signal?.addEventListener("abort", abort);
+    // The provider's own time limit covers the wait for the headers, not the
+    // body: a large answer may take minutes to read.
+    let timeout = setTimeout(abort, provider.timeoutMs ?? 60000);
+    const from = `provider ${provider.providerId}`;
+    let status: number | undefined;
+    let bodyLimitReached = false;
 
     try {
       const httpResponse = await this.fetchFn(
@@ -190,20 +225,25 @@ export class CloudLLMPipelineAdapter implements SendStructuredRequestPort {
       );
 
       clearTimeout(timeout);
-      request.signal?.removeEventListener("abort", requestAbortHandler);
+      status = httpResponse.status;
 
       if (!httpResponse.ok) {
-        const errorText = await httpResponse.text();
-        const error = new Error(
-          `LLM API error: ${httpResponse.status} ${errorText}`,
-        ) as Error & { statusCode?: number };
-        error.statusCode = httpResponse.status;
-        if (isRetryable(httpResponse.status)) {
-          return null;
-        }
-        return { success: false, error };
+        // Release the connection without reading what the provider wrote.
+        httpResponse.body?.cancel().catch(() => {});
+        return {
+          result: failure(`LLM API error: ${status} (${from})`, {
+            statusCode: status,
+          }),
+          tryNext: isRetryable(status),
+        };
       }
 
+      if (!signal) {
+        timeout = setTimeout(() => {
+          bodyLimitReached = true;
+          abort();
+        }, BODY_TIMEOUT_WITHOUT_SIGNAL_MS);
+      }
       const data = (await httpResponse.json()) as ChatCompletionResponse;
       const rawContent = data.choices?.[0]?.message?.content ?? "";
       // When this request enforced the NDJSON-lines schema, convert the
@@ -251,14 +291,34 @@ export class CloudLLMPipelineAdapter implements SendStructuredRequestPort {
         },
       );
 
-      return { success: true, value: response };
+      return { result: { success: true, value: response } };
     } catch (error) {
-      clearTimeout(timeout);
-      request.signal?.removeEventListener("abort", requestAbortHandler);
-      if (error instanceof DOMException && error.name === "AbortError") {
-        return null;
+      if (signal?.aborted) return { result: cancelled() };
+      const answer = status === undefined ? "no response" : `status ${status}`;
+      if (abortController.signal.aborted) {
+        // Only a time limit is left. A body that reached the upper limit is one
+        // the provider had taken up, so it is not sent to another one. The
+        // provider's own limit moves on, also when headers still came after it.
+        return {
+          result: failure(`LLM request timed out (${from}, ${answer})`),
+          tryNext: !bodyLimitReached,
+        };
       }
-      throw error;
+      const name = error instanceof Error ? error.name : "Error";
+      let what = "LLM request failed";
+      if (status !== undefined) {
+        what =
+          name === "SyntaxError"
+            ? "LLM response could not be parsed as JSON"
+            : "LLM response could not be read";
+      }
+      return {
+        result: failure(`${what} (${from}, ${answer})`, { name }),
+        tryNext: true,
+      };
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
     }
   }
 }
