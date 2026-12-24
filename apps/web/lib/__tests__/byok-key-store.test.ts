@@ -390,8 +390,8 @@ describe.each(BACKENDS)("byok key table (%s)", (kind) => {
     must(await backend.store.keys.saveKey(old));
     must(await backend.store.keys.saveKey(live));
 
-    must(await backend.store.keys.markUsed(old.keyId));
-    must(await backend.store.keys.markUsed(live.keyId));
+    must(await backend.store.keys.markUsed("user-1", old.keyId));
+    must(await backend.store.keys.markUsed("user-1", live.keyId));
 
     const byId = new Map((await rows()).map((r) => [r.key_id, r]));
     expect(byId.get(old.keyId)?.last_used_at).toBeNull();
@@ -406,7 +406,7 @@ describe.each(BACKENDS)("byok key table (%s)", (kind) => {
     must(await backend.store.keys.saveKey(key));
 
     const written = must(
-      await backend.store.keys.replaceEncryptedValue(key.keyId, {
+      await backend.store.keys.replaceEncryptedValue("user-1", key.keyId, {
         ciphertext: "made-up-newer-value",
         secretVersion: 2,
       }),
@@ -416,6 +416,29 @@ describe.each(BACKENDS)("byok key table (%s)", (kind) => {
     expect(await rows()).toMatchObject([
       { ciphertext: "made-up-newer-value", secret_version: 2 },
     ]);
+  });
+
+  it("leaves a row as it was when another user names its key id", async () => {
+    const key = newKey();
+    must(await backend.store.keys.saveKey(key));
+    const stored = () => backend.db.all("SELECT * FROM byok_keys");
+    const before = await stored();
+    const value = { ciphertext: "made-up-newer-value", secretVersion: 2 };
+
+    for (const keyId of [key.keyId, "no-such-key"]) {
+      must(await backend.store.keys.markUsed("user-2", keyId));
+      expect(
+        must(
+          await backend.store.keys.replaceEncryptedValue(
+            "user-2",
+            keyId,
+            value,
+          ),
+        ),
+      ).toBe(false);
+    }
+
+    expect(await stored()).toEqual(before);
   });
 
   it("writes nothing when the row was revoked or replaced after it was read", async () => {
@@ -433,7 +456,7 @@ describe.each(BACKENDS)("byok key table (%s)", (kind) => {
     for (const row of read) {
       expect(
         must(
-          await backend.store.keys.replaceEncryptedValue(row!.keyId, {
+          await backend.store.keys.replaceEncryptedValue("user-1", row!.keyId, {
             ciphertext: "made-up-newer-value",
             secretVersion: 2,
           }),
@@ -504,8 +527,8 @@ describe.each(BACKENDS)("byok key table (%s)", (kind) => {
       await broken.findLiveKey("user-1", "openai"),
       await broken.listLiveKeys("user-1"),
       await broken.listKeys("user-1"),
-      await broken.markUsed(key.keyId),
-      await broken.replaceEncryptedValue(key.keyId, key),
+      await broken.markUsed("user-1", key.keyId),
+      await broken.replaceEncryptedValue("user-1", key.keyId, key),
       await broken.revokeKey("user-1", key.keyId),
     ];
 
