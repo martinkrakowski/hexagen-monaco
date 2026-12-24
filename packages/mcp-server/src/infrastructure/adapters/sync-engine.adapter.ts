@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ArchitectureGraph } from "@hexagen/visualization";
 import type { LinterReport } from "@hexagen/governance";
@@ -14,7 +14,23 @@ import type {
 } from "../../application/ports/out/scaffolding.port.js";
 import { readManifestDocument } from "./manifest-io.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+/** Per output stream. A workspace lint can print more than Node's 1 MiB default. */
+const MAX_LINT_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+/** How much of a failed run's output becomes violations. */
+const MAX_LINT_REPORT_BYTES = 1024 * 1024;
+
+/** The leading whole lines of `text` that fit in the report. */
+function reportedOutput(text: string): { kept: string; leftOut: boolean } {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= MAX_LINT_REPORT_BYTES) {
+    return { kept: text, leftOut: false };
+  }
+  const end = bytes.lastIndexOf("\n", MAX_LINT_REPORT_BYTES);
+  return { kept: bytes.toString("utf8", 0, Math.max(end, 0)), leftOut: true };
+}
 
 function toKebabCase(input: string): string {
   return input
@@ -119,12 +135,23 @@ export class SyncEngineAdapter
     try {
       let valid = true;
       let errors: string[] = [];
+      let leftOut = false;
 
       try {
-        await execAsync("yarn lint:arch", {
-          cwd: this.workspaceRoot,
-          timeout: 30_000,
-        });
+        // The workspace's own `lint:arch` script decides what runs. On Windows
+        // `yarn` is a `.cmd` shim, which only a shell can start; the command
+        // is then this constant, so no outside value reaches the shell.
+        const shell = process.platform === "win32";
+        await execFileAsync(
+          shell ? "yarn lint:arch" : "yarn",
+          shell ? [] : ["lint:arch"],
+          {
+            cwd: this.workspaceRoot,
+            timeout: 30_000,
+            maxBuffer: MAX_LINT_OUTPUT_BYTES,
+            shell,
+          },
+        );
       } catch (error) {
         valid = false;
         const err = error as Error & {
@@ -135,19 +162,27 @@ export class SyncEngineAdapter
           errors = ["yarn executable not found on PATH"];
         } else {
           const message = err.stderr ? String(err.stderr) : err.message;
-          errors = message
+          const output = reportedOutput(message);
+          leftOut = output.leftOut;
+          errors = output.kept
             .split("\n")
             .map((line) => line.trim())
             .filter((line) => line.length > 0);
         }
       }
 
-      const violations = errors.map((message) => ({
+      const violation = (severity: "error" | "warning", message: string) => ({
         ruleId: "arch-lint",
-        severity: "error" as const,
+        severity,
         file: ".architecture/manifest.yaml",
         message,
-      }));
+      });
+      const violations = errors.map((message) => violation("error", message));
+      if (leftOut) {
+        violations.push(
+          violation("warning", "lint:arch output after 1 MiB was left out"),
+        );
+      }
 
       return {
         success: true,
