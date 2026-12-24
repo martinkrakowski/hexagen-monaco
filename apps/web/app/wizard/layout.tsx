@@ -7,13 +7,14 @@ import type { WorkspacePhase } from "../../features/workspace-shell/plan-phase/P
 
 import { ProjectWorkspace } from "../../features/workspace-shell/ProjectWorkspace";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
+import { SharedProjectView } from "../../features/project-sharing/SharedProjectView";
 import { wizardSteps } from "../../features/project-wizard/config";
 import type { ViewMode } from "../../types/view-mode";
 
 import { usePanelToggle } from "../../features/workspace-shell/hooks/usePanelToggle";
 import { useStepNavigation } from "../../features/workspace-shell/hooks/useStepNavigation";
 import { useActiveWorkspace } from "@/contexts/ActiveWorkspaceContext";
-import { useSavedProjects } from "@/hooks/useSavedProjects";
+import { useSavedProjects, type SavedProject } from "@/hooks/useSavedProjects";
 
 /**
  * How the `?project=` id resolved against the saved projects.
@@ -26,7 +27,8 @@ type ProjectResolution = "loading" | "brownfield" | "missing" | "ready";
 
 function useProjectSearchParam(): {
   resolution: ProjectResolution;
-  viewOnly: boolean;
+  /** Set when the project of the address is shared for viewing only. */
+  viewed: SavedProject | null;
 } {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -48,6 +50,8 @@ function useProjectSearchParam(): {
     else if (projectMode(saved) === "brownfield") resolution = "brownfield";
   }
 
+  const viewOnly = projectId !== null && sharedAccess(projectId) === "read";
+
   useEffect(() => {
     if (!projectId) return;
     if (isLoading) return;
@@ -67,7 +71,7 @@ function useProjectSearchParam(): {
       return;
     }
 
-    if (activeWorkspaceRef.current?.projectId === projectId) return;
+    if (viewOnly || activeWorkspaceRef.current?.projectId === projectId) return;
 
     setActiveWorkspace({
       projectId: target.id,
@@ -77,10 +81,9 @@ function useProjectSearchParam(): {
       wizardData: { ...target.formState },
       manifestYaml: target.manifestYaml,
     });
-  }, [projectId, isLoading, projects, setActiveWorkspace, router]);
+  }, [projectId, isLoading, viewOnly, projects, setActiveWorkspace, router]);
 
-  const viewOnly = projectId !== null && sharedAccess(projectId) === "read";
-  return { resolution, viewOnly };
+  return { resolution, viewed: viewOnly && saved ? saved : null };
 }
 
 function WizardLayoutInner({ children }: { children: React.ReactNode }) {
@@ -88,7 +91,7 @@ function WizardLayoutInner({ children }: { children: React.ReactNode }) {
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  const { resolution, viewOnly } = useProjectSearchParam();
+  const { resolution, viewed } = useProjectSearchParam();
 
   const stepParam = /^\d+$/.test(params.step) ? Number(params.step) : NaN;
   const currentStepIndex =
@@ -138,7 +141,17 @@ function WizardLayoutInner({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const workspace = (
+  // A brownfield workbook is redirected above and never gets this far.
+  if (viewed) {
+    return (
+      <SharedProjectView
+        project={viewed}
+        onBack={() => router.push("/projects")}
+      />
+    );
+  }
+
+  return (
     <ErrorBoundary>
       <ProjectWorkspace
         currentStepIndex={currentStepIndex}
@@ -154,19 +167,6 @@ function WizardLayoutInner({ children }: { children: React.ReactNode }) {
         {children}
       </ProjectWorkspace>
     </ErrorBoundary>
-  );
-  if (!viewOnly) return workspace;
-
-  return (
-    <div className="flex h-full flex-col">
-      <p
-        role="status"
-        className="border-b border-border bg-muted px-4 py-2 text-sm text-muted-foreground"
-      >
-        You can view this project. Changes you make here are not saved.
-      </p>
-      <div className="min-h-0 flex-1">{workspace}</div>
-    </div>
   );
 }
 

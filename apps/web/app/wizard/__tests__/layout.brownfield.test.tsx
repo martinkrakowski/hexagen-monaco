@@ -9,6 +9,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 const h = vi.hoisted(() => ({
   replace: vi.fn(),
   setActive: vi.fn(),
+  clear: vi.fn(),
   project: "p1" as string | null,
   projects: [] as Array<Record<string, unknown>>,
   isLoading: false,
@@ -27,6 +28,7 @@ vi.mock("@/contexts/ActiveWorkspaceContext", () => ({
   useActiveWorkspace: () => ({
     activeWorkspace: h.active,
     setActiveWorkspace: h.setActive,
+    clearActiveWorkspace: h.clear,
   }),
 }));
 vi.mock("@/hooks/useSavedProjects", () => ({
@@ -65,6 +67,7 @@ describe("wizard layout — brownfield ids", () => {
   beforeEach(() => {
     h.replace.mockReset();
     h.setActive.mockReset();
+    h.clear.mockReset();
     h.mounted.length = 0;
     h.project = "p1";
     h.isLoading = false;
@@ -113,19 +116,32 @@ describe("wizard layout — brownfield ids", () => {
     assert.ok(h.mounted.includes("ProjectWorkspace"));
   });
 
-  it("says that a project shared for viewing is not saved", () => {
+  it("shows a project shared for viewing without the editor", () => {
     h.project = "g1";
     h.shared = { g1: "read" };
+    h.projects = [
+      { id: "g1", name: "Green", formState: {}, manifestYaml: "system: green" },
+    ];
     render(ui);
-    assert.ok(screen.getByText(/changes you make here are not saved/i));
-    assert.ok(screen.getByText("child"));
+    assert.deepEqual(h.mounted, []);
+    assert.equal(h.setActive.mock.calls.length, 0);
+    assert.equal(h.clear.mock.calls.length, 1);
+    assert.ok(screen.getByRole("heading", { name: "Green" }));
+    assert.ok(screen.getByText("system: green"));
+    assert.ok(screen.getByText(/cannot be changed from here/i));
+    assert.deepEqual(
+      screen.getAllByRole("button").map((button) => button.textContent),
+      ["Back to projects"],
+    );
   });
 
-  it("shows no such notice for a project shared for editing", () => {
+  it("opens the editor for a project shared for editing", async () => {
     h.project = "g1";
     h.shared = { g1: "write" };
     render(ui);
-    assert.equal(screen.queryByText(/are not saved/i), null);
+    await waitFor(() => assert.equal(h.setActive.mock.calls.length, 1));
+    assert.ok(h.mounted.includes("ProjectWorkspace"));
+    assert.equal(screen.queryByText(/cannot be changed/i), null);
   });
 
   it("keeps the existing handling for an unknown id: shell renders, nothing set or redirected", () => {

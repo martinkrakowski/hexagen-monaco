@@ -500,6 +500,11 @@ export class CachedSavedProjectsAdapter implements SavedProjectsPersistencePort 
     return this.tenantIdSource() !== null;
   }
 
+  /** The owner the server last answered for. */
+  currentOwnerId(): string | null {
+    return this.confirmedOwner;
+  }
+
   canDeleteProject(id: string): boolean {
     return isProjectPermissionPort(this.remote)
       ? this.remote.canDeleteProject(id)

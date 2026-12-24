@@ -9,6 +9,7 @@ import { getActiveTenantId } from "../active-tenant";
 import {
   isProjectPermissionPort,
   isProjectSharingPort,
+  isRemoteOwnerPort,
   isUnauthenticatedPersistenceError,
   type ProjectPermissionPort,
   type ProjectSharing,
@@ -53,6 +54,8 @@ interface OwnerRecords {
 }
 
 interface SharedEntry {
+  /** The id the project has at its owner's. */
+  readonly projectId: string;
   readonly access: SharedAccess;
   readonly records: OwnerRecords;
 }
@@ -73,9 +76,33 @@ function explain<T>(
 }
 
 /**
+ * The id a shared project has on this side. A project id is unique only for
+ * one owner, so it is made from both, in the form of the other project ids.
+ */
+async function listedId(ownerId: string, projectId: string): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify([ownerId, projectId]));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `8${hex.slice(13, 16)}`,
+    `8${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join("-");
+}
+
+const withId = (project: SavedProject, id: string): SavedProject => ({
+  ...project,
+  id,
+});
+
+/**
  * Adds the projects shared with the user to their own list, and sends every
- * read and write of those to the owner's address. They are never handed to
- * the wrapped port, so the browser copy holds only the user's own projects.
+ * read and write of those to the owner's address, under the id they have
+ * there. They are never handed to the wrapped port, so the browser copy holds only the user's own projects.
  */
 export class SharedProjectsAdapter
   implements
@@ -118,11 +145,8 @@ export class SharedProjectsAdapter
   async loadProjects(): Promise<Result<SavedProject[], PersistenceError>> {
     const personal = this.tenantIdSource() === null;
     const own = await this.own.loadProjects();
-    if (!own.success) return own;
-    const ownIds = new Set(own.value.map((project) => project.id));
-    for (const id of ownIds) this.shared.delete(id);
-    if (!personal) return own;
-    const shared = await this.loadShared(ownIds);
+    if (!own.success || !personal) return own;
+    const shared = await this.loadShared(own.value);
     return { success: true, value: [...own.value, ...shared] };
   }
 
@@ -135,22 +159,38 @@ export class SharedProjectsAdapter
   }
 
   private async loadShared(
-    ownIds: ReadonlySet<string>,
+    own: readonly SavedProject[],
   ): Promise<SavedProject[]> {
     const granted = await this.grants.listShared();
     if (!granted.success) return [];
+    const ownerId = isRemoteOwnerPort(this.own)
+      ? this.own.currentOwnerId()
+      : null;
+    const ownIds = new Set(own.map((project) => project.id));
     const loaded = await Promise.all(
       granted.value
-        .filter((grant) => !ownIds.has(grant.projectId))
-        .map(async (grant) => {
-          const records = this.recordsFor(grant.ownerId);
-          const project = await records.loadProjectRecord(grant.projectId);
-          if (!project.success) return null;
-          this.shared.set(grant.projectId, { access: grant.role, records });
-          return project.value;
-        }),
+        // A grant on the user's own project is listed once already.
+        .filter(
+          (grant) => grant.ownerId !== ownerId || !ownIds.has(grant.projectId),
+        )
+        .map((grant) => this.loadGranted(grant)),
     );
     return loaded.filter((project) => project !== null);
+  }
+
+  private async loadGranted(
+    grant: SharedProjectGrant,
+  ): Promise<SavedProject | null> {
+    const records = this.recordsFor(grant.ownerId);
+    const project = await records.loadProjectRecord(grant.projectId);
+    if (!project.success) return null;
+    const id = await listedId(grant.ownerId, grant.projectId);
+    this.shared.set(id, {
+      projectId: grant.projectId,
+      access: grant.role,
+      records,
+    });
+    return withId(project.value, id);
   }
 
   saveProjects(
@@ -174,14 +214,35 @@ export class SharedProjectsAdapter
     const entry = this.shared.get(id);
     if (!entry) return this.own.updateProjectRecord(id, updater);
     if (entry.access === "write") {
-      return explain(await entry.records.updateProjectRecord(id, updater));
+      return this.writeShared(id, entry, updater);
     }
     // An updater that changes nothing is a read, which a viewer may do.
-    const current = explain(await entry.records.loadProjectRecord(id));
-    if (!current.success) return current;
-    return updater(current.value) === current.value
-      ? current
+    const stored = explain(
+      await entry.records.loadProjectRecord(entry.projectId),
+    );
+    if (!stored.success) return stored;
+    const current = withId(stored.value, id);
+    return updater(current) === current
+      ? { success: true, value: current }
       : refused(VIEW_ONLY_MESSAGE);
+  }
+
+  private async writeShared(
+    id: string,
+    entry: SharedEntry,
+    updater: (project: SavedProject) => SavedProject,
+  ): Promise<Result<SavedProject, PersistenceError>> {
+    const written = explain(
+      await entry.records.updateProjectRecord(entry.projectId, (stored) => {
+        const current = withId(stored, id);
+        const next = updater(current);
+        // The same reference tells the owner's records to write nothing.
+        return next === current ? stored : withId(next, entry.projectId);
+      }),
+    );
+    return written.success
+      ? { success: true, value: withId(written.value, id) }
+      : written;
   }
 
   async deleteProjectRecord(
