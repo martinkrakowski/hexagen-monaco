@@ -161,4 +161,48 @@ describe("architecture change client", () => {
     assert.equal(fetch.mock.calls[0]![0], "/api/projects/p1/changes/c1/accept");
     assert.equal(fetch.mock.calls[0]![1]!.method, "POST");
   });
+
+  it.each([
+    ["a project with another id", { project: { id: "p2" } }],
+    ["a project without an id", { project: { name: "shop" } }],
+    ["a numeric id", { project: { id: 1 } }],
+    ["a list as the project", { project: [{ id: "p1" }] }],
+    ["no project", {}],
+    ["a null body", null],
+  ])("answers unknown to an accept with %s", async (_, body) => {
+    answer(json(200, body, { ETag: '"rev:4"' }));
+    assert.deepEqual(
+      await decideArchitectureChange(TARGET, "c1", "accept"),
+      failed("unknown"),
+    );
+  });
+
+  it("answers unknown to a __proto__ key that holds the project id", async () => {
+    answer(new Response('{"project":{"__proto__":{"id":"p1"}}}'));
+    assert.deepEqual(
+      await decideArchitectureChange(TARGET, "c1", "undo"),
+      failed("unknown"),
+    );
+  });
+
+  it("answers unknown to a body that is not JSON", async () => {
+    answer(new Response("<html>"));
+    assert.deepEqual(
+      await decideArchitectureChange(TARGET, "c1", "accept"),
+      failed("unknown"),
+    );
+  });
+
+  it.each([
+    ["no ETag", undefined],
+    ["a malformed ETag", { ETag: '"4"' }],
+  ])("answers a null version when there is %s", async (_, headers) => {
+    const project = { id: "p1" };
+    answer(json(200, { project }, headers));
+    assert.deepEqual(await decideArchitectureChange(TARGET, "c1", "accept"), {
+      kind: "done",
+      project,
+      rev: null,
+    });
+  });
 });

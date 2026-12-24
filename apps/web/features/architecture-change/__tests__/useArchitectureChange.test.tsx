@@ -457,16 +457,23 @@ describe("useArchitectureChange: undo and local edits", () => {
     },
   );
 
-  it("does not count a switch of project as an edit", async () => {
-    const view = await proposed();
-    const slow = later();
-    reply(slow.response);
-    const finish = await start(() => view.hook().accept());
-    await view.change({ projectId: "p2", editKey: 7 });
-    await finish(() => slow.send(accepted()));
-    assert.equal(view.writes.apply.mock.calls[0]![0].edited, false);
-    assert.equal(view.writes.apply.mock.calls[0]![0].onScreen, false);
-  });
+  it.each([
+    ["accept", proposed],
+    ["undo", afterAccept],
+  ] as const)(
+    "does not count leaving and returning during %s as an edit",
+    async (action, begin) => {
+      const view = await begin();
+      const slow = later();
+      reply(slow.response);
+      const finish = await start(() => view.hook()[action]());
+      await view.change({ projectId: "p2", editKey: 7 });
+      await view.change({ projectId: "p1", editKey: 0 });
+      await finish(() => slow.send(accepted()));
+      assert.equal(view.writes.apply.mock.calls[0]![0].edited, false);
+      assert.equal(view.writes.apply.mock.calls[0]![0].onScreen, true);
+    },
+  );
 
   it("marks a proposal out of date for an edit made while saving before the request", async () => {
     const saving = later<boolean>();
@@ -576,5 +583,64 @@ describe("useArchitectureChange: switching project", () => {
     await finish(() => slow.send(accepted()));
     assert.equal(view.writes.apply.mock.calls[0]![0].onScreen, false);
     assert.equal(view.hook().state.status, "proposal");
+  });
+});
+
+describe("useArchitectureChange: a decision that may be tried again", () => {
+  const cases = (["accept", "reject"] as const).flatMap((action) =>
+    (
+      [
+        [429, "rate_limited"],
+        [401, "signed_out"],
+      ] as const
+    ).map(([status, code]) => [action, status, code] as const),
+  );
+  const decide = async (
+    action: "accept" | "reject",
+    status: number,
+    code: string,
+    edit: boolean,
+  ) => {
+    const view = await proposed();
+    const slow = later();
+    reply(slow.response);
+    const finish = await start(() => view.hook()[action]());
+    if (edit) await view.change({ editKey: 1 });
+    await finish(() => slow.send(refused(code, status)));
+    return view;
+  };
+  const open = (view: Awaited<ReturnType<typeof mount>>) => {
+    const { state } = view.hook();
+    assert.ok(state.status === "proposal");
+    return state;
+  };
+
+  it.each(cases)(
+    "after %s answers %i (%s), an edit on the way leaves it out of date and accept sends nothing",
+    async (action, status, code) => {
+      const view = await decide(action, status, code, true);
+      assert.equal(open(view).problem, code);
+      assert.equal(open(view).stale, true);
+      assert.equal(open(view).rejecting, false);
+      await act(() => view.hook().accept());
+      assert.equal(sent().length, 2);
+    },
+  );
+
+  it.each(cases)(
+    "after %s answers %i (%s) without an edit, the proposal stays current",
+    async (action, status, code) => {
+      const view = await decide(action, status, code, false);
+      assert.equal(open(view).problem, code);
+      assert.equal(open(view).stale, false);
+    },
+  );
+
+  it("an earlier edit keeps a rejected-again proposal out of date", async () => {
+    const view = await proposed();
+    await view.change({ editKey: 1 });
+    reply(refused("rate_limited", 429));
+    await act(() => view.hook().reject());
+    assert.equal(open(view).stale, true);
   });
 });

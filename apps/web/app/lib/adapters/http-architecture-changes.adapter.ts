@@ -75,7 +75,11 @@ export type ProposeOutcome =
 export type DecisionAction = "accept" | "reject" | "undo";
 
 export type DecisionOutcome =
-  /** `project` is null for a rejection; `rev` is the version from the ETag. */
+  /**
+   * `project` is null for a rejection. `rev` is the version from the ETag, and
+   * null when that is missing or malformed: the page must then read the
+   * project again before it writes.
+   */
   | { kind: "done"; project: SavedProject | null; rev: string | null }
   | { kind: "failed"; code: ArchitectureChangeCode };
 
@@ -217,7 +221,7 @@ export async function decideArchitectureChange(
       return { kind: "done", project: null, rev: null };
     }
     const project = asRecord(body.project);
-    if (typeof project.id !== "string") return failed("unknown");
+    if (project.id !== target.projectId) return failed("unknown");
     const etag = response.headers.get("ETag") ?? "";
     const rev = etag.replace(/^W\//, "").replaceAll('"', "");
     return {
