@@ -467,6 +467,16 @@ describe("generated names at the 63-byte limit", () => {
     expect(enumName(key)).toBe(`holder_${key}_enum`);
   });
 
+  it("keeps the whole name for the TypeScript variable", () => {
+    const key = "k".repeat(62);
+    const document = doc([
+      entity("Holder", { [key]: { type: "enum", enum_values: ["a"] } }),
+    ]);
+    expect(file(document, "schema.ts")).toContain(
+      `export const holderK${key.slice(1)}Enum = pgEnum(`,
+    );
+  });
+
   it("shortens a longer enum type name, each to its own", () => {
     const names = ["k".repeat(52), `${"k".repeat(62)}a`, `${"k".repeat(62)}b`];
     const short = names.map(enumName);
