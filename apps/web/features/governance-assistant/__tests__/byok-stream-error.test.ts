@@ -46,7 +46,7 @@ describe("an error frame in a BYOK stream", () => {
     const state = await chatState(body);
     expect(state.status).toBe("error");
     expect(state.errorMessage).toBe("The model provider reported an error");
-    expect(JSON.stringify(state).length).toBeGreaterThan(0);
+    expect(state.messages).toHaveLength(1);
     expect(JSON.stringify(state)).not.toContain(MARKER);
   });
 });
