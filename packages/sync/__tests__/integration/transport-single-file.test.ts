@@ -562,7 +562,7 @@ describe("one file per transport port and adapter", () => {
     assert.ok(
       warnings.some((w) =>
         /while packages\/billing\/src\/application\/ports\/in\/rest-controller\.in-port\.ts is outside --only/.test(
-          w,
+          w.replaceAll("\\", "/"),
         ),
       ),
       warnings.join("\n"),
