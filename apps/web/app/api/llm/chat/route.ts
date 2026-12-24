@@ -43,30 +43,7 @@ const MAX_CHAT_BODY_BYTES = 2 * 1024 * 1024;
 const FAILED = "The request could not be completed.";
 
 export async function POST(request: NextRequest) {
-  // Parse body early so we can distinguish BYOK vs ENV LLM requests before auth decisions.
-  const read = await readJsonObject(request, MAX_CHAT_BODY_BYTES);
-  if (!read.ok) return read.response;
-  const body = read.body as unknown as ByokChatBody;
-
-  // The stored key is loaded by the server, so the provider alone selects the
-  // own-key path. A `byokCiphertext` still sent by a client is ignored.
-  const isByokRequest = typeof body.byokProvider === "string";
-
   const session = await getServerSession(authOptions);
-
-  // BYOK always requires authentication.
-  // ENV LLM (server-key path) allows unauthenticated access when a web LLM key
-  // (WEB_LLM_API_KEY, falling back to LLM_API_KEY) is configured — the
-  // operator has implicitly opted in by setting the key.
-  if (!session?.user?.sub && (isByokRequest || !resolveWebLlmApiKey())) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const userId =
-    session?.user?.sub ??
-    request.headers.get("x-forwarded-for")?.split(",")[0].trim() ??
-    request.headers.get("x-real-ip") ??
-    "anon";
 
   // Fixed-window limit via the shared limiter, namespaced to "chat" so this
   // budget stays independent of the extract-decisions and mutation limiters
@@ -86,6 +63,29 @@ export async function POST(request: NextRequest) {
       { status: 429 },
     );
   }
+
+  // The body is read only for a caller within the limit.
+  const read = await readJsonObject(request, MAX_CHAT_BODY_BYTES);
+  if (!read.ok) return read.response;
+  const body = read.body as unknown as ByokChatBody;
+
+  // The stored key is loaded by the server, so the provider alone selects the
+  // own-key path. A `byokCiphertext` still sent by a client is ignored.
+  const isByokRequest = typeof body.byokProvider === "string";
+
+  // BYOK always requires authentication.
+  // ENV LLM (server-key path) allows unauthenticated access when a web LLM key
+  // (WEB_LLM_API_KEY, falling back to LLM_API_KEY) is configured — the
+  // operator has implicitly opted in by setting the key.
+  if (!session?.user?.sub && (isByokRequest || !resolveWebLlmApiKey())) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const userId =
+    session?.user?.sub ??
+    request.headers.get("x-forwarded-for")?.split(",")[0].trim() ??
+    request.headers.get("x-real-ip") ??
+    "anon";
 
   if (
     !body.messages ||
