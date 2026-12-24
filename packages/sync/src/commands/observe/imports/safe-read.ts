@@ -155,7 +155,11 @@ export async function safeReadBytes(
   try {
     const noFollow: number | undefined = constants.O_NOFOLLOW;
     if (noFollow !== undefined) {
-      handle = await fs.open(abs, constants.O_RDONLY | noFollow);
+      // O_NONBLOCK: a FIFO with no writer is refused below, not waited for.
+      handle = await fs.open(
+        abs,
+        constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0),
+      );
     } else {
       if ((await fs.lstat(abs)).isSymbolicLink()) {
         return { ok: false, why: "unreadable" };

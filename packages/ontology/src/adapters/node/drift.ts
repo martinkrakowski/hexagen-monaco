@@ -56,8 +56,18 @@ import { createPostgresTargetEmitter } from "../../core/PostgresTargetEmitter.js
 /** Chunk size for bounded reads from a pinned descriptor. */
 const READ_CHUNK_BYTES = 64 * 1024;
 
+/**
+ * Most bytes a generated file on disk may have to be compared: far above any
+ * output of a source within MAX_ONTOLOGY_SOURCE_BYTES, and the same limit
+ * `hexagen ontology generate` has for the files it replaces.
+ */
+const MAX_ONTOLOGY_OUTPUT_BYTES = 64 * 1024 * 1024;
+
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
+// Opening a FIFO with no writer would otherwise wait for one; the `isFile`
+// check after the open then refuses it.
+const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
 
 /** Typed refusal for a failed `open`, mapped from the errno code. */
 function openError(
@@ -78,6 +88,17 @@ function openError(
     "HOSTILE_INPUT",
     field,
     `${field} could not be opened (refusing symlinks and unreadable paths): ${detail}`,
+  );
+}
+
+/** Typed refusal for a generated file above MAX_ONTOLOGY_OUTPUT_BYTES. */
+function outputTooLarge(field: string): Result<never, OntologyCodecError> {
+  return err(
+    new OntologyCodecError(
+      "BOUNDS_EXCEEDED",
+      field,
+      `on-disk target is larger than ${MAX_ONTOLOGY_OUTPUT_BYTES} bytes, the most this check reads`,
+    ),
   );
 }
 
@@ -118,7 +139,10 @@ async function readOntologySourcePinned(
 ): Promise<Result<string, OntologyCodecError>> {
   let handle: FileHandle;
   try {
-    handle = await open(ontologyPath, constants.O_RDONLY | O_NOFOLLOW);
+    handle = await open(
+      ontologyPath,
+      constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK,
+    );
   } catch (cause) {
     return err(openError(cause, "ontologyPath", "MALFORMED_ONTOLOGY"));
   }
@@ -232,7 +256,7 @@ function readTargetFilePinned(
   const targetPath = nodePath.join(cumulative, segments[segments.length - 1]);
   let fd: number;
   try {
-    fd = openSync(targetPath, constants.O_RDONLY | O_NOFOLLOW);
+    fd = openSync(targetPath, constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") {
       return ok({ exists: false });
@@ -251,6 +275,9 @@ function readTargetFilePinned(
         relativePath,
         "on-disk target is not a regular file (refusing directories, devices, and FIFOs)",
       );
+    }
+    if (targetStat.size > MAX_ONTOLOGY_OUTPUT_BYTES) {
+      return outputTooLarge(relativePath);
     }
     let resolvedReal: string;
     try {
@@ -304,6 +331,9 @@ function readTargetFilePinned(
         if (bytesRead === 0) break;
         parts.push(chunk.subarray(0, bytesRead));
         offset += bytesRead;
+        if (offset > MAX_ONTOLOGY_OUTPUT_BYTES) {
+          return outputTooLarge(relativePath);
+        }
       }
       // Strict UTF-8 decoding: lossy `Buffer.toString("utf8")` maps invalid
       // bytes to the same U+FFFD as valid emitted content containing that
@@ -311,9 +341,11 @@ function readTargetFilePinned(
       // input fails closed instead of ever reading as "converged".
       let content: string;
       try {
-        content = new TextDecoder("utf8", { fatal: true }).decode(
-          Buffer.concat(parts),
-        );
+        content = new TextDecoder("utf8", {
+          fatal: true,
+          // A byte order mark is a difference: `generate` refuses such a file.
+          ignoreBOM: true,
+        }).decode(Buffer.concat(parts));
       } catch {
         return hostile(
           relativePath,

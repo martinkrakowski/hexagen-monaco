@@ -3,6 +3,7 @@ import type {
   ProtectedRootFile,
   SyncRunSummary,
 } from "../../results.js";
+import type { OntologyCheck } from "./ontology-check.js";
 
 /**
  * Schema version of the machine-readable line `hexagen sync --check --json`
@@ -15,8 +16,8 @@ export const SYNC_CHECK_JSON_SCHEMA_VERSION = 1;
 export type SyncCheckStatus = "converged" | "drift" | "could-not-run";
 
 /**
- * The one JSON line `hexagen sync --check --json` writes to stdout. Eleven
- * keys, `protectedRoot` last, documented in this order; `pending`, `errors`,
+ * The one JSON line `hexagen sync --check --json` writes to stdout. Twelve
+ * keys, `ontology` last, documented in this order; `pending`, `errors`,
  * `manifestMissing`, `timingsMs`, `files` and `protectedRoot` are `null` only
  * on the fatal path, where no summary exists to report. On the non-fatal paths `files`
  * is an array (empty when converged), sorted and workspace-relative.
@@ -59,11 +60,19 @@ export interface SyncCheckJson {
    * `sync` would change.
    */
   protectedRoot: ProtectedRootFile[] | null;
+  /**
+   * The generated ontology files against their source, or `null` when the
+   * manifest has no `ontology` key or the run ended before the check. Never
+   * counted in `pending` or `files`: `sync` does not write these files.
+   */
+  ontology: OntologyCheck | null;
 }
 
 export interface SyncCheckJsonOptions {
   /** `--check-root`: a differing protected root file is `drift`. */
   checkRoot?: boolean;
+  /** Result of the ontology check; absent or `null` when there is none. */
+  ontology?: OntologyCheck | null;
 }
 
 /**
@@ -76,9 +85,11 @@ export interface SyncCheckJsonOptions {
  *    `null`, `reason` = the error message (or "sync produced no summary");
  * 2. `manifestMissing` → `could-not-run`, `reason` "manifest not found";
  * 3. `errors > 0` → `could-not-run`, `reason` "<n> generator failure(s)";
- * 4. `totalOps > 0`, or `checkRoot` and a differing protected root file →
- *    `drift`;
- * 5. otherwise → `converged`.
+ * 4. an ontology check that could not run → `could-not-run`, `reason`
+ *    "ontology: <why>";
+ * 5. `totalOps > 0`, or `checkRoot` and a differing protected root file, or
+ *    ontology drift → `drift`;
+ * 6. otherwise → `converged`.
  *
  * `exitCode` is the process exit code: `0` only for `converged`, `1`
  * otherwise. The exit-code decision stays in cli.ts (A1 doctrine); this pure
@@ -102,6 +113,7 @@ export function buildSyncCheckJson(
       timingsMs: null,
       files: null,
       protectedRoot: null,
+      ontology: null,
     };
   }
 
@@ -117,6 +129,7 @@ export function buildSyncCheckJson(
   };
 
   const protectedRoot = summary.protectedRoot ?? [];
+  const ontology = options.ontology ?? null;
 
   if (summary.manifestMissing) {
     return {
@@ -131,6 +144,7 @@ export function buildSyncCheckJson(
       timingsMs,
       files: summary.files ?? [],
       protectedRoot,
+      ontology,
     };
   }
 
@@ -147,11 +161,29 @@ export function buildSyncCheckJson(
       timingsMs,
       files: summary.files ?? [],
       protectedRoot,
+      ontology,
+    };
+  }
+
+  if (ontology?.status === "could-not-run") {
+    return {
+      schemaVersion: SYNC_CHECK_JSON_SCHEMA_VERSION,
+      command: "sync --check",
+      status: "could-not-run",
+      exitCode: 1,
+      pending,
+      errors: summary.errors,
+      manifestMissing: false,
+      reason: `ontology: ${ontology.reason}`,
+      timingsMs,
+      files: summary.files ?? [],
+      protectedRoot,
+      ontology,
     };
   }
 
   const rootDrift = options.checkRoot === true && protectedRoot.length > 0;
-  if (summary.totalOps > 0 || rootDrift) {
+  if (summary.totalOps > 0 || rootDrift || ontology?.status === "drift") {
     return {
       schemaVersion: SYNC_CHECK_JSON_SCHEMA_VERSION,
       command: "sync --check",
@@ -164,6 +196,7 @@ export function buildSyncCheckJson(
       timingsMs,
       files: summary.files ?? [],
       protectedRoot,
+      ontology,
     };
   }
 
@@ -179,5 +212,6 @@ export function buildSyncCheckJson(
     timingsMs,
     files: summary.files ?? [],
     protectedRoot,
+    ontology,
   };
 }
