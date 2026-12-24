@@ -1,7 +1,7 @@
 // `hexagen ontology plan`: what changes between an older version of the
 // ontology and the one in the working tree. The change itself comes from the
 // ontology package; this reads the two versions and prints the answer. It
-// writes nothing to the project and connects to no database.
+// changes nothing in the project and connects to no database.
 
 import path from "node:path";
 import { safeReadBytes } from "../observe/imports/safe-read.js";
@@ -66,6 +66,8 @@ const stop = (exitCode: 1 | 2, message: string): OntologyPlanOutcome => ({
   err: [printable(message)],
 });
 
+const BY_HAND = `"A change that a push refuses is made by hand" in the README of the sync package`;
+
 type Link = OntologyFileChange["links"][number];
 type LinkColumns = Pick<
   Link,
@@ -125,6 +127,76 @@ function keptLines(change: OntologyFileChange): string[] {
             : []),
         ];
   });
+}
+
+/** Whether a removed link had this column. */
+const removedColumn = (
+  change: OntologyFileChange,
+  tableId: string,
+  column: string,
+): boolean =>
+  change.links.some(
+    (link) =>
+      link.kind === "removed" &&
+      link.tableId === tableId &&
+      link.columns.includes(column),
+  );
+
+/**
+ * What `ontology push` stops at although nothing is lost: what it never runs,
+ * and what may fail on the rows a table already has.
+ */
+function pushNotes(change: OntologyFileChange): {
+  never: string[];
+  onRows: string[];
+} {
+  const never: string[] = [];
+  const onRows: string[] = [];
+  for (const { kind, tableId, field, entity } of change.changes) {
+    if (kind === "add_enum_value") {
+      never.push(`a new enum value in ${tableId}.${field}`);
+    }
+    // Under the name of a removed link's column it is no new column.
+    if (kind === "add_field" && !removedColumn(change, tableId, field!)) {
+      onRows.push(`new column ${tableId}.${field}`);
+    }
+    if (
+      kind === "add_link" &&
+      change.links.find((l) => l.link === entity)!.onExistingTable
+    ) {
+      onRows.push(`new link ${entity}`);
+    }
+  }
+  for (const item of change.kept) {
+    if (item.kind !== "renamed_link") {
+      const { link } = item;
+      if (item.kind === "property_to_link") {
+        onRows.push(`the keys of link ${link.link}`);
+        // A one-to-one link also fails on two rows with one target.
+        if (link.uniqueIndex) {
+          onRows.push(`new unique index ${link.uniqueIndex}`);
+        }
+      } else never.push(`the removal of link ${link.link}`);
+      continue;
+    }
+    const [old, now] = [item.from.uniqueIndex, item.to.uniqueIndex];
+    if (old === now) continue;
+    if (old) never.push(`the removal of unique index ${old}`);
+    if (now) onRows.push(`new unique index ${now}`);
+  }
+  for (const { tableId, replaced } of change.identityKeys) {
+    if (replaced) never.push(`the changed identity keys of ${tableId}`);
+    else onRows.push(`new identity keys of ${tableId}`);
+  }
+  const line = (start: string, items: string[]) =>
+    items.length > 0 ? [`${start} ${items.join(", ")}; see ${BY_HAND}.`] : [];
+  return {
+    never: line("`hexagen ontology push` does not run", never),
+    onRows: line(
+      "Where a table already has rows, `hexagen ontology push` can stop at",
+      onRows,
+    ),
+  };
 }
 
 /** The readable form of a change. */
@@ -205,10 +277,102 @@ function render(change: OntologyFileChange, refused: boolean): string[] {
     change.changes.some((item) => item.kind === "add_link") ||
     change.kept.some((item) => item.kind === "property_to_link");
   if (addsLink) out.push(LINK_LOCKS);
+  const { never, onRows } = pushNotes(change);
+  out.push(...never, ...onRows);
   if (!refused && (tables.length > 0 || files.length > 0)) {
     out.push(APPLY_POLICIES);
   }
   return out;
+}
+
+/** Why a change that loses data is refused, and what `push` does with it. */
+function refusal(change: OntologyFileChange, lost: string[]): string {
+  const dropped: string[] = [];
+  const retyped: string[] = [];
+  const left: string[] = [];
+  for (const item of change.changes) {
+    const link = change.links.find((l) => l.link === item.entity);
+    if (item.kind === "drop_entity") left.push(item.tableId);
+    if (item.kind === "drop_link" && link !== undefined) {
+      if (link.tableGoes) left.push(link.tableId);
+      else {
+        for (const column of link.columns) {
+          // A property that takes the column's place has another type.
+          const taken = change.changes.some(
+            (c) =>
+              c.kind === "add_field" &&
+              c.tableId === link.tableId &&
+              c.field === column,
+          );
+          (taken ? retyped : dropped).push(`${link.tableId}.${column}`);
+        }
+      }
+    }
+    if (item.kind === "drop_field") {
+      const column = `${item.tableId}.${item.field}`;
+      // A link that takes the column's place has another type.
+      const taken = change.links.some(
+        (l) =>
+          l.kind === "added" &&
+          l.tableId === item.tableId &&
+          l.columns.includes(item.field!),
+      );
+      (taken ? retyped : dropped).push(column);
+    }
+  }
+  // What a renamed link, or a swap of a property and a link, leaves in place.
+  const kept = change.kept.map((item) => {
+    if (item.kind !== "renamed_link") {
+      return `${item.link.tableId}.${item.column}`;
+    }
+    const { tableId, columns } = item.to;
+    return columns.length > 2 ? tableId : `${tableId}.${columns[0]}`;
+  });
+  const renamed = change.changes.some(
+    (item) =>
+      item.kind === "drop_field" &&
+      change.changes.some(
+        (c) => c.kind === "add_field" && c.tableId === item.tableId,
+      ),
+  );
+  const does = [
+    ...(dropped.length > 0
+      ? [`refuses a dropped column (${dropped.join(", ")})`]
+      : []),
+    ...(retyped.length > 0
+      ? [`refuses a change of a column's type (${retyped.join(", ")})`]
+      : []),
+    ...(left.length > 0
+      ? [
+          `leaves a removed table (${[...new Set(left)].join(", ")}) with its rows and policies`,
+        ]
+      : []),
+  ];
+  const enums = change.removedTableEnums;
+  const fresh = change.changes.some((item) => item.kind === "add_entity");
+  return [
+    `refused: the change drops or can lose data: ${lost.join(", ")}.`,
+    ...(does.length > 0
+      ? [`\`hexagen ontology push\` ${does.join(" and ")}.`]
+      : []),
+    ...(kept.length > 0
+      ? [`\`hexagen ontology push\` keeps the values of ${kept.join(", ")}.`]
+      : []),
+    ...(renamed
+      ? ["If this is a rename, rename the column; its values stay."]
+      : []),
+    ...(enums.length > 0
+      ? [
+          `It refuses the whole plan while the enum type of a removed table is there (${enums.join(", ")}).`,
+        ]
+      : []),
+    ...(left.length > 0 && fresh
+      ? [
+          "A table added by this change, also for a renamed entity, starts empty.",
+        ]
+      : []),
+    "See the README.",
+  ].join(" ");
 }
 
 /** The text of an older copy of the source: a regular file, not a link. */
@@ -297,20 +461,17 @@ export async function runOntologyPlan(
     const lost = change.report.consequences
       .filter((item) => item.kind === "new_destructive_migration")
       .map((item) => item.subject);
+    const json = options.json === true;
+    // The text output says it on stdout; JSON has no field for it.
+    const told = json ? pushNotes(change).never : [];
     return {
       exitCode: lost.length > 0 ? 1 : 0,
-      out:
-        options.json === true
-          ? [compact(change.json)]
-          : render(change, lost.length > 0).map(printable),
-      err:
-        lost.length > 0
-          ? [
-              printable(
-                `refused: the change drops or can lose data: ${lost.join(", ")}.`,
-              ),
-            ]
-          : [],
+      out: json
+        ? [compact(change.json)]
+        : render(change, lost.length > 0).map(printable),
+      err: [...(lost.length > 0 ? [refusal(change, lost)] : []), ...told].map(
+        printable,
+      ),
     };
   } catch (error) {
     return stop(

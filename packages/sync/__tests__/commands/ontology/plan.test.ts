@@ -278,6 +278,79 @@ describe("hexagen ontology plan", () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  const state = (values: string): string =>
+    ontology({
+      customer: `      state: { type: enum, enum_values: ${values} }\n`,
+    });
+  const keyed = (keys: string, properties = "email"): string =>
+    ontology({
+      customer: `      ${properties}: { type: string }\n`,
+    }).replace("identity_keys: []", `identity_keys: ${keys}`);
+  const PUSH = "`hexagen ontology push`";
+  const BY_HAND = "A change that a push refuses is made by hand";
+  const RLS = "Run rls.sql";
+
+  it.each([
+    [
+      "an added enum value",
+      state("[a]"),
+      state("[a, b]"),
+      `${PUSH} does not run a new enum value in customer.state`,
+    ],
+    [
+      "changed identity keys",
+      keyed("[email]"),
+      keyed("[id, email]"),
+      `${PUSH} does not run the changed identity keys of customer`,
+    ],
+  ])("%s is named as one push does not run", async (_n, old, now, line) => {
+    await versions(old, now);
+    const { exitCode, out } = await plan();
+    expect(exitCode).toBe(0);
+    const said = out.filter((text) => text.includes(line));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(BY_HAND);
+    expect(out.join("\n")).toContain(RLS);
+  });
+
+  it.each([
+    [
+      "a new column",
+      ontology({ customer: "" }),
+      ontology(),
+      "new column customer.email",
+    ],
+    [
+      "a new link",
+      ontology(),
+      ontology({ links: link("billedTo", "many_to_one") }),
+      "new link billedTo",
+    ],
+    [
+      "new identity keys",
+      ontology(),
+      keyed("[email]"),
+      "new identity keys of customer",
+    ],
+  ])("%s says where push stops on rows", async (_n, old, now, what) => {
+    await versions(old, now);
+    const text = (await plan()).out.join("\n");
+    expect(text).toContain(
+      `Where a table already has rows, ${PUSH} can stop at ${what}`,
+    );
+    expect(text).not.toContain("does not run");
+  });
+
+  it("a change that push runs has no line about push", async () => {
+    await versions(
+      ontology(),
+      ontology().replace("    owner: [general]\n", "$&    admin: [general]\n"),
+    );
+    const text = (await plan()).out.join("\n");
+    expect(text).toContain(RLS);
+    expect(text).not.toContain(PUSH);
+  });
+
   it.each([
     [
       "a number id",
@@ -569,6 +642,11 @@ bounded_contexts:
     expect(result.err[0]).toContain("is not a regular file");
   });
 
+  const INVOICE = entity(
+    "Invoice",
+    "intake",
+    "      total: { type: number }\n",
+  );
   /** Both entities have `id` as identity key, as a one-to-one link needs. */
   const keyedBoth = (links: string): string =>
     ontology({ links }).replaceAll("identity_keys: []", "identity_keys: [id]");
@@ -597,6 +675,7 @@ bounded_contexts:
       [
         "rename link billedTo -> paidBy: table invoice; the migration SQL drops and adds its columns",
         "add unique index ",
+        "can stop at new unique index ",
       ],
       ["(destructive)", "drop column", "does not run", "no database change"],
     ],
@@ -604,7 +683,7 @@ bounded_contexts:
       "a renamed one-to-one link that becomes many-to-one",
       keyedBoth(link("billedTo", "one_to_one")),
       keyedBoth(link("paidBy", "many_to_one")),
-      ["drop unique index "],
+      ["drop unique index ", "does not run the removal of unique index "],
       ["(destructive)", "drop column", "no database change"],
     ],
     [
@@ -614,9 +693,10 @@ bounded_contexts:
       [
         "column invoice.customer_id becomes link billedTo; the migration SQL drops and adds it",
         "add column invoice.customer_id_ref",
+        "can stop at the keys of link billedTo",
         "ACCESS EXCLUSIVE",
       ],
-      ["drop column", "does not run", "new link", "(destructive)", "No change"],
+      ["(destructive)", "drop column", "does not run", "new link", "No change"],
     ],
     [
       "a link that becomes a property",
@@ -624,8 +704,21 @@ bounded_contexts:
       invoiceWith(ref),
       [
         "column invoice.customer_id becomes a property, link billedTo goes; the migration SQL drops and adds it",
+        "does not run the removal of link billedTo",
       ],
       ["(destructive)", "add column", "can stop at", "No change"],
+    ],
+    [
+      "a property that becomes a one-to-one link",
+      invoiceWith(ref).replaceAll("identity_keys: []", "identity_keys: [id]"),
+      keyedBoth(link("billedTo", "one_to_one")),
+      [
+        "column invoice.customer_id becomes link billedTo; the migration SQL drops and adds it",
+        "unique index ",
+        "can stop at the keys of link billedTo, new unique index ",
+        "ACCESS EXCLUSIVE",
+      ],
+      ["(destructive)", "drop column", "does not run", "No change"],
     ],
   ])(
     "%s says what the migration SQL drops",
@@ -634,11 +727,127 @@ bounded_contexts:
       const { exitCode, out, err } = await plan();
       expect(exitCode).toBe(1);
       expect(err[0]).toContain("the change drops or can lose data: drop_");
+      expect(err[0]).toContain(
+        "`hexagen ontology push` keeps the values of invoice.customer_id.",
+      );
+      expect(err[0]).not.toContain("push` .");
       const text = out.join("\n");
       for (const part of present) expect(text).toContain(part);
       for (const part of absent) expect(text).not.toContain(part);
     },
   );
+
+  const DROPPED = "`hexagen ontology push` refuses a dropped column";
+  const LEFT = "`hexagen ontology push` leaves a removed table";
+
+  it.each([
+    [
+      "a removed entity",
+      ontology(),
+      ontology().replace(INVOICE, ""),
+      `${LEFT} (invoice) with its rows and policies.`,
+      ["starts empty", "refuses"],
+    ],
+    [
+      "a renamed entity",
+      ontology(),
+      ontology().replace("name: Invoice", "name: Bill"),
+      `${LEFT} (invoice) with its rows and policies.`,
+      ["refuses"],
+    ],
+    [
+      "a removed many-to-many link",
+      ontology({ links: link("billedTo", "many_to_many") }),
+      ontology(),
+      `${LEFT} (invoice_customer) with its rows and policies.`,
+      ["refuses"],
+    ],
+    [
+      "a removed link",
+      ontology({ links: billed }),
+      ontology(),
+      `${DROPPED} (invoice.customer_id, invoice.customer_id_ref).`,
+      ["removed table"],
+    ],
+    [
+      "a property that becomes a link of another type",
+      invoiceWith("      customer_id: { type: string }\n"),
+      ontology({ links: billed }),
+      "refuses a change of a column's type (invoice.customer_id).",
+      ["dropped column", "rename"],
+    ],
+    [
+      "a link that becomes a property of another type",
+      ontology({ links: billed }),
+      invoiceWith("      customer_id: { type: string }\n"),
+      `${DROPPED} (invoice.customer_id_ref) and refuses a change of a column's type (invoice.customer_id).`,
+      ["rename"],
+    ],
+    [
+      "a renamed property",
+      ontology(),
+      ontology().replace("email: {", "mail: {"),
+      `${DROPPED} (customer.email). If this is a rename, rename the column; its values stay.`,
+      ["removed table"],
+    ],
+    [
+      "a removed entity that holds a link",
+      ontology({ links: billed }),
+      ontology().replace(INVOICE, ""),
+      `${LEFT} (invoice) with its rows and policies.`,
+      ["refuses", "(invoice, invoice)"],
+    ],
+  ])("%s is refused with what push does", async (name, old, now, line, not) => {
+    await versions(old, now);
+    const { exitCode, out, err } = await plan();
+    expect(exitCode).toBe(1);
+    expect(err).toHaveLength(1);
+    expect(err[0]).toContain(line);
+    expect(err[0]).not.toContain("does not run it");
+    for (const part of not) expect(err[0]).not.toContain(part);
+    expect(out.join("\n")).not.toContain("Run rls.sql");
+    expect(out.join("\n")).not.toContain("new column invoice.customer_id");
+    if (name === "a renamed entity") {
+      expect(err[0]).toContain("starts empty");
+    }
+    if (name.startsWith("a re") && name.includes("entity")) {
+      expect(out.join("\n")).toContain("drop table invoice (destructive)");
+    }
+  });
+
+  it("a renamed junction link says that push keeps its table", async () => {
+    await versions(
+      ontology({ links: link("billedTo", "many_to_many") }),
+      ontology({ links: link("paidBy", "many_to_many") }),
+    );
+    const { err } = await plan();
+    expect(err[0]).toContain(
+      "push` keeps the values of invoice_customer. See the README.",
+    );
+  });
+
+  it("a removed entity with an enum property says that push refuses", async () => {
+    const stated = ontology().replace(
+      "      total: { type: number }\n",
+      "      state: { type: enum, enum_values: [open] }\n",
+    );
+    await versions(
+      stated,
+      stated.replace(
+        entity(
+          "Invoice",
+          "intake",
+          "      state: { type: enum, enum_values: [open] }\n",
+        ),
+        "",
+      ),
+    );
+    const { exitCode, err } = await plan();
+    expect(exitCode).toBe(1);
+    expect(err[0]).toContain(
+      "refuses the whole plan while the enum type of a removed table is there (invoice.state)",
+    );
+  });
 
   it("a name cannot colour, reorder or forge a line", async () => {
     const group = '"x\\u001b[31m\\u009b2J\\u202e\\r\\ny"';
@@ -679,6 +888,46 @@ bounded_contexts:
     const text = (await plan()).out.join("\n");
     expect(text).toContain("No longer certified:");
     expect(text).not.toContain("Run rls.sql");
+  });
+
+  it("--json says on stderr what push does not run", async () => {
+    await versions(state("[a]"), state("[a, b]"));
+    const { exitCode, out, err } = await plan({ fromRef: "HEAD", json: true });
+    expect(exitCode).toBe(0);
+    expect(out).toHaveLength(1);
+    expect(out[0]).not.toContain("\n");
+    expect(err).toHaveLength(1);
+    expect(err[0]).toContain(`${PUSH} does not run a new enum value`);
+  });
+
+  it("--json leaves what push can stop at out of stderr", async () => {
+    await versions(
+      ontology({ customer: "      state: { type: enum, enum_values: [a] }\n" }),
+      ontology({
+        customer:
+          "      state: { type: enum, enum_values: [a, b] }\n      email: { type: string }\n",
+      }),
+    );
+    expect((await plan()).out.join("\n")).toContain("can stop at");
+    const { err } = await plan({ fromRef: "HEAD", json: true });
+    expect(err).toHaveLength(1);
+    expect(err[0]).toContain("does not run a new enum value");
+    expect(err[0]).not.toContain("can stop at");
+  });
+
+  it("a new link on a new table is not one push can stop at", async () => {
+    const invoice = entity(
+      "Invoice",
+      "intake",
+      "      total: { type: number }\n",
+    );
+    await versions(
+      ontology().replace(invoice, ""),
+      ontology({ links: link("billedTo", "many_to_one") }),
+    );
+    const text = (await plan()).out.join("\n");
+    expect(text).toContain("add link billedTo");
+    expect(text).not.toContain("can stop at");
   });
 
   /** A repository with a clean project at its top and a loss in a folder. */

@@ -157,7 +157,7 @@ npx hexagen ontology plan --from-file old.yaml --json
 `plan` compares the ontology source in your working tree with an older version
 and lists the tables, columns, links and keys, access rules, agent tools,
 actions and certified elements that the change touches, and which of the files
-that `generate` writes differ. It writes nothing in the project, writes no
+that `generate` writes differ. It changes nothing in the project, writes no
 migration SQL and never connects to a database.
 
 - Give exactly one of `--from-ref` and `--from-file`.
@@ -177,12 +177,17 @@ migration SQL and never connects to a database.
 - A removed and an added link with the same table, columns and targets are
   listed as a rename, and a property and a link that use one column of one type
   as one column. The engine's migration SQL drops and adds that column, or the
-  junction table, so both count as data loss.
+  junction table, so both count as data loss. `ontology push` keeps the values.
+- The output names what `ontology push` does not run although nothing is lost,
+  such as a new enum value or changed identity keys, and where it can stop on a
+  table with rows. With `--json` the first is one line on stderr.
 - `--json` prints the change plan as one line (`schema_version` `"1.0"`):
   `status`, `artefacts`, `rls_policies`, `mcp_tools`, `kinetic_actions`,
   `certified_elements` and `consequences`. It has no list of columns or keys.
   Its `artefacts` also count agent tool files and a migration file, which
-  `generate` does not write.
+  `generate` does not write. After a renamed link or a new spelling of a name,
+  `--json` can list a policy that both versions define alike as removed and
+  added.
 - Exit codes: `0` done, also when there are changes; `1` refused: the change
   drops or can lose data (the plan is still printed), or the comparison refuses
   it, such as a change of a property's type (nothing is printed on stdout);
@@ -250,7 +255,8 @@ failure leaves the database as it was.
 - Exit codes: `0` done or planned, `1` refused or rolled back, `2` could not
   start or connect.
 
-A change that a push refuses is made by hand, then pushed again:
+A change that a push refuses is made by hand, then pushed again. Never add
+`CASCADE` to a statement here: it also removes what depends on the object.
 
 - A renamed property:
   `ALTER TABLE "<table>" RENAME COLUMN "<old>" TO "<new>";`, and for an enum
@@ -259,6 +265,28 @@ A change that a push refuses is made by hand, then pushed again:
   `ALTER TABLE "<table>" DROP COLUMN "<column>";`. For an enum property the next
   push then refuses a `DROP TYPE`: run that statement as it prints it, and push
   again.
+- A removed link, whose values are lost: run the statements the refusal prints.
+- A removed link or property together with another column added on the same
+  table, where the new column is **not** the old one under a new name: if the
+  refusal asks about a rename and prints no statement, make the removal first
+  and push, then make the addition. Follow the entry here for each. The removed
+  values are lost, so copy what you still need first.
+- A link that becomes a property: run only the statements the refusal prints,
+  the two `DROP CONSTRAINT`, `DROP COLUMN "<column>_ref"` and, for a one-to-one
+  link, the `DROP INDEX`. Do not drop the link column itself: it holds the
+  values.
+- A link that becomes a property of another type: the refusal also prints an
+  `ALTER COLUMN ... SET DATA TYPE` line. Run it after the `DROP COLUMN` of the
+  `_ref` column; PostgreSQL refuses it while that column is there.
+- A property that becomes a link of another type: PostgreSQL refuses the printed
+  `ALTER COLUMN` line for a `text` column that is to be `uuid`. Add
+  `USING "<column>"::uuid` to it. Each value has to be the id of a row of the
+  target.
+- A one-to-one link that becomes many-to-one under a new name: run the
+  `DROP INDEX` the refusal prints.
+- A push that fails at a key or a unique index has found rows without a target,
+  or rows that share a target or identity keys. Correct them as a role that sees
+  every row (a superuser or `BYPASSRLS`), then push again.
 - A new enum value: run the `ALTER TYPE ... ADD VALUE` line exactly as the
   refusal prints it, with its `BEFORE`; the place cannot be changed later.
 - Changed identity keys: `DROP INDEX "<old index>";`, which the refusal names.
@@ -271,7 +299,14 @@ A change that a push refuses is made by hand, then pushed again:
   add its rows, and only then add the link.
 - An enum type of your own in `public`:
   `ALTER TYPE "<type>" SET SCHEMA <another schema>;`
-- A renamed entity: no short route is known.
+- A removed entity with an enum property, or a renamed one: move each of its
+  enum types away, then push again:
+  `CREATE SCHEMA IF NOT EXISTS old;`
+  `ALTER TYPE "<table>_<property>_enum" SET SCHEMA old;`
+  The old table keeps its rows. Do not run a printed `DROP TYPE`: it fails while
+  the table uses the type.
+- A renamed entity: its rows do not move to the new table; no short route is
+  known.
 
 Apply the schema with `hexagen ontology push --apply`, after every change of the
 ontology, also one that changes only a role. Do not run a plain
