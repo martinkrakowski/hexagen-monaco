@@ -22,9 +22,18 @@ vi.mock(
 );
 const scanZip = vi.hoisted(() => vi.fn());
 
-vi.mock("@/lib/project-scan/cli-hexagen-scan.adapter", () => ({
-  CliHexagenScanAdapter: {
-    fromMonorepoRoot: () => ({ scanZip }),
+// The route asks the runner; `scanZip` keeps the shape these tests assert on.
+vi.mock("@/lib/project-scan/local-scan-runner.adapter", () => ({
+  LocalScanRunner: {
+    fromMonorepoRoot: () => ({
+      run: ({
+        source,
+        projectName,
+      }: {
+        source: { bytes: Buffer };
+        projectName: string;
+      }) => scanZip({ zip: source.bytes, projectName }),
+    }),
   },
 }));
 

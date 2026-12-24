@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 import { ProxyRequestUseCase } from "../../../src/application/use-cases/proxy-request.use-case.js";
 import { StubEncryptionAdapter } from "../../doubles/stub-encryption.adapter.js";
 import { StubProviderProxyAdapter } from "../../doubles/stub-provider-proxy.adapter.js";
@@ -537,5 +537,28 @@ describe("ProxyRequestUseCase", () => {
       JSON.stringify(events),
       /sk-|STUB_ENCRYPTED|some-ciphertext/,
     );
+  });
+
+  it("names the signed-in user when it notes a use and re-encrypts", async () => {
+    for (const method of ["execute", "streamExecute"] as const) {
+      const keyStore = new StubKeyStoreAdapter();
+      await keyStore.saveKey(storedKey({ userId: "user-7" }));
+      const used = vi.spyOn(keyStore, "markUsed");
+      const replaced = vi.spyOn(keyStore, "replaceEncryptedValue");
+      const encryption = new StubEncryptionAdapter({ activeVersion: 2 });
+      const { useCase } = await setupProxyDeps({ keyStore, encryption });
+
+      await useCase[method]({
+        provider: "openai",
+        payload: {},
+        userId: "user-7",
+      });
+
+      assert.deepStrictEqual(used.mock.calls, [["user-7", "key-1"]]);
+      assert.deepStrictEqual(
+        replaced.mock.calls.map(([userId, keyId]) => [userId, keyId]),
+        [["user-7", "key-1"]],
+      );
+    }
   });
 });

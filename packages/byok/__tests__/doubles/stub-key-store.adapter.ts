@@ -52,14 +52,18 @@ export class StubKeyStoreAdapter implements KeyStorePort {
     return ok(this.rows.filter((r) => r.userId === userId));
   }
 
-  async markUsed(keyId: string) {
-    const row = this.rows.find((r) => r.keyId === keyId && !r.revokedAt);
+  async markUsed(userId: string, keyId: string) {
+    const row = this.live(userId).find((r) => r.keyId === keyId);
     if (row) row.lastUsedAt = "2026-01-03T00:00:00.000Z";
     return ok(undefined);
   }
 
-  async replaceEncryptedValue(keyId: string, value: EncryptedValue) {
-    const row = this.rows.find((r) => r.keyId === keyId && !r.revokedAt);
+  async replaceEncryptedValue(
+    userId: string,
+    keyId: string,
+    value: EncryptedValue,
+  ) {
+    const row = this.live(userId).find((r) => r.keyId === keyId);
     if (row) Object.assign(row, value);
     return ok(row !== undefined);
   }

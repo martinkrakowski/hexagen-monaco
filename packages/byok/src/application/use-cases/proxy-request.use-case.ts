@@ -71,7 +71,7 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
     }
 
     // A failure to note the use does not stop the request.
-    await this.keyStore.markUsed(keyId);
+    await this.keyStore.markUsed(input.userId, keyId);
     return ok({ ...decrypted.value, keyId, aad }) as Result<
       OpenedKey,
       ByokError
@@ -99,10 +99,14 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
     if (!result.success) {
       return;
     }
-    const written = await this.keyStore.replaceEncryptedValue(opened.keyId, {
-      ciphertext: result.value.ciphertext,
-      secretVersion: result.value.version,
-    });
+    const written = await this.keyStore.replaceEncryptedValue(
+      input.userId,
+      opened.keyId,
+      {
+        ciphertext: result.value.ciphertext,
+        secretVersion: result.value.version,
+      },
+    );
     if (written.success && written.value) {
       await this.auditLog.record({
         eventType: "byok.key_rotated",
