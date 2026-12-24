@@ -8,7 +8,7 @@
  * D-P1 blocker (a hexagen CLI inside the prod image) and no source code ever
  * leaves the user's machine.
  *
- * Contrast with {@link ../cli-hexagen-scan.adapter}: that is Tier B, it uploads
+ * Contrast with {@link ../local-scan-runner.adapter}: that is Tier B, it uploads
  * a source zip and spawns the CLI. This file must never grow a subprocess.
  *
  * NOTE ON `ScanEnvelope`: `@hexagen/shared` exports a zod `ScanEnvelope` schema.
