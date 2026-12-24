@@ -17,6 +17,32 @@ import {
 
 /** YAML text → the field the error must name. */
 const REFUSED: Record<string, string> = {
+  "source_outside_layers: on": "source_outside_layers",
+  "source_outside_layers: { enforce: 1 }": "source_outside_layers.enforce",
+  "source_outside_layers: { enforce: true, files: [] }":
+    "source_outside_layers",
+  "source_outside_layers_allowlist: { a: [x.ts] }":
+    "source_outside_layers_allowlist",
+  "source_outside_layers_allowlist: [{ allowed_files: [x.ts] }]":
+    "source_outside_layers_allowlist.0.package",
+  "source_outside_layers_allowlist: [{ package: a, allowed_files: x.ts }]":
+    "source_outside_layers_allowlist.0.allowed_files",
+  "source_outside_layers_allowlist: [{ package: a, allowed_packages: [x] }]":
+    "source_outside_layers_allowlist.0",
+  "source_outside_layers_allowlist: [{ package: a, allowed_files: [utils/x.ts] }]":
+    "source_outside_layers_allowlist.0.allowed_files.0",
+  "source_outside_layers_allowlist: [{ package: a, allowed_files: [x] }]":
+    "source_outside_layers_allowlist.0.allowed_files.0",
+  "source_outside_layers_allowlist: [{ package: a, allowed_files: ['*.ts'] }]":
+    "source_outside_layers_allowlist.0.allowed_files.0",
+  [`source_outside_layers_allowlist: [{ package: ${"a".repeat(256)} }]`]:
+    "source_outside_layers_allowlist.0.package",
+  [`source_outside_layers_allowlist: [{ package: a, allowed_files: [${"a".repeat(253)}.ts] }]`]:
+    "source_outside_layers_allowlist.0.allowed_files.0",
+  [`source_outside_layers_allowlist: [{ package: a, allowed_files: [${"x.ts,".repeat(1001)}] }]`]:
+    "source_outside_layers_allowlist.0.allowed_files",
+  [`source_outside_layers_allowlist: [${"{ package: a },".repeat(1001)}]`]:
+    "source_outside_layers_allowlist",
   "domain_globals: true": "domain_globals",
   "domain_globals: { enforce: 1 }": "domain_globals.enforce",
   "domain_globals: { enforce: true, names: [fetch] }": "domain_globals",
@@ -116,6 +142,15 @@ describe("hexagen-lint — linter-config.yaml", () => {
       assert.equal((await runLint(ungranted)).code, 1);
     },
   );
+
+  it("takes an allow-list name with any TypeScript extension", () => {
+    const config = {
+      source_outside_layers_allowlist: [
+        { package: "a", allowed_files: ["a.ts", "b.tsx", "c.mts", "d.cts"] },
+      ],
+    };
+    assert.equal(parseLinterConfig(config), config);
+  });
 
   it("leaves every other key as it was, whatever its shape", () => {
     const config = {

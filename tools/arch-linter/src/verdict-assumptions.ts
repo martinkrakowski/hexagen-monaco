@@ -161,6 +161,8 @@ const LINTER_CONFIG_SHAPE: KeyShape = {
   domain_package_allowlist: [{ package: true, allowed_packages: true }],
   application_packages: { enforce: true },
   domain_globals: { enforce: true },
+  source_outside_layers: { enforce: true },
+  source_outside_layers_allowlist: [{ package: true, allowed_files: true }],
   application_package_allowlist: [{ package: true, allowed_packages: true }],
   package_rules: [
     {
@@ -227,19 +229,25 @@ export function collectAllowListEntries(
   }
 
   // An allow-list of a rule that is off excepts nothing, so it is not listed.
-  const packageLists = [
-    "domain_package_allowlist",
-    ...(asMapping(config.application_packages).enforce === true
-      ? ["application_package_allowlist"]
-      : []),
-  ];
-  for (const list of packageLists) {
+  const perContext = (list: string, values: string, rule?: string) => {
+    if (rule && asMapping(config[rule]).enforce !== true) return;
     for (const raw of asList(config[list])) {
       const entry = asMapping(raw);
       if (typeof entry.package !== "string") continue;
-      add(list, entry.package, strings(entry.allowed_packages));
+      add(list, entry.package, strings(entry[values]));
     }
-  }
+  };
+  perContext("domain_package_allowlist", "allowed_packages");
+  perContext(
+    "application_package_allowlist",
+    "allowed_packages",
+    "application_packages",
+  );
+  perContext(
+    "source_outside_layers_allowlist",
+    "allowed_files",
+    "source_outside_layers",
+  );
 
   // The linter applies the FIRST rule with a given name, so later ones are
   // not in effect and are not listed.
@@ -311,6 +319,12 @@ export function collectRulesOff(linterConfig: unknown): RuleOff[] {
     off.push({
       rule: "dom-global-in-domain",
       enabledBy: "domain_globals.enforce: true",
+    });
+  }
+  if (asMapping(config.source_outside_layers).enforce !== true) {
+    off.push({
+      rule: "source-outside-layers",
+      enabledBy: "source_outside_layers.enforce: true",
     });
   }
   for (const kind of ["server", "client"] as const) {

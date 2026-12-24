@@ -206,6 +206,18 @@ export {
   checkDomGlobals,
 } from "./dom-global-violation.js";
 
+export type {
+  SourceOutsideLayersAllowlistEntry,
+  SourceOutsideLayersInput,
+  SourceOutsideLayersViolation,
+} from "./source-outside-layers-violation.js";
+export {
+  ENTRY_POINT_FILES,
+  SOURCE_OUTSIDE_LAYERS_RULE,
+  checkSourceOutsideLayers,
+  isMappedByLayout,
+} from "./source-outside-layers-violation.js";
+
 export {
   MAX_LINTER_CONFIG_BYTES,
   loadLinterConfig,

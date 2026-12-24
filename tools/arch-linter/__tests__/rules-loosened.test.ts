@@ -380,6 +380,115 @@ describe("classifyRulesLoosened — rules turned off", () => {
     ]);
   });
 
+  it("reports a file kept outside the layers only where the rule runs on both sides", () => {
+    const keeping = (enforce: boolean, ...files: string[]) =>
+      rules(
+        config({
+          source_outside_layers: { enforce },
+          source_outside_layers_allowlist: [
+            { package: "billing", allowed_files: files },
+          ],
+        }),
+      );
+    loosens(keeping(true), keeping(true, "lock.ts"), [
+      "allow-list | billing | source_outside_layers_allowlist permits lock.ts directly under src/",
+    ]);
+    // Turning the rule on with its first exceptions is a tightening.
+    assert.deepEqual(changes(rules(), keeping(true, "lock.ts")), []);
+    loosens(keeping(true, "lock.ts"), keeping(false), [
+      "rule-off | source-outside-layers | source_outside_layers.enforce is no longer true",
+    ]);
+  });
+
+  describe("source-outside-layers, compared by effect", () => {
+    /** The rule on; files mapped by layout.yaml and allow-listed for billing. */
+    const source = (mapped: string[], allowed: string[] = []) =>
+      rules({
+        ...config({
+          source_outside_layers: { enforce: true },
+          source_outside_layers_allowlist: [
+            { package: "billing", allowed_files: allowed },
+          ],
+        }),
+        layout: {
+          contexts: {
+            billing: {
+              root: "packages/billing",
+              layers: { infrastructure: mapped },
+            },
+          },
+        },
+      });
+    const reported = (base: RuleSet, head: RuleSet) =>
+      changes(base, head).filter((c) => /source.outside.layers/.test(c));
+    const none = source([]);
+    const byMapping = (dir: string) =>
+      `rule-off | billing: ${dir} | source-outside-layers no longer reports it`;
+    const byName = (context: string, name: string) =>
+      `allow-list | ${context} | source_outside_layers_allowlist permits ${name} directly under src/`;
+
+    it("reports a mapping or an entry that takes a file from the rule", () => {
+      for (const dir of ["src", "src/lock.ts"]) {
+        assert.deepEqual(reported(none, source([dir])), [byMapping(dir)]);
+      }
+      assert.deepEqual(reported(none, source([], ["lock.ts"])), [
+        byName("billing", "lock.ts"),
+      ]);
+      // `src` takes every file, also where one was listed by name.
+      assert.deepEqual(
+        reported(source([], ["probe.ts"]), source(["src"], ["probe.ts"])),
+        [byMapping("src")],
+      );
+    });
+
+    it("says nothing about an entry point, a test or a declaration file", () => {
+      for (const name of ["index.ts", "foo.test.ts", "env.d.ts"]) {
+        assert.deepEqual(reported(none, source([`src/${name}`])), [], name);
+        assert.deepEqual(reported(none, source([], [name])), [], name);
+      }
+    });
+
+    it("says nothing about a mapping of a file the base already permits", () => {
+      const listed = source([], ["lock.ts"]);
+      assert.deepEqual(
+        reported(listed, source(["src/lock.ts"], ["lock.ts"])),
+        [],
+      );
+      assert.deepEqual(reported(listed, source(["src/lock.ts"])), []);
+    });
+
+    it("says nothing about an entry for a file the base maps", () => {
+      for (const dir of ["src/lock.ts", "src"]) {
+        assert.deepEqual(
+          reported(source([dir]), source([], ["lock.ts"])),
+          [],
+          dir,
+        );
+      }
+    });
+
+    it("says nothing about src mapped for a context the base does not have", () => {
+      const head = source([]);
+      head.layout = {
+        contexts: {
+          shipping: {
+            root: "packages/shipping",
+            layers: { domain: ["src"] },
+          },
+          undeclared: { root: "x", layers: { domain: ["src/lock.ts"] } },
+        },
+      };
+      head.manifest = contexts(...MANIFEST.bounded_contexts, ctx("shipping"));
+      assert.deepEqual(reported(none, head), []);
+    });
+
+    it("says nothing about a mapping the rule does not match", () => {
+      assert.deepEqual(reported(none, source(["./src"])), []);
+      assert.deepEqual(reported(none, source(["src/adapters"])), []);
+      assert.deepEqual(reported(source(["src"]), source(["src/lock.ts"])), []);
+    });
+  });
+
   it("reports a convention removed, downgraded, or without its marker", () => {
     const server = (extra: Record<string, unknown>) =>
       rules(config({ subpath_conventions: { server: { ...extra } } }));

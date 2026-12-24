@@ -3,6 +3,7 @@ import type {
   ApplicationPackageAllowlistEntry,
   DomainPackageAllowlistEntry,
 } from "./layer-purity-violation.js";
+import type { SourceOutsideLayersAllowlistEntry } from "./source-outside-layers-violation.js";
 
 export type { DomainPackageAllowlistEntry };
 
@@ -47,6 +48,12 @@ export interface LinterConfig {
   domain_globals?: {
     enforce?: boolean;
   };
+  /** Whether `source-outside-layers` runs. **Opt-in; absent means off.** */
+  source_outside_layers?: {
+    enforce?: boolean;
+  };
+  /** Files a context keeps directly under `src/`, besides its entry points. */
+  source_outside_layers_allowlist?: SourceOutsideLayersAllowlistEntry[];
   package_rules?: {
     name: string;
     restricted_to?: string[];
