@@ -30,6 +30,10 @@
     "./zip-entry-name": {
       "types": "./dist/infrastructure/zip-entry-name.d.ts",
       "default": "./dist/infrastructure/zip-entry-name.js"
+    },
+    "./zip-unpack": {
+      "types": "./dist/infrastructure/zip-unpack.d.ts",
+      "default": "./dist/infrastructure/zip-unpack.js"
     }
   },
   "scripts": {
@@ -44,5 +48,8 @@
     "eslint": "^8.57.0",
     "typescript": "^5.4.5",
     "vitest": "^4.1.9"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1"
   }
 }

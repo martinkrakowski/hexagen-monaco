@@ -1309,6 +1309,7 @@ __metadata:
   dependencies:
     "@types/node": "npm:^20.0.0"
     eslint: "npm:^8.57.0"
+    jszip: "npm:^3.10.1"
     typescript: "npm:^5.4.5"
     vitest: "npm:^4.1.9"
   languageName: unknown
