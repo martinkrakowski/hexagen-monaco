@@ -54,6 +54,7 @@ import { POST as proposeRoute } from "../../api/projects/[projectId]/changes/rou
 import { POST as decideRoute } from "../../api/projects/[projectId]/changes/[changeId]/[action]/route";
 import { POST as tenantPropose } from "../../api/tenants/[ownerId]/projects/[projectId]/changes/route";
 import { POST as tenantDecide } from "../../api/tenants/[ownerId]/projects/[projectId]/changes/[changeId]/[action]/route";
+import { GET as exportAccount } from "../../api/account/export/route";
 import { PROPOSAL_TIME_LIMIT_MS } from "../architecture-change-route-handlers";
 import { createPlatformStoreOn } from "../../../lib/platform/store";
 import { getQuotaStore, userSubject } from "../../../lib/quota-store";
@@ -232,6 +233,73 @@ describe.each(BACKENDS)("architecture changes (%s)", (kind) => {
       await backend.store.architectureChanges.listForUser(user);
     assert.equal(exported!.request, "add billing");
     assert.ok(exported!.commands && exported!.beforeProject);
+  });
+
+  const exportBundle = async () => {
+    const response = await exportAccount(
+      new NextRequest("http://localhost/api/account/export"),
+    );
+    return {
+      status: response.status,
+      body: (await response.json()) as Record<string, unknown>,
+    };
+  };
+  const rows = () =>
+    backend.db.all("SELECT * FROM architecture_changes ORDER BY id");
+
+  it("with the setting off the export has no changes key and writes nothing", async () => {
+    await setup();
+    await propose();
+    vi.stubEnv("ARCHITECTURE_CHANGES", "");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+    const before = await rows();
+    const list = vi.spyOn(backend.store.architectureChanges, "listForUser");
+    const { status, body } = await exportBundle();
+    assert.equal(status, 200);
+    assert.deepEqual(Object.keys(body), [
+      "schemaVersion",
+      "exportedAt",
+      "ownerId",
+      "scope",
+      "projects",
+      "runs",
+      "documents",
+      "entitlement",
+    ]);
+    assert.equal(list.mock.calls.length, 0);
+    assert.deepEqual(await rows(), before);
+    list.mockRestore();
+  });
+
+  it("with the setting on the export lists changes, writes nothing and handles a failed read", async () => {
+    await setup();
+    const open = (await propose()).changeId;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+    const before = await rows();
+    const listed = await exportBundle();
+    const [change] = listed.body.architectureChanges as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(change!.id, open);
+    assert.equal(change!.status, "expired");
+    assert.deepEqual(await rows(), before);
+
+    state.store = {
+      ...backend.store,
+      architectureChanges: {
+        listForUser: () => Promise.reject(new Error("detail")),
+      },
+    };
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failed = await exportBundle();
+    quiet.mockRestore();
+    assert.equal(failed.status, 500);
+    assert.equal(
+      failed.body.message,
+      "Unable to load architecture changes for export",
+    );
   });
 
   it("a project that changed since gives 409 and stays as it is", async () => {

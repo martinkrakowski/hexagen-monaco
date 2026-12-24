@@ -72,7 +72,10 @@ export interface ArchitectureChangesStore {
   ): Promise<DecisionOutcome>;
   reject(key: ChangeKey): Promise<DecisionOutcome>;
   undo(key: ChangeKey, actorId: string): Promise<DecisionOutcome>;
-  /** The changes this user asked for, for their account export. */
+  /**
+   * The changes this user asked for, for their account export. Writes
+   * nothing: expiry is applied to what is returned only.
+   */
   listForUser(userId: string): Promise<Record<string, unknown>[]>;
 }
 
@@ -309,19 +312,27 @@ export function createArchitectureChangesStore(
     },
 
     async listForUser(userId) {
-      await sweep();
+      const now = Date.now();
       const rows = await db.all<ChangeRow>(
         `SELECT ${COLUMNS} FROM architecture_changes WHERE created_by = ? ORDER BY created_at, id`,
         [userId],
       );
       return rows.map((row) => {
         const { commands, beforePayload, ...change } = toChange(row);
+        if (change.status === "proposed" && change.expiresAt <= now) {
+          change.status = "expired";
+        }
         // Project content is exported for the user's own projects only.
         if (change.ownerId !== userId) return change;
         return {
           ...change,
           commands,
-          beforeProject: beforePayload ? JSON.parse(beforePayload) : null,
+          beforeProject:
+            beforePayload &&
+            change.decidedAt !== null &&
+            change.decidedAt > now - CHANGE_LIFETIME_MS
+              ? JSON.parse(beforePayload)
+              : null,
         };
       });
     },
