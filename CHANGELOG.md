@@ -16,6 +16,8 @@ Templates: emitted projects build with the default answers. `LANGGRAPH_CHECKPOIN
 
 Templates: resuming a paused LangGraph agent now continues from the pause instead of starting a new run, and a thread that is not paused is refused. Projects already generated keep their files; to re-apply, run `hexagen add langgraph --force`.
 
+Web app: projects shared with you are listed under “Shared with me” on the projects page. Open one to view it, or to edit it when you were given edit access.
+
 Templates: the emitted LLM adapter resolves its imports and exports the `llmClient` that the LangGraph example nodes call. Projects already generated keep their files; to re-apply, run `hexagen add llm-adapter langgraph --force` (add `llm-adapter-bedrock` if installed).
 
 Web app: share a project from the project list or the project header. Give a person, an organisation or a team view or edit access by handle, and stop sharing again.

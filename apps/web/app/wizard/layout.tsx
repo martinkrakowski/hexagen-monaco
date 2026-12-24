@@ -24,11 +24,14 @@ import { useSavedProjects } from "@/hooks/useSavedProjects";
  */
 type ProjectResolution = "loading" | "brownfield" | "missing" | "ready";
 
-function useProjectSearchParam(): ProjectResolution {
+function useProjectSearchParam(): {
+  resolution: ProjectResolution;
+  viewOnly: boolean;
+} {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { activeWorkspace, setActiveWorkspace } = useActiveWorkspace();
-  const { projects, isLoading } = useSavedProjects();
+  const { projects, isLoading, sharedAccess } = useSavedProjects();
 
   const activeWorkspaceRef = useRef(activeWorkspace);
   activeWorkspaceRef.current = activeWorkspace;
@@ -76,7 +79,8 @@ function useProjectSearchParam(): ProjectResolution {
     });
   }, [projectId, isLoading, projects, setActiveWorkspace, router]);
 
-  return resolution;
+  const viewOnly = projectId !== null && sharedAccess(projectId) === "read";
+  return { resolution, viewOnly };
 }
 
 function WizardLayoutInner({ children }: { children: React.ReactNode }) {
@@ -84,7 +88,7 @@ function WizardLayoutInner({ children }: { children: React.ReactNode }) {
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  const resolution = useProjectSearchParam();
+  const { resolution, viewOnly } = useProjectSearchParam();
 
   const stepParam = /^\d+$/.test(params.step) ? Number(params.step) : NaN;
   const currentStepIndex =
@@ -134,7 +138,7 @@ function WizardLayoutInner({ children }: { children: React.ReactNode }) {
     );
   }
 
-  return (
+  const workspace = (
     <ErrorBoundary>
       <ProjectWorkspace
         currentStepIndex={currentStepIndex}
@@ -150,6 +154,19 @@ function WizardLayoutInner({ children }: { children: React.ReactNode }) {
         {children}
       </ProjectWorkspace>
     </ErrorBoundary>
+  );
+  if (!viewOnly) return workspace;
+
+  return (
+    <div className="flex h-full flex-col">
+      <p
+        role="status"
+        className="border-b border-border bg-muted px-4 py-2 text-sm text-muted-foreground"
+      >
+        You can view this project. Changes you make here are not saved.
+      </p>
+      <div className="min-h-0 flex-1">{workspace}</div>
+    </div>
   );
 }
 

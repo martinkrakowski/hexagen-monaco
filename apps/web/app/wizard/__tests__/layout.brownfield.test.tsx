@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   isLoading: false,
   active: null as { projectId: string } | null,
   mounted: [] as string[],
+  shared: {} as Record<string, "read" | "write">,
 }));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ step: "1" }),
@@ -32,6 +33,7 @@ vi.mock("@/hooks/useSavedProjects", () => ({
   useSavedProjects: () => ({
     projects: h.projects,
     isLoading: h.isLoading,
+    sharedAccess: (id: string) => h.shared[id] ?? null,
   }),
 }));
 vi.mock("../../../features/workspace-shell/ProjectWorkspace", () => ({
@@ -67,6 +69,7 @@ describe("wizard layout — brownfield ids", () => {
     h.project = "p1";
     h.isLoading = false;
     h.active = null;
+    h.shared = {};
     h.projects = [
       { id: "p1", name: "Workbook", mode: "brownfield", formState: {} },
       { id: "g1", name: "Green", formState: {}, manifestYaml: "" },
@@ -108,6 +111,21 @@ describe("wizard layout — brownfield ids", () => {
     assert.equal(h.replace.mock.calls.length, 0);
     assert.ok(screen.getByText("child"));
     assert.ok(h.mounted.includes("ProjectWorkspace"));
+  });
+
+  it("says that a project shared for viewing is not saved", () => {
+    h.project = "g1";
+    h.shared = { g1: "read" };
+    render(ui);
+    assert.ok(screen.getByText(/changes you make here are not saved/i));
+    assert.ok(screen.getByText("child"));
+  });
+
+  it("shows no such notice for a project shared for editing", () => {
+    h.project = "g1";
+    h.shared = { g1: "write" };
+    render(ui);
+    assert.equal(screen.queryByText(/are not saved/i), null);
   });
 
   it("keeps the existing handling for an unknown id: shell renders, nothing set or redirected", () => {
