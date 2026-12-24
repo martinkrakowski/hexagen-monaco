@@ -1,7 +1,8 @@
 /**
  * Turns the provider's chat completions stream into the three events the web
- * chat reads: `chunk`, `error` and `done`. Only the text of a delta is copied
- * from the provider; every other byte stays here.
+ * chat reads: `chunk`, `error` and `done`. Only the text of a delta, a refusal
+ * included, is copied from the provider; every other byte stays here. An answer
+ * that stopped before its end says so in `done`, as `cut`.
  */
 const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 const MAX_LINE_CHARS = 1_000_000;
@@ -12,19 +13,40 @@ const LATE = "The model provider did not respond in time";
 const REPORTED = "The model provider reported an error";
 const UNREADABLE = "The model provider returned an unreadable response";
 const EMPTY = "The model provider returned no text";
+const NO_ROOM = "The answer limit was used up before any text was written";
+const WITHHELD = "The model provider withheld the answer";
 
 type ChatEvent =
   | { type: "chunk"; content: string }
   | { type: "error"; message: string }
-  | { type: "done" };
+  | { type: "done"; cut?: "length" | "content_filter" };
 
 const failure = (message: string): ChatEvent => ({ type: "error", message });
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The text of one `chat.completion.chunk`, or why it cannot be taken. */
-function textOf(data: string): { text: string } | { error: string } {
+/** How an answer ends at the end mark, from the reason the provider gave. */
+function ending(sawText: boolean, reason: string | undefined): ChatEvent {
+  const cut =
+    reason === "length"
+      ? "length"
+      : reason === "content_filter"
+        ? "content_filter"
+        : undefined;
+  if (sawText) return { type: "done", cut };
+  if (cut === "length") return failure(NO_ROOM);
+  return failure(cut === "content_filter" ? WITHHELD : EMPTY);
+}
+
+interface Delta {
+  text: string;
+  refusal: string;
+  reason?: string;
+}
+
+/** What one `chat.completion.chunk` adds, or why it cannot be taken. */
+function deltaOf(data: string): Delta | { error: string } {
   let value: unknown;
   try {
     value = JSON.parse(data);
@@ -36,10 +58,10 @@ function textOf(data: string): { text: string } | { error: string } {
     return { error: REPORTED };
   }
   // The provider may add kinds of frames; the answer is only in `choices`.
-  if (value.choices === undefined) return { text: "" };
+  const read: Delta = { text: "", refusal: "" };
+  if (value.choices === undefined) return read;
   if (!Array.isArray(value.choices)) return { error: UNREADABLE };
 
-  let text = "";
   for (const choice of value.choices) {
     if (!isObject(choice)) return { error: UNREADABLE };
     // One answer is asked for, so any other choice is not part of it.
@@ -48,9 +70,16 @@ function textOf(data: string): { text: string } | { error: string } {
     if (!isObject(delta)) return { error: UNREADABLE };
     const content = delta.content ?? "";
     if (typeof content !== "string") return { error: UNREADABLE };
-    text += content;
+    // The model's own words to the person; null when it does not refuse.
+    const refusal = delta.refusal ?? "";
+    if (typeof refusal !== "string") return { error: UNREADABLE };
+    read.text += content;
+    read.refusal += refusal;
+    if (typeof choice.finish_reason === "string") {
+      read.reason ??= choice.finish_reason;
+    }
   }
-  return { text };
+  return read;
 }
 
 /** Reads the provider's stream line by line, whatever the reads cut. */
@@ -60,6 +89,8 @@ function lineReader() {
   let afterCr = false;
   let namedError = false;
   let sawText = false;
+  let sawRefusal = false;
+  let reason: string | undefined;
   let ended = false;
   let events: ChatEvent[] = [];
 
@@ -83,13 +114,21 @@ function lineReader() {
 
     if (namedError) return end(failure(REPORTED));
     if (value === "[DONE]") {
-      return end(sawText ? { type: "done" } : failure(EMPTY));
+      return end(ending(sawText, reason));
     }
-    const read = textOf(value);
+    const read = deltaOf(value);
     if ("error" in read) return end(failure(read.error));
-    if (read.text) {
+    reason ??= read.reason;
+    let content = read.text;
+    if (read.refusal) {
+      // A refusal starts its own paragraph after the text before it.
+      if (!sawRefusal && (sawText || content)) content += "\n\n";
+      content += read.refusal;
+      sawRefusal = true;
+    }
+    if (content) {
       sawText = true;
-      events.push({ type: "chunk", content: read.text });
+      events.push({ type: "chunk", content });
     }
   }
 

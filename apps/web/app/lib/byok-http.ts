@@ -117,7 +117,10 @@ export function guardKeyChange(
   return gate;
 }
 
+/** The most output tokens a caller may ask for. */
 const MAX_ANSWER_TOKENS = 8192;
+/** The limit sent when a caller asks for none: the user pays for each token. */
+const DEFAULT_ANSWER_TOKENS = 8192;
 
 const unsetOrWithin = (
   value: unknown,
@@ -132,7 +135,7 @@ export function ownKeyChatOptions(
   body: { model?: unknown; temperature?: unknown; maxTokens?: unknown },
   provider: ByokProvider,
 ):
-  | { ok: true; model: string; maxTokens?: number }
+  | { ok: true; model: string; maxTokens: number }
   | { ok: false; response: NextResponse } {
   const refuse = (error: string, message: string, status = 400) => ({
     ok: false as const,
@@ -166,7 +169,7 @@ export function ownKeyChatOptions(
       `'maxTokens' must be a whole number from 1 to ${MAX_ANSWER_TOKENS}.`,
     );
   }
-  return { ok: true, model, maxTokens };
+  return { ok: true, model, maxTokens: maxTokens ?? DEFAULT_ANSWER_TOKENS };
 }
 
 /** A body that is a JSON object of at most `maxBytes`, or the refusal. */

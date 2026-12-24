@@ -1,6 +1,7 @@
 /**
  * The own-key stream against a local server that stands in for the provider.
  */
+import { getEventListeners } from "node:events";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { setFlagsFromString } from "node:v8";
@@ -219,7 +220,7 @@ describe("the events made from the provider's stream", () => {
 
   it.each<[string, string, string]>([
     ["no end mark", "", CUT_OFF],
-    ["a finish reason alone", 'data: {"choices":[]}\n\n', CUT_OFF],
+    ["a frame without choices", 'data: {"choices":[]}\n\n', CUT_OFF],
     ["a cut line", 'data: {"choices":[{"del', CUT_OFF],
     ["an end mark without its line end", "data: [DONE]", CUT_OFF],
     ["a frame that is not JSON", then(MARKER), UNREADABLE],
@@ -385,5 +386,105 @@ describe("cancelling", () => {
     await reader.read();
     await reader.cancel();
     await fake.seen[0]!.closed;
+  });
+});
+
+describe("what is left after a call", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const listeners = (signal: AbortSignal) =>
+    getEventListeners(signal, "abort").length;
+
+  /** A call against a stand-in `fetch`, with timers that can be counted. */
+  async function call(respond: () => Response) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const caller = new AbortController();
+    let given: AbortSignal | undefined;
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      given = init.signal!;
+      return respond();
+    });
+    const result = await adapterFor("http://127.0.0.1:9/v1").streamProxy({
+      ...request,
+      signal: caller.signal,
+    });
+    const left = () => {
+      expect(listeners(caller.signal)).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(given!.aborted).toBe(true);
+    };
+    return { result, left };
+  }
+
+  /** A body that sends `text` and stays open; `cancel` sees it let go. */
+  const open = (text: string, cancel = () => {}) =>
+    new Response(
+      new ReadableStream({
+        start: (controller) => controller.enqueue(bytes(text)),
+        cancel,
+      }),
+    );
+
+  it.each([
+    ["a normal end", chunk("a") + DONE],
+    ["an error end", "data: x\n\n"],
+  ])("is nothing after %s", async (_name, body) => {
+    const { result, left } = await call(() => open(body));
+    if (!result.success) throw new Error("expected a stream");
+    await new Response(result.value).text();
+    left();
+  });
+
+  it("is nothing after the reader cancels", async () => {
+    const { result, left } = await call(() => open(chunk("a")));
+    if (!result.success) throw new Error("expected a stream");
+    const reader = result.value.getReader();
+    await reader.read();
+    await reader.cancel();
+    left();
+  });
+
+  it.each([
+    ["a refused request", () => new Response("no", { status: 500 })],
+    [
+      "a thrown fetch",
+      () => {
+        throw new TypeError("no");
+      },
+    ],
+  ])("is nothing after %s", async (_name, respond) => {
+    const { result, left } = await call(respond);
+    expect(result.success).toBe(false);
+    left();
+  });
+
+  it("sends nothing for a signal that has already fired", async () => {
+    const fake = await provider(events(chunk("a") + DONE));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const caller = AbortSignal.abort();
+    const result = await adapterFor(fake.url).streamProxy({
+      ...request,
+      signal: caller,
+    });
+    expect(result.success).toBe(false);
+    expect(fake.seen).toHaveLength(0);
+    expect(listeners(caller)).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("lets the body go once when the signal fires after the headers", async () => {
+    const caller = new AbortController();
+    const cancel = vi.fn();
+    vi.stubGlobal("fetch", async () => {
+      caller.abort();
+      return open("", cancel);
+    });
+    const result = await adapterFor("http://127.0.0.1:9/v1").streamProxy({
+      ...request,
+      signal: caller.signal,
+    });
+    if (!result.success) throw new Error("expected a stream");
+    expect(await new Response(result.value).text()).toBe(sentError(CUT_OFF));
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 });
