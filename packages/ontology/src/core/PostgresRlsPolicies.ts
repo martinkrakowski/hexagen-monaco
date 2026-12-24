@@ -54,6 +54,8 @@ export interface PostgresRlsPolicy {
   readonly withCheck?: string;
   /** `using`, and `withCheck`, as PostgreSQL prints it back from its catalog. */
   readonly printed: string;
+  /** The setting its condition reads; a condition that admits no role reads none. */
+  readonly reads?: string;
 }
 
 /** A table and its policies, in the order they are created. */
@@ -761,6 +763,7 @@ function planRls(
           using: tenantRow,
           withCheck: tenantRow,
           printed: printedTenantRow,
+          reads: tenantClaim,
         },
         {
           name: `${plan.tableId}${POLICY_ROLE_SUFFIX}`,
@@ -768,6 +771,7 @@ function planRls(
           for: "select",
           using: readable,
           printed: printedRoles(plan.roles),
+          ...(plan.roles.length > 0 && { reads: roleClaim }),
         },
       ],
     };

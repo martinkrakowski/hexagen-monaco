@@ -911,6 +911,14 @@ function expectedLink(
   };
 }
 
+/** The settings the policies read; the application sets them after the check. */
+function settingsRead(rlsTables: readonly PostgresRlsTable[]): string[] {
+  const read = rlsTables.flatMap((t) =>
+    t.policies.flatMap((p) => p.reads ?? []),
+  );
+  return [...new Set(read)].sort(compareCodePoint);
+}
+
 /** What the database holds for every table of the schema, in its order. */
 function expectedTables(
   plans: readonly TablePlan[],
@@ -1249,7 +1257,10 @@ export class PostgresTargetEmitter implements TargetEmitterPort {
     };
     const verifyFile: EmittedFile = {
       path: "verify.ts",
-      content: renderDatabaseCheck(expectedTables(plans, rlsResult.value)),
+      content: renderDatabaseCheck(
+        expectedTables(plans, rlsResult.value),
+        settingsRead(rlsResult.value),
+      ),
     };
     return [contractsFile, rlsFile, schemaFile, verifyFile].sort((a, b) =>
       compareCodePoint(a.path, b.path),

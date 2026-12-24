@@ -111,8 +111,10 @@ async function asApplication(
   built: Built,
   setup: string[] = [],
   options?: Options,
+  startup?: string,
 ) {
   const url = new URL(built.database.url);
+  if (startup) url.searchParams.set("options", startup);
   url.username = APP;
   url.password = PASSWORD;
   const pool = new Pool({ connectionString: url.href, max: 1 });
@@ -299,6 +301,28 @@ const column = (definition: string) =>
    ADD COLUMN customer_id_ref ${definition}`;
 const lostKey = `project: foreign key ${refKey} is missing; ${APPLY}`;
 const changedKey = `project: foreign key ${refKey} is different or not in force; ${KEY}`;
+const inherits =
+  "customer: the table is a partition, a parent or a child of another table; detach or drop that relation";
+const notBuiltIn =
+  "uses a function, operator, type or cast that is not built in";
+const foreignPolicy = `customer: policy ${isolation} ${notBuiltIn}; drop it, then run rls.sql`;
+const fill = (table: string, name: string) =>
+  `${table}: column ${name} is not NOT NULL; fill it, then run ALTER TABLE "${table}" ALTER COLUMN "${name}" SET NOT NULL`;
+const plainKey = "project_customer_id_customer_id_fk";
+const lostPlainKey = `project: foreign key on customer_id to customer is missing; ${APPLY}`;
+const replica =
+  "the connection: session_replication_role is not 'origin', so foreign keys may not be enforced; reset it";
+const moved = (key: string) =>
+  `ALTER TABLE project DROP CONSTRAINT ${plainKey}; ${key}`;
+const EXPRESSION = "tenant_id::text || ':' || customer_id::text";
+// The same printed text as before, bound to an object that is not built in.
+const USER_CAST = (from: string, to: string) =>
+  `CREATE FUNCTION public.cast_it(${from}) RETURNS ${to} LANGUAGE sql IMMUTABLE AS $$ SELECT NULL::${to} $$;
+   CREATE CAST (${from} AS ${to}) WITH FUNCTION public.cast_it(${from});`;
+const tenantPolicy = policy(
+  isolation,
+  `AS RESTRICTIVE USING (${TENANT}) WITH CHECK (${TENANT})`,
+);
 const columnFinding = (name: string, problem: string) =>
   `project: column ${name} ${problem}; ${COLUMN}`;
 const open = (name: string) =>
@@ -399,7 +423,41 @@ describe("a database that differs", () => {
     [
       "a link column that may be null",
       "ALTER TABLE project ALTER COLUMN customer_id DROP NOT NULL",
-      [columnFinding("customer_id", "is not NOT NULL")],
+      [fill("project", "customer_id")],
+    ],
+    [
+      "a link column that is generated",
+      `ALTER TABLE project DROP COLUMN customer_id CASCADE,
+       ADD COLUMN customer_id uuid GENERATED ALWAYS AS (tenant_id) STORED NOT NULL REFERENCES customer (id),
+       ADD COLUMN customer_id_ref text GENERATED ALWAYS AS (tenant_id::text || ':' || tenant_id::text) STORED`,
+      [
+        columnFinding("customer_id", "is generated"),
+        columnFinding("customer_id_ref", "has another expression"),
+        lostKey,
+      ],
+    ],
+    [
+      "an id of another type",
+      `ALTER TABLE customer DROP COLUMN tenant_ref CASCADE;
+       ALTER TABLE customer DROP COLUMN id CASCADE;
+       ALTER TABLE customer ADD COLUMN id varchar NOT NULL,
+       ADD COLUMN tenant_ref text CONSTRAINT customer_tenant_ref_key UNIQUE GENERATED ALWAYS AS (tenant_id::text || ':' || id::text) STORED`,
+      [
+        `customer: column id has another type; ${COLUMN}`,
+        lostPlainKey,
+        lostKey,
+        `customer_project: foreign key on customer_id to customer is missing; ${APPLY}`,
+        `customer_project: foreign key customer_project_customer_id_ref_fk is missing; ${APPLY}`,
+      ],
+    ],
+    [
+      "a reference column with a collation that is not deterministic",
+      `CREATE COLLATION loose (provider = icu, locale = 'und', deterministic = false);
+       ${column(`text COLLATE loose GENERATED ALWAYS AS (${EXPRESSION}) STORED`)}`,
+      [
+        columnFinding("customer_id_ref", "has a nondeterministic collation"),
+        lostKey,
+      ],
     ],
     [
       "the tenant key gone",
@@ -419,6 +477,35 @@ describe("a database that differs", () => {
         lostKey,
         `customer_project: foreign key customer_project_customer_id_ref_fk is missing; ${APPLY}`,
       ],
+    ],
+    [
+      "a tenant key over other columns",
+      `ALTER TABLE customer DROP CONSTRAINT customer_tenant_ref_key CASCADE,
+      ADD CONSTRAINT customer_tenant_ref_key UNIQUE (tenant_id, tenant_ref)`,
+      [
+        `customer: unique constraint customer_tenant_ref_key is different; ${KEY}`,
+        lostKey,
+        `customer_project: foreign key customer_project_customer_id_ref_fk is missing; ${APPLY}`,
+      ],
+    ],
+    [
+      "a plain key to another table",
+      moved(
+        "ALTER TABLE project ADD FOREIGN KEY (customer_id) REFERENCES project (id)",
+      ),
+      [lostPlainKey],
+    ],
+    [
+      "a plain key to another column of the target",
+      moved(`ALTER TABLE customer ADD COLUMN other uuid UNIQUE;
+        ALTER TABLE project ADD FOREIGN KEY (customer_id) REFERENCES customer (other)`),
+      [lostPlainKey],
+    ],
+    [
+      "a plain key from another column",
+      moved(`ALTER TABLE project ADD COLUMN other uuid;
+        ALTER TABLE project ADD FOREIGN KEY (other) REFERENCES customer (id)`),
+      [lostPlainKey],
     ],
     [
       "a reference key gone",
@@ -450,6 +537,54 @@ describe("a database that differs", () => {
         `customer_project: the table is missing or is not an ordinary table; ${APPLY}`,
       ],
     ],
+    [
+      "a partitioned table",
+      `ALTER TABLE customer_project RENAME TO kept;
+       CREATE TABLE customer_project (LIKE kept INCLUDING DEFAULTS INCLUDING GENERATED) PARTITION BY LIST (tenant_id)`,
+      [
+        `customer_project: the table is missing or is not an ordinary table; ${APPLY}`,
+      ],
+    ],
+    ["a child table", "CREATE TABLE child () INHERITS (customer)", [inherits]],
+    [
+      "a parent table",
+      `CREATE TABLE parent (tenant_id uuid NOT NULL);
+       ALTER TABLE customer INHERIT parent`,
+      [inherits],
+    ],
+    [
+      "a partition",
+      `CREATE TABLE parent (LIKE customer INCLUDING GENERATED) PARTITION BY LIST (tenant_id);
+       ALTER TABLE parent ATTACH PARTITION customer DEFAULT`,
+      [inherits],
+    ],
+    [
+      "a replication role that skips key triggers",
+      "SET LOCAL session_replication_role = 'replica'",
+      [replica],
+    ],
+    [
+      "the local replication role",
+      "SET LOCAL session_replication_role = 'local'",
+      [replica],
+    ],
+    [
+      "an operator that is not built in, printed the same",
+      `CREATE FUNCTION public.eq(text, text) RETURNS boolean LANGUAGE sql AS 'SELECT false';
+       CREATE OPERATOR public.= (LEFTARG = text, RIGHTARG = text, FUNCTION = public.eq);
+       SET LOCAL search_path = public, pg_catalog; ${tenantPolicy}`,
+      [foreignPolicy],
+    ],
+    [
+      "a cast that is not built in, in a policy",
+      `${USER_CAST("text", "uuid")} ${tenantPolicy}`,
+      [foreignPolicy],
+    ],
+    [
+      "a cast that is not built in, in a reference column",
+      `${USER_CAST("uuid", "text")} ${column(`text GENERATED ALWAYS AS (${EXPRESSION}) STORED`)}`,
+      [`project: column customer_id_ref ${notBuiltIn}; ${COLUMN}`, lostKey],
+    ],
   ])("is refused: %s", async (_case, change, expected) => {
     expect(await after(built, change)).toEqual(expected);
   });
@@ -479,6 +614,11 @@ describe("a database that differs", () => {
   it("is refused for a role that no policy holds", async () => {
     // The pool's user is a superuser.
     expect(await findings(built, built.database.pool)).toEqual([bypass]);
+    // Only `true` allows it.
+    const truthy = { allowRoleThatBypassesRowSecurity: "false" as never };
+    expect(await findings(built, built.database.pool, truthy)).toEqual([
+      bypass,
+    ]);
     await built.database.pool.query(`ALTER ROLE ${APP} BYPASSRLS`);
     try {
       expect((await asApplication(built)).found).toEqual([bypass]);
@@ -486,6 +626,219 @@ describe("a database that differs", () => {
       expect((await asApplication(built, [], allow)).found).toEqual([]);
     } finally {
       await built.database.pool.query(`ALTER ROLE ${APP} NOBYPASSRLS`);
+    }
+  });
+
+  it("is refused when the session user is held by no policy", async () => {
+    const change = `SET LOCAL ROLE ${APP}`;
+    const strict = { allowRoleThatBypassesRowSecurity: false };
+    expect(await after(built, change, strict)).toEqual([bypass]);
+  });
+
+  it("is refused when the current role is held by no policy", async () => {
+    const role = `${APP}_bypass`;
+    await built.database.pool.query(
+      `CREATE ROLE ${role} BYPASSRLS; GRANT ${role} TO ${APP}`,
+    );
+    try {
+      const { found } = await asApplication(built, [`SET ROLE ${role}`]);
+      expect(found).toEqual([bypass]);
+    } finally {
+      await built.database.pool.query(`DROP ROLE ${role}`);
+    }
+  });
+
+  it("is refused for a role setting that skips key triggers", async () => {
+    const name = new URL(built.database.url).pathname.slice(1);
+    const setting = `ALTER ROLE ${APP} IN DATABASE ${name}`;
+    await built.database.pool.query(
+      `${setting} SET session_replication_role = 'replica'`,
+    );
+    try {
+      expect((await asApplication(built)).found).toEqual([replica]);
+    } finally {
+      await built.database.pool.query(
+        `${setting} RESET session_replication_role`,
+      );
+    }
+  });
+
+  it("says how to finish a link that a migration added", async () => {
+    const before = document([entity("Customer"), entity("Project")]);
+    const added = await build(before);
+    try {
+      const after = document(
+        [entity("Customer"), entity("Project")],
+        [["Project", "Customer", "many_to_one"]],
+      );
+      const plan = diffOntologyMigrations(before, after, {
+        isProxy: types.isProxy,
+      });
+      if (!plan.success) throw new Error("not planned");
+      await added.database.pool.query(plan.value.files[0]!.content);
+      const next = await build(after);
+      await next.database.drop();
+      await added.database.pool.query(next.rls);
+      const check = { ...next, database: added.database };
+      const options = { allowRoleThatBypassesRowSecurity: true };
+      const found = await findings(check, added.database.pool, options);
+      expect(found).toEqual([fill("project", "customer_id")]);
+      // The table is empty, so nothing has to be filled.
+      await added.database.pool.query(found[0]!.split("then run ")[1]!);
+      expect(await findings(check, added.database.pool, options)).toEqual([]);
+    } finally {
+      await added.database.drop();
+    }
+  });
+
+  const preset = (name: string, source: string) =>
+    `the connection: ${name} already has a value before the application set one${source}; remove the default, or run the check on a new connection before a tenant is set`;
+  const UNSEEN = "";
+  const from = (scope: string) => ` (a default of ${scope})`;
+  const database = (one: Built) => new URL(one.database.url).pathname.slice(1);
+  const TENANT_ID = "33333333-3333-4333-8333-333333333333";
+
+  /** Runs `check` while `target` has this default. */
+  async function withDefault(
+    target: string,
+    name: string,
+    value: string,
+    check: () => Promise<void>,
+  ) {
+    const pool = built.database.pool;
+    await pool.query(`ALTER ${target} SET ${name} = '${value}'`);
+    try {
+      await check();
+    } finally {
+      await pool.query(`ALTER ${target} RESET ${name}`);
+    }
+  }
+
+  it.each([
+    ["app.tenant_id", "the role", () => `ROLE ${APP}`],
+    [
+      "app.tenant_id",
+      "the role in this database",
+      () => `ROLE ${APP} IN DATABASE ${database(built)}`,
+    ],
+    ["app.tenant_id", "the database", () => `DATABASE ${database(built)}`],
+    ["app.role", "the role", () => `ROLE ${APP}`],
+  ])("is refused: a default of %s for %s", async (name, scope, target) => {
+    await withDefault(target(), name, TENANT_ID, async () => {
+      expect((await asApplication(built)).found).toEqual([
+        preset(name, from(scope)),
+      ]);
+      // Found also when the session hides it.
+      const { found } = await asApplication(built, [`SET ${name} = ''`]);
+      expect(found).toEqual([preset(name, from(scope))]);
+    });
+  });
+
+  it.each(["app.tenant_id", "app.role"])(
+    "is refused: %s set by the connection string or before the check",
+    async (name) => {
+      const startup = `-c ${name}=${TENANT_ID}`;
+      const connected = await asApplication(built, [], {}, startup);
+      expect(connected.found).toEqual([preset(name, UNSEEN)]);
+      const set = await asApplication(built, [`SET ${name} = 'x'`]);
+      expect(set.found).toEqual([preset(name, UNSEEN)]);
+    },
+  );
+
+  it("passes with a setting that is empty, or was set and reset", async () => {
+    await withDefault(`ROLE ${APP}`, "app.tenant_id", "", async () => {
+      expect((await asApplication(built)).found).toEqual([]);
+    });
+    const { found } = await asApplication(built, [
+      `SET app.tenant_id = '${TENANT_ID}'`,
+      "RESET app.tenant_id",
+      "SET app.role = ''",
+    ]);
+    expect(found).toEqual([]);
+  });
+
+  it("passes with a default for another database", async () => {
+    const target = `ROLE ${APP} IN DATABASE ${database(shapes)}`;
+    await withDefault(target, "app.tenant_id", TENANT_ID, async () => {
+      expect((await asApplication(built)).found).toEqual([]);
+    });
+  });
+
+  it("passes with a default for another role", async () => {
+    const role = `${APP}_other`;
+    await built.database.pool.query(`CREATE ROLE ${role}`);
+    try {
+      await withDefault(`ROLE ${role}`, "app.role", "owner", async () => {
+        expect((await asApplication(built)).found).toEqual([]);
+      });
+    } finally {
+      await built.database.pool.query(`DROP ROLE ${role}`);
+    }
+  });
+
+  it("reads the settings the ontology names, in any case", async () => {
+    const startup = `-c jwt.tenant=${TENANT_ID} -c app.tenant_id=ignored`;
+    const connected = await asApplication(shapes, [], {}, startup);
+    expect(connected.found).toEqual([preset("jwt.Tenant", UNSEEN)]);
+    await withDefault(`ROLE ${APP}`, '"JWT.ROLE_NAME"', "clerk", async () => {
+      expect((await asApplication(shapes)).found).toEqual([
+        preset("jwt.role_name", from("the role")),
+      ]);
+    });
+  });
+
+  /** Runs `check` with a role the application can switch to. */
+  async function withRole(check: (role: string) => Promise<void>) {
+    const role = `${APP}_reader`;
+    await built.database.pool.query(
+      `CREATE ROLE ${role}; GRANT ${role} TO ${APP}`,
+    );
+    try {
+      await check(role);
+    } finally {
+      await built.database.pool.query(`DROP ROLE ${role}`);
+    }
+  }
+
+  it("finds a default of the session user after SET ROLE", async () => {
+    await withRole(async (role) => {
+      await withDefault(`ROLE ${APP}`, "app.tenant_id", TENANT_ID, async () => {
+        const setup = ["SET app.tenant_id = ''", `SET ROLE ${role}`];
+        expect((await asApplication(built, setup)).found).toEqual([
+          preset("app.tenant_id", from("the role")),
+        ]);
+      });
+    });
+  });
+
+  it("finds a default for all roles that the session hides", async () => {
+    // For every database of the server, so on a name no other file reads.
+    await withDefault("ROLE ALL", "jwt.tenant", TENANT_ID, async () => {
+      const setup = ["SET jwt.tenant = ''"];
+      expect((await asApplication(shapes, setup)).found).toEqual([
+        preset("jwt.Tenant", from("all roles")),
+      ]);
+    });
+  });
+
+  it("takes none for an unset role setting", async () => {
+    const claimed = await build(
+      document([entity("Customer")], [], {
+        roles: { owner: ["general"] },
+        claim_mapping: { tenant_claim: "app.tenant_id", role_claim: "role" },
+      }),
+    );
+    try {
+      expect((await asApplication(claimed)).found).toEqual([]);
+      // Only for `role`: elsewhere it is a value like any other.
+      const other = await asApplication(built, [], {}, "-c app.role=none");
+      expect(other.found).toEqual([preset("app.role", UNSEEN)]);
+      await withRole(async (role) => {
+        const { found } = await asApplication(claimed, [`SET ROLE ${role}`]);
+        expect(found).toEqual([preset("role", UNSEEN)]);
+      });
+    } finally {
+      await claimed.database.drop();
     }
   });
 

@@ -99,6 +99,7 @@ describe("planned policies", () => {
             withCheck: TENANT,
             printed:
               "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+            reads: "app.tenant_id",
           },
           {
             name: `${tableId}_role_read`,
@@ -106,6 +107,7 @@ describe("planned policies", () => {
             for: "select",
             using: readers,
             printed,
+            ...(printed !== "false" && { reads: "app.role" }),
           },
         ],
       })),
