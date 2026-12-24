@@ -116,8 +116,15 @@ export {
   checkOntologyDiskDrift,
   decodeOntologyFromNode,
   emitOntologyFromDisk,
+  planOntologyFileChange,
   type OntologyDiskDriftOptions,
   type OntologyDiskEmitOptions,
+  type OntologyFileChange,
+  type OntologyFileChangeError,
+  type OntologyFileChangeInput,
+  type OntologyFileChangeLink,
+  type OntologyFileVersion,
+  type OntologyKeptColumns,
 } from "./adapters/node/index.js";
 export {
   compileWorkOrders,

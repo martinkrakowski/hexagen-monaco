@@ -416,7 +416,7 @@ export function planOntologyChange(
 }
 
 /** Compute the destructive allowances implied by removals between the docs. */
-function destructiveAllowances(
+export function destructiveAllowances(
   beforeDoc: OntologyDocument,
   afterDoc: OntologyDocument,
 ): { entity?: string; field?: string; link?: string }[] {

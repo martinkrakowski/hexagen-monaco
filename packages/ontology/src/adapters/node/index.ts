@@ -54,6 +54,15 @@ export {
   type OntologyDiskEmitOptions,
 } from "./drift.js";
 export {
+  planOntologyFileChange,
+  type OntologyFileChange,
+  type OntologyFileChangeError,
+  type OntologyFileChangeInput,
+  type OntologyFileChangeLink,
+  type OntologyFileVersion,
+} from "./change.js";
+export { type OntologyKeptColumns } from "./kept-columns.js";
+export {
   readSqlDdlFromNode,
   readSqlDdlSnapshotFromNode,
   type ReadSqlDdlSnapshotOptions,
