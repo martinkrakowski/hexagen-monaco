@@ -23,6 +23,11 @@ export function AccountPage() {
             the free-tier quota unless a repo-priced plan is active.
           </p>
           <div className="flex flex-wrap gap-2">
+            <Link href="/account/organisations">
+              <Button variant="outline" size="sm">
+                Organisations
+              </Button>
+            </Link>
             <Link href="/billing">
               <Button variant="outline" size="sm">
                 Billing

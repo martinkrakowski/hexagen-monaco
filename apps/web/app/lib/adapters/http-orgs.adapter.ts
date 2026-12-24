@@ -57,6 +57,21 @@ export interface OrgInviteReceipt {
   expiresAt: string;
 }
 
+/** `GET /api/orgs/[orgId]/members`: present members and live invitations. */
+export interface OrgRoster {
+  members: {
+    userId: string;
+    login: string | null;
+    role: OrgRole;
+    createdAt: string;
+  }[];
+  pendingInvites: {
+    githubLogin: string;
+    role: OrgRole;
+    expiresAt: string;
+  }[];
+}
+
 /**
  * Client-side mirror of the server's slug rule (orgs + teams routes) so a
  * form can refuse obvious garbage before a round-trip. The server's UNIQUE
@@ -226,6 +241,28 @@ export class HttpOrgsAdapter {
     );
     if (!result.success) return result;
     return { success: true, value: undefined };
+  }
+
+  async listMembers(
+    orgId: string,
+  ): Promise<Result<OrgRoster, OrgsGatewayError>> {
+    const result = await this.request(
+      `/api/orgs/${encodeURIComponent(orgId)}/members`,
+    );
+    if (!result.success) return result;
+    const members = asArray<OrgRoster["members"][number]>(
+      result.value,
+      "members",
+    );
+    if (!members) return { success: false, error: missingPayload("members") };
+    const pendingInvites = asArray<OrgRoster["pendingInvites"][number]>(
+      result.value,
+      "pendingInvites",
+    );
+    if (!pendingInvites) {
+      return { success: false, error: missingPayload("pendingInvites") };
+    }
+    return { success: true, value: { members, pendingInvites } };
   }
 
   /** 202 + invite, or 409 for a present member — see `OrgInviteReceipt`. */

@@ -85,6 +85,7 @@ export async function GET(
       userId: m.userId,
       role: m.role,
       createdAt: m.createdAt,
+      login: m.login,
     })),
     pendingInvites: pending.map((invite) => ({
       githubLogin: invite.githubLogin,

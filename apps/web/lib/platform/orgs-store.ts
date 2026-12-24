@@ -111,6 +111,11 @@ export interface OrgMember {
   createdAt: string;
 }
 
+/** A roster row: the membership plus the GitHub login, when one is recorded. */
+export interface OrgMemberListing extends OrgMember {
+  login: string | null;
+}
+
 /** One membership row for the org switcher — org identity plus the caller's role. */
 export interface OrgMembershipSummary {
   id: string;
@@ -216,7 +221,7 @@ export interface OrgsRepository {
   /** The membership decision `requireTenant` asks on every request. */
   memberRole(orgId: string, userId: string): Promise<OrgRole | null>;
   listOrgIdsForUser(userId: string): Promise<string[]>;
-  listMembers(orgId: string): Promise<OrgMember[]>;
+  listMembers(orgId: string): Promise<OrgMemberListing[]>;
   /**
    * Records a pending invitation for a login (H1.2). A login whose earlier
    * invitation was accepted but who is no longer a member is invited afresh;
@@ -367,8 +372,13 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
     "SELECT role FROM org_members WHERE org_id = ? AND user_id = ?";
   const countOwners =
     "SELECT COUNT(*) AS n FROM org_members WHERE org_id = ? AND role = 'owner'";
-  const selectMembers =
-    "SELECT user_id, role, created_at FROM org_members WHERE org_id = ? ORDER BY created_at, user_id";
+  const selectMembers = `
+    SELECT m.user_id, m.role, m.created_at, u.github_login
+      FROM org_members m
+      LEFT JOIN users u ON u.id = m.user_id
+     WHERE m.org_id = ?
+     ORDER BY m.created_at, m.user_id
+  `;
   // P-A2: leaving an org leaves every team in it. A team membership that
   // outlived its org membership would be a live grant nobody can see from the
   // org page or revoke from it.
@@ -893,11 +903,13 @@ export function createOrgsRepository(db: PlatformDb): OrgsRepository {
         user_id: string;
         role: OrgRole;
         created_at: string;
+        github_login: string | null;
       }>(selectMembers, [orgId]);
       return rows.map((r) => ({
         userId: r.user_id,
         role: r.role,
         createdAt: r.created_at,
+        login: r.github_login,
       }));
     },
     async invite(orgId, githubLogin, role, audit) {

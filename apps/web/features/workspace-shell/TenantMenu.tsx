@@ -3,10 +3,11 @@
 import { useRef } from "react";
 import Link from "next/link";
 import { signOut } from "next-auth/react";
-import { Check, ChevronDown, LogOut, User } from "lucide-react";
+import { Building2, Check, ChevronDown, LogOut, User } from "lucide-react";
 import { Avatar, Badge } from "@hexagen/ui";
 import { useAppSession } from "../account-onboarding/useAppSession";
 import { useTenantOptional } from "@/contexts/TenantContext";
+import { ORG_ROLE_LABELS } from "../organisations/domain/role-labels";
 
 /**
  * Compact tenant switcher for the desktop header (P-U5): the current tenant
@@ -74,7 +75,7 @@ export function TenantMenu() {
           >
             <Avatar name={org.name} size="sm" />
             <span className="flex-1 truncate">{org.name}</span>
-            <Badge variant="outline">{org.role}</Badge>
+            <Badge variant="outline">{ORG_ROLE_LABELS[org.role]}</Badge>
             {activeTenantId === org.id && (
               <Check className="w-4 h-4 shrink-0" />
             )}
@@ -88,6 +89,14 @@ export function TenantMenu() {
         >
           <User className="w-4 h-4" />
           Account
+        </Link>
+        <Link
+          href="/account/organisations"
+          onClick={closeMenu}
+          className="w-full flex items-center gap-2 px-4 py-2 text-sm hover:bg-muted transition-colors"
+        >
+          <Building2 className="w-4 h-4" />
+          Organisations
         </Link>
         <button
           type="button"

@@ -349,6 +349,10 @@ describe("H1.2 — DELETE /api/orgs/[orgId]/members/[userId]", () => {
       memberParams("founder"),
     );
     assert.equal(res.status, 409);
+    assert.equal(
+      ((await res.json()) as { message: string }).message,
+      "This org would be left with no owner. Promote another owner first.",
+    );
     assert.equal(await store.orgs.memberRole(ORG, "founder"), "owner");
   });
 
@@ -544,6 +548,31 @@ describe("P-U0b — GET /api/orgs/[orgId]/members", () => {
     signedInAs("outsider");
     const res = await listRoster(getRoster(), orgParams);
     assert.equal(res.status, 403);
+  });
+
+  it("a member row adds the login and nothing else about the account", async () => {
+    const store = await seedOrg("owner", "founder");
+    const ada = await seedUser("ada");
+    await store.orgs.addMember(ORG, ada, "member");
+
+    signedInAs("founder");
+    const res = await listRoster(getRoster(), orgParams);
+    const body = (await res.json()) as {
+      members: Array<Record<string, unknown>>;
+    };
+
+    for (const member of body.members) {
+      assert.deepEqual(Object.keys(member).sort(), [
+        "createdAt",
+        "login",
+        "role",
+        "userId",
+      ]);
+    }
+    const byId = new Map(body.members.map((m) => [m.userId, m.login]));
+    assert.equal(byId.get(ada), "ada");
+    // No user row, so no login to show.
+    assert.equal(byId.get("founder"), null);
   });
 
   it("200 for a plain MEMBER: members and pending invites, expired invites excluded", async () => {
