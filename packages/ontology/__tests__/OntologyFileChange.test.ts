@@ -5,6 +5,7 @@ import {
   diffOntologyMigrations,
   planOntologyChange,
   planOntologyFileChange,
+  serializeOntologyChangePlan,
 } from "../src/index.js";
 import { destructiveAllowances } from "../src/core/OntologyChangePlan.js";
 
@@ -240,6 +241,11 @@ describe("columns that a change keeps", () => {
     if (!planned.success) throw planned.error;
     expect(value.report).toEqual(planned.value);
     expect(value.json).toContain("new_destructive_migration");
+    const json = serializeOntologyChangePlan(planned.value, {
+      isProxy: types.isProxy,
+    });
+    if (!json.success) throw json.error;
+    expect(value.json).toBe(json.value);
   });
 
   it("a property of another type is still a drop", () => {
@@ -302,6 +308,23 @@ describe("columns that a change keeps", () => {
     const value = change(doc([], property), doc([named("a", "many_to_many")]));
     expect(value.kept).toEqual([]);
     expect(destructive(value)).toEqual(["drop_field:Invoice.customer_id"]);
+  });
+
+  it("names the policies that stay as they were, not one whose access changes", () => {
+    const linked = (name: string) => doc([named(name, "many_to_many")]);
+    expect(change(linked("a"), linked("b")).unchangedPolicies).toContain(
+      "invoice_customer.invoice_customer_role_read",
+    );
+    const spelled = doc([]).replace('"name":"Customer"', '"name":"customer"');
+    expect(change(doc([]), spelled).unchangedPolicies).toContain(
+      "customer.customer_role_read",
+    );
+    const access = JSON.parse(spelled);
+    access.access.roles = { owner: ["general"], clerk: ["billing"] };
+    access.entities[0].sensitivity_group = "billing";
+    const changed = change(doc([]), JSON.stringify(access)).unchangedPolicies;
+    expect(changed).toContain("customer.customer_tenant_isolation");
+    expect(changed).not.toContain("customer.customer_role_read");
   });
 
   it("names what each key of a link references", () => {

@@ -28,6 +28,7 @@ import {
   type OntologyLinkColumns,
   type OntologyMigrationChange,
 } from "../../core/OntologyMigration.js";
+import { planPostgresRlsPolicies } from "../../core/PostgresRlsPolicies.js";
 import { defaultEmitters } from "./drift.js";
 import { findKeptColumns, type OntologyKeptColumns } from "./kept-columns.js";
 
@@ -75,6 +76,12 @@ export interface OntologyFileChange {
    * drop it, or its junction table, and `report` marks it as destructive.
    */
   readonly kept: readonly OntologyKeptColumns[];
+  /**
+   * `table.policy` of each policy that both versions define alike. The report
+   * names policies by entity and link, so a rename or a new spelling can list
+   * one of these as removed and added.
+   */
+  readonly unchangedPolicies: readonly string[];
   /** `table.field` of each enum property of a removed entity. */
   readonly removedTableEnums: readonly string[];
   /** The paths that the emitters of `emitOntologyFromDisk` write. */
@@ -164,6 +171,21 @@ export function planOntologyFileChange(
   const changes = migration.value.changes.filter((c) => !covered.has(c));
   const json = serializeOntologyChangePlan(report.value, { isProxy });
   if (!json.success) return refused(json.error);
+  const definitions: Map<string, string>[] = [];
+  for (const doc of [before.value, after.value]) {
+    const planned = planPostgresRlsPolicies(doc, { isProxy });
+    if (!planned.success) return refused(planned.error);
+    definitions.push(
+      new Map(
+        planned.value.flatMap(({ tableId, policies }) =>
+          policies.map(
+            (p) => [`${tableId}.${p.name}`, JSON.stringify(p)] as const,
+          ),
+        ),
+      ),
+    );
+  }
+  const [was, is] = definitions;
   const generated = new Set<string>();
   for (const emitter of defaultEmitters()) {
     for (const doc of [before.value, after.value]) {
@@ -181,6 +203,9 @@ export function planOntologyFileChange(
       changes.some((c) => c.entity === link.link && c.kind.endsWith("_link")),
     ),
     kept,
+    unchangedPolicies: [...was!.keys()].filter(
+      (key) => was!.get(key) === is!.get(key),
+    ),
     removedTableEnums: changes.flatMap((change) =>
       change.kind === "drop_entity"
         ? Object.entries(
