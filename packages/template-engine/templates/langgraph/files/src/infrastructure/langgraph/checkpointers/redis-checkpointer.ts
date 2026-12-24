@@ -14,12 +14,7 @@ export async function createCheckpointer(): Promise<RedisSaver> {
       "Redis checkpointer selected but REDIS_URL is not set. Install the bullmq template (which sets REDIS_URL) or define it manually.",
     );
   }
-  // RedisSaver.fromUrl is async — it connects + creates the indexes
-  // internally — so the result must be awaited before .setup() runs.
-  // Calling .setup() on the un-awaited Promise was a silent bug that
-  // would surface as "checkpointer.setup is not a function" the moment
-  // the cold-start path hit Redis instead of memory.
+  // fromUrl connects and creates the indexes itself; there is no setup() step.
   const checkpointer = await RedisSaver.fromUrl(url);
-  await checkpointer.setup();
   return checkpointer;
 }

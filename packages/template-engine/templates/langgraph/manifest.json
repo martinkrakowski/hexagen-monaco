@@ -161,7 +161,7 @@
     }
   ],
   "checklist": [
-    "Install LangGraph: yarn add @langchain/langgraph @langchain/core",
+    "Install LangGraph: yarn add @langchain/langgraph @langchain/core ws",
     "Merge .env.langgraph.example into .env.local",
     "Sanity check: POST /api/agent/invoke with { \"prompt\": \"Hello\" } — the example graph runs end-to-end against your llm-adapter",
     "For cross-request persistence, generate with checkpointing=supabase/redis/postgres: LANGGRAPH_CHECKPOINTER accepts memory or the backend chosen at install",

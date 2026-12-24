@@ -44,7 +44,7 @@ Customise the graph in `src/infrastructure/langgraph/graphs/<graph_type>.graph.t
 
 ## Notes for agents
 
-- `yarn add @langchain/langgraph @langchain/core`.
+- `yarn add @langchain/langgraph @langchain/core ws` (the production build resolves `ws`).
 - `LANGGRAPH_CHECKPOINTER` accepts `memory` or the backend chosen at install (`checkpointing`); re-run the
   generator for another one.
 - Streaming → `POST /api/agent/stream` (SSE).
