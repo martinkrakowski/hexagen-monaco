@@ -219,9 +219,14 @@ const long = "a".repeat(20_000);
 
 describe("a request refused before any model call is not counted", () => {
   it("spec, unreadable config", async () => {
+    // This route reaches a model through the selected port only.
+    const port = { sendRequest: vi.fn(), streamStructuredRequest: vi.fn() };
+    model.selector.mockReturnValueOnce(port);
     await call(generateSpec, { config: "a: 1" });
     assert.equal(used("generation"), 0);
-    assert.equal(model.provider.mock.calls.length, 0);
+    assert.equal(model.selector.mock.calls.length, 1);
+    assert.equal(port.sendRequest.mock.calls.length, 0);
+    assert.equal(port.streamStructuredRequest.mock.calls.length, 0);
   });
 
   it.each([
