@@ -127,6 +127,7 @@ function assertParsesAsTypeScript(content: string, label: string): void {
     .split("\n")
     .filter((line) => !/^import \{/.test(line) && !/^\s*export type/.test(line))
     .map((line) => line.replace(/^export const/, "const"))
+    .map((line) => line.replace("): PgTableExtraConfigValue[] =>", ") =>"))
     .join("\n");
   // `new Function` throws a SyntaxError on any parse failure.
   expect(() => new Function(body), label).not.toThrow();
@@ -315,7 +316,10 @@ describe("PostgresTargetEmitter — positive emission", () => {
       b.includes('pgTable("paint"'),
     )!;
     expect(paintBlock).toContain(
-      'color_id: colorIdEnum("color_id").notNull().references(() => color.id),',
+      'color_id: colorIdEnum("color_id").notNull(),',
+    );
+    expect(schema.content).toContain(
+      "foreignColumns: [color.tenant_id, color.id],",
     );
     expect(schema.content).not.toContain('undefined("id")');
     assertParsesAsTypeScript(schema.content, "schema.ts must parse");
@@ -369,15 +373,24 @@ describe("PostgresTargetEmitter — positive emission", () => {
     const schema = result.value.find((f) => f.path === "schema.ts")!;
     // many_to_one FK column mirrors Target's doublePrecision id...
     expect(schema.content).toContain(
-      'target_id: doublePrecision("target_id").notNull().references(() => target.id),',
+      'target_id: doublePrecision("target_id").notNull(),',
+    );
+    expect(schema.content).toContain(
+      "foreignColumns: [target.tenant_id, target.id],",
     );
     expect(schema.content).not.toContain('target_id: text("target_id")');
     // ...and the junction columns mirror each side's id type (pgEnum, boolean).
     expect(schema.content).toContain(
-      'left_side_id: leftSideIdEnum("left_side_id").notNull().references(() => leftSide.id),',
+      'left_side_id: leftSideIdEnum("left_side_id").notNull(),',
     );
     expect(schema.content).toContain(
-      'right_side_id: boolean("right_side_id").notNull().references(() => rightSide.id),',
+      "foreignColumns: [leftSide.tenant_id, leftSide.id],",
+    );
+    expect(schema.content).toContain(
+      'right_side_id: boolean("right_side_id").notNull(),',
+    );
+    expect(schema.content).toContain(
+      "foreignColumns: [rightSide.tenant_id, rightSide.id],",
     );
     expect(schema.content).not.toContain("left_side_id: uuid(");
     expect(schema.content).not.toContain("right_side_id: uuid(");

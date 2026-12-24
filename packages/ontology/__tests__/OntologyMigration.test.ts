@@ -938,9 +938,9 @@ describe("OntologyMigration — link and enum emission (fix round 2)", () => {
     if (!result.success) return;
     // one_to_many Customer->Project: the FK column lives on `project`.
     expect(result.value.files[0]!.content).toContain(
-      'ALTER TABLE "project" ADD COLUMN "customer_id" uuid REFERENCES "customer"("id"); -- nullable: safe add on existing rows',
+      'ALTER TABLE "project" ADD COLUMN "customer_id" uuid, ADD CONSTRAINT "project_tenant_id_customer_id_fk" FOREIGN KEY ("tenant_id", "customer_id") REFERENCES "customer"("tenant_id", "id"); -- nullable: safe add on existing rows',
     );
-    expect(result.value.files[0]!.content).not.toContain("NOT NULL REFERENCES");
+    expect(result.value.files[0]!.content).not.toContain("NOT NULL");
     expect(result.value.changes).toEqual([
       {
         kind: "add_link",
@@ -958,7 +958,7 @@ describe("OntologyMigration — link and enum emission (fix round 2)", () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.value.files[0]!.content).toContain(
-      'ALTER TABLE "project" ADD COLUMN "customer_id" uuid NOT NULL REFERENCES "customer"("id");',
+      'ALTER TABLE "project" ADD COLUMN "customer_id" uuid NOT NULL, ADD CONSTRAINT "project_tenant_id_customer_id_fk" FOREIGN KEY ("tenant_id", "customer_id") REFERENCES "customer"("tenant_id", "id");',
     );
   });
 

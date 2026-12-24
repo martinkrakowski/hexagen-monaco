@@ -14,7 +14,13 @@
 
 import { compilePostgresRlsPolicies } from "./PostgresRlsPolicies.js";
 import { linkTableFor } from "./LinkTables.js";
-import { uniqueIndexName } from "./UniqueIndexNames.js";
+import {
+  foreignKeyName,
+  inColumnOrder,
+  isTenantKey,
+  tenantKeyName,
+  uniqueIndexName,
+} from "./UniqueIndexNames.js";
 import type { EmittedFile, TargetEmitterPort } from "./TargetEmitterPort.js";
 import type {
   IsProxyDetector,
@@ -444,8 +450,14 @@ function buildTablePlan(
     });
   }
 
+  registry.claimSql(
+    tenantKeyName(tableId),
+    `${path}.name`,
+    "unique constraint",
+  );
+  // Identity keys of exactly `id` are covered by the constraint above.
   const indexName =
-    entity.identity_keys.length > 0
+    entity.identity_keys.length > 0 && !isTenantKey(entity.identity_keys)
       ? uniqueIndexName(tableId, entity.identity_keys)
       : undefined;
   if (indexName !== undefined) {
@@ -566,6 +578,35 @@ function claimFkColumn(
 // ---------------------------------------------------------------------------
 
 /**
+ * The parameter name of a table's extra config callback. It must not hide a
+ * referenced table's variable.
+ */
+function configParameter(referenced: readonly string[]): string {
+  let name = "table";
+  while (referenced.includes(name)) name = `${name}_`;
+  return name;
+}
+
+/**
+ * One foreign key over `tenant_id` and `column`, referencing the target's
+ * `(tenant_id, id)`. `target` is the variable the key is read from.
+ */
+function foreignKeyLines(
+  parameter: string,
+  tableId: string,
+  column: string,
+  target: string,
+): string {
+  return [
+    `  foreignKey_({`,
+    `    name: "${foreignKeyName(tableId, column)}",`,
+    `    columns: [${parameter}.tenant_id, ${parameter}.${column}],`,
+    `    foreignColumns: [${target}.tenant_id, ${target}.id],`,
+    `  }),`,
+  ].join("\n");
+}
+
+/**
  * The ONE escaping path for every ontology string value interpolated into a
  * generated TypeScript string literal. `JSON.stringify` escapes quotes,
  * backslashes, control characters, and line separators, so untrusted enum
@@ -641,7 +682,9 @@ function renderSchema(plans: readonly TablePlan[]): string {
       plan.entity.properties,
       "id",
     );
-    // System columns: id, tenant_id (D8), provenance (D3).
+    // System columns: tenant_id (D8), id, provenance (D3). `tenant_id` comes
+    // first, as it does in every constraint.
+    lines.push(`  tenant_id: uuid("tenant_id").notNull(),`);
     if (declaredId) {
       const idProp = plan.entity.properties["id"];
       const idEnumPlan = plan.enums.find((e) => e.propKey === "id");
@@ -650,7 +693,6 @@ function renderSchema(plans: readonly TablePlan[]): string {
     } else {
       lines.push(`  id: uuid("id").defaultRandom().primaryKey(),`);
     }
-    lines.push(`  tenant_id: uuid("tenant_id").notNull(),`);
     lines.push(`  source_system: text("source_system").notNull(),`);
     lines.push(`  source_record_id: text("source_record_id").notNull(),`);
     lines.push(`  source_location: text("source_location").notNull(),`);
@@ -663,24 +705,48 @@ function renderSchema(plans: readonly TablePlan[]): string {
     for (const fk of plan.foreignKeys) {
       const target = plans.find((p) => p.tableId === fk.targetTableId);
       lines.push(
-        `  ${fk.columnName}: ${referencedIdColumn(target, fk.columnName, usedImports, localEnumRefs)}.notNull().references(() => ${target?.tsName ?? fk.columnName.slice(0, -3)}.id),`,
+        `  ${fk.columnName}: ${referencedIdColumn(target, fk.columnName, usedImports, localEnumRefs)}.notNull(),`,
       );
     }
-    const indexLines =
-      plan.uniqueIndexName === undefined
-        ? []
-        : [
-            `  uniqueIndex("${plan.uniqueIndexName}").on(table.tenant_id, ${plan.entity.identity_keys
-              .map((k) => `table.${k}`)
-              .join(", ")}),`,
-          ];
-    if (indexLines.length > 0) usedImports.add("uniqueIndex");
-    const head = `export const ${plan.tsName} = pgTable("${plan.tableId}", {`;
-    const body = lines.join("\n");
+    // A foreign key to the table itself reads the callback's parameter.
+    const targets = plan.foreignKeys.map((fk) => ({
+      column: fk.columnName,
+      tsName:
+        fk.targetTableId === plan.tableId
+          ? undefined
+          : plans.find((p) => p.tableId === fk.targetTableId)!.tsName,
+    }));
+    const param = configParameter(targets.map((t) => t.tsName ?? ""));
+    const extraLines: string[] = [];
+    if (plan.uniqueIndexName !== undefined) {
+      usedImports.add("uniqueIndex");
+      extraLines.push(
+        `  uniqueIndex("${plan.uniqueIndexName}").on(${param}.tenant_id, ${inColumnOrder(
+          plan.entity.identity_keys,
+        )
+          .map((k) => `${param}.${k}`)
+          .join(", ")}),`,
+      );
+    }
+    usedImports.add("unique");
+    extraLines.push(
+      `  unique_("${tenantKeyName(plan.tableId)}").on(${param}.tenant_id, ${param}.id),`,
+    );
+    for (const { column, tsName } of targets) {
+      usedImports.add("foreignKey");
+      extraLines.push(
+        foreignKeyLines(param, plan.tableId, column, tsName ?? param),
+      );
+    }
+    // Tables that reference each other need the return type written out, or
+    // TypeScript cannot infer either of them.
+    let returns = "";
+    if (targets.some((t) => t.tsName !== undefined)) {
+      usedImports.add("PgTableExtraConfigValue");
+      returns = ": PgTableExtraConfigValue[]";
+    }
     tableBlocks.push(
-      indexLines.length > 0
-        ? `${head}\n${body}\n}, (table) => [\n${indexLines.join("\n")}\n]);`
-        : `${head}\n${body}\n});`,
+      `export const ${plan.tsName} = pgTable("${plan.tableId}", {\n${lines.join("\n")}\n}, (${param})${returns} => [\n${extraLines.join("\n")}\n]);`,
     );
   }
 
@@ -690,16 +756,22 @@ function renderSchema(plans: readonly TablePlan[]): string {
       const fromTarget = plans.find((p) => p.tableId === junction.fromTableId);
       const toTarget = plans.find((p) => p.tableId === junction.toTableId);
       usedImports.add("uniqueIndex");
+      usedImports.add("foreignKey");
+      const fromName = fromTarget!.tsName;
+      const toName = toTarget!.tsName;
+      const param = configParameter([fromName, toName]);
       tableBlocks.push(
         `export const ${junction.tsName} = pgTable("${junction.junctionId}", {\n` +
           `  tenant_id: uuid("tenant_id").notNull(),\n` +
           `  source_system: text("source_system").notNull(),\n` +
           `  source_record_id: text("source_record_id").notNull(),\n` +
           `  source_location: text("source_location").notNull(),\n` +
-          `  ${junction.fromColumn}: ${referencedIdColumn(fromTarget, junction.fromColumn, usedImports, localEnumRefs)}.notNull().references(() => ${fromTarget?.tsName}.id),\n` +
-          `  ${junction.toColumn}: ${referencedIdColumn(toTarget, junction.toColumn, usedImports, localEnumRefs)}.notNull().references(() => ${toTarget?.tsName}.id),\n` +
-          `}, (table) => [\n` +
-          `  uniqueIndex("${junction.indexName}").on(table.tenant_id, table.${junction.fromColumn}, table.${junction.toColumn}),\n` +
+          `  ${junction.fromColumn}: ${referencedIdColumn(fromTarget, junction.fromColumn, usedImports, localEnumRefs)}.notNull(),\n` +
+          `  ${junction.toColumn}: ${referencedIdColumn(toTarget, junction.toColumn, usedImports, localEnumRefs)}.notNull(),\n` +
+          `}, (${param}) => [\n` +
+          `  uniqueIndex("${junction.indexName}").on(${param}.tenant_id, ${param}.${junction.fromColumn}, ${param}.${junction.toColumn}),\n` +
+          `${foreignKeyLines(param, junction.junctionId, junction.fromColumn, fromName)}\n` +
+          `${foreignKeyLines(param, junction.junctionId, junction.toColumn, toName)}\n` +
           `]);`,
       );
     }
@@ -708,14 +780,26 @@ function renderSchema(plans: readonly TablePlan[]): string {
   const imports = [
     "boolean",
     "doublePrecision",
+    "foreignKey",
     "pgEnum",
     "pgTable",
     "text",
+    "unique",
     "uniqueIndex",
     "uuid",
   ]
     .filter((name) => usedImports.has(name))
-    .concat([...localEnumRefs].sort(compareCodePoint));
+    // Aliased: a table variable may be `unique` or `foreignKey`, and it never
+    // ends in an underscore.
+    .map((name) =>
+      name === "unique" || name === "foreignKey" ? `${name} as ${name}_` : name,
+    )
+    .concat([...localEnumRefs].sort(compareCodePoint))
+    .concat(
+      usedImports.has("PgTableExtraConfigValue")
+        ? ["type PgTableExtraConfigValue"]
+        : [],
+    );
   const header = `// GENERATED by @hexagen/ontology PostgresTargetEmitter — do not edit.\nimport { ${imports.join(", ")} } from "drizzle-orm/pg-core";`;
   return `${header}\n\n${[...enumBlocks, ...tableBlocks].join("\n\n")}\n`;
 }
