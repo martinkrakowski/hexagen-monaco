@@ -72,6 +72,11 @@ export interface AppliedProject {
    * never the form or the canvas.
    */
   onScreen: boolean;
+  /**
+   * True when the project was edited here while the request was on its way.
+   * The form and the canvas must then keep what they hold.
+   */
+  edited: boolean;
 }
 
 /**
@@ -82,7 +87,7 @@ export interface ProjectWriteHold {
   /** Show and save the returned project, then start saving again. */
   apply(result: AppliedProject): void | Promise<void>;
   /**
-   * Start saving again with nothing changed here. `uncertain` means the server
+   * Start saving again, any edit made here meanwhile included. `uncertain` means the server
    * may have changed the project: read it again before writing.
    */
   release(state: { uncertain: boolean }): void;
@@ -95,7 +100,10 @@ export interface ArchitectureChangeProject {
   /** False for a project that exists in this browser only. */
   onServer: boolean;
   canWrite: boolean;
-  /** Any value that is different after each local edit of the project. */
+  /**
+   * Any value that is different after each local edit of the project, and
+   * only then: saving and loading are not edits.
+   */
   editKey: unknown;
   /** Finish the pending saves. False when the project could not be saved. */
   flush(): Promise<boolean>;
@@ -230,7 +238,13 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
   const abortRef = useRef<AbortController | null>(null);
   /** Projects with a decision on its way. */
   const decidingRef = useRef(new Set<string>());
-  const editsRef = useRef(0);
+  /** Local edits seen, counted for each project. */
+  const editsRef = useRef(new Map<string, number>());
+  const seenEditRef = useRef({ key, editKey });
+  const editsOf = useCallback(
+    (projectKey: string) => editsRef.current.get(projectKey) ?? 0,
+    [],
+  );
   const askedAtEditRef = useRef(0);
   /** The text behind an open question, kept only while it is open. */
   const firstIntentRef = useRef("");
@@ -256,12 +270,16 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
   }, [key, commit, stopAsking]);
 
   useLayoutEffect(() => {
-    editsRef.current += 1;
+    const seen = seenEditRef.current;
+    seenEditRef.current = { key, editKey };
+    // Another project's content is not an edit of either one.
+    if (seen.key !== key || Object.is(seen.editKey, editKey)) return;
+    editsRef.current.set(key, editsOf(key) + 1);
     const { state } = slotRef.current;
     if (state.status === "proposal" && !state.stale) {
       commit({ state: { ...state, stale: true } });
     }
-  }, [editKey, commit]);
+  }, [key, editKey, commit, editsOf]);
 
   const expiresAt =
     slot.state.status === "proposal" && !slot.state.expired
@@ -307,6 +325,9 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
       const abort = new AbortController();
       abortRef.current = abort;
       commit({ state: { status: "working" } });
+      // Taken before saving, so an edit made during the save counts.
+      const askedAt = editsOf(projectKey);
+      askedAtEditRef.current = askedAt;
 
       const saved = await flush().catch(() => false);
       if (token !== tokenRef.current) return;
@@ -316,7 +337,6 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
         });
         return;
       }
-      askedAtEditRef.current = editsRef.current;
 
       const outcome = await proposeArchitectureChange(
         { projectId, tenantId },
@@ -337,14 +357,14 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
         state: {
           status: "proposal",
           proposal: outcome.proposal,
-          stale: editsRef.current !== askedAtEditRef.current,
+          stale: editsOf(projectKey) !== askedAt,
           expired: outcome.proposal.expiresAt <= Date.now(),
           rejecting: false,
           problem: null,
         },
       });
     },
-    [available, commit, stopAsking],
+    [available, commit, stopAsking, editsOf],
   );
 
   const answer = useCallback(
@@ -382,7 +402,8 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
           state: { ...state, status: "accepting", problem: null },
         });
         const writes = await hold().catch(() => null);
-        const edited = editsRef.current !== askedAtEditRef.current;
+        const sentAt = askedAtEditRef.current;
+        const edited = editsOf(projectKey) !== sentAt;
         if (!isCurrent(projectKey) || !writes || edited) {
           writes?.release({ uncertain: false });
           if (!isCurrent(projectKey)) return;
@@ -420,6 +441,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
           project: outcome.project,
           rev: outcome.rev,
           onScreen: isCurrent(projectKey),
+          edited: editsOf(projectKey) !== sentAt,
         });
         if (!isCurrent(projectKey)) return;
         commit({
@@ -430,7 +452,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
         decidingRef.current.delete(projectKey);
       }
     },
-    [available, commit, isCurrent],
+    [available, commit, isCurrent, editsOf],
   );
 
   const reject = useCallback(async (): Promise<void> => {
@@ -465,7 +487,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
 
   const undo = useCallback(async (): Promise<void> => {
     const { state, last, key: projectKey } = slotRef.current;
-    const { projectId, tenantId, hold } = projectRef.current;
+    const { projectId, tenantId, flush, hold } = projectRef.current;
     if (!available || !projectId || !last?.canUndo) return;
     if (state.status === "working" || decidingRef.current.has(projectKey)) {
       return;
@@ -481,6 +503,15 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
     decidingRef.current.add(projectKey);
     try {
       commit({ last: { ...last, undoing: true, problem: null } });
+      const startedAt = editsOf(projectKey);
+      // Holding drops the pending save, so the edits are saved first. The
+      // server then refuses an undo that would write over them.
+      const saved = await flush().catch(() => false);
+      if (!isCurrent(projectKey)) return;
+      if (!saved) {
+        commit({ last: { ...last, problem: "save_failed" } });
+        return;
+      }
       const writes = await hold().catch(() => null);
       if (!writes || !isCurrent(projectKey)) {
         writes?.release({ uncertain: false });
@@ -488,6 +519,10 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
           commit({ last: { ...last, problem: "save_failed" } });
         }
         return;
+      }
+      if (editsOf(projectKey) !== startedAt) {
+        writes.release({ uncertain: false });
+        return over("project_changed");
       }
       const outcome = await decideArchitectureChange(
         { projectId, tenantId },
@@ -508,6 +543,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
         project: outcome.project,
         rev: outcome.rev,
         onScreen: isCurrent(projectKey),
+        edited: editsOf(projectKey) !== startedAt,
       });
       if (!isCurrent(projectKey)) return;
       // An open proposal was made for the version that is now gone.
@@ -516,7 +552,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
     } finally {
       decidingRef.current.delete(projectKey);
     }
-  }, [available, commit, isCurrent, stopAsking]);
+  }, [available, commit, isCurrent, stopAsking, editsOf]);
 
   // Nothing of another project is shown, not even for one render.
   const shown = slot.key === key;
