@@ -66,6 +66,7 @@ export function useArchitectureChangesAvailable(): boolean {
 /** The project after an accept or an undo, as the server answered it. */
 export interface AppliedProject {
   project: SavedProject;
+  /** Null when not known: read the project again before writing to it. */
   rev: string | null;
   /**
    * False when the user has left this project: update its saved record only,
@@ -216,6 +217,8 @@ interface Slot {
   key: string;
   state: ArchitectureChangeState;
   last: LastAcceptedChange | null;
+  /** The project's edit count when the open proposal was asked for. */
+  askedAtEdit: number;
 }
 
 export function useArchitectureChange(project: ArchitectureChangeProject) {
@@ -224,7 +227,12 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
   const key = JSON.stringify([tenantId, projectId]);
 
   // The ref is what the actions read, so two clicks in one tick see the first.
-  const slotRef = useRef<Slot>({ key, state: IDLE, last: null });
+  const slotRef = useRef<Slot>({
+    key,
+    state: IDLE,
+    last: null,
+    askedAtEdit: 0,
+  });
   const [slot, setSlot] = useState<Slot>(slotRef.current);
   const commit = useCallback((next: Partial<Slot>) => {
     slotRef.current = { ...slotRef.current, ...next };
@@ -245,7 +253,6 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
     (projectKey: string) => editsRef.current.get(projectKey) ?? 0,
     [],
   );
-  const askedAtEditRef = useRef(0);
   /** The text behind an open question, kept only while it is open. */
   const firstIntentRef = useRef("");
 
@@ -327,7 +334,6 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
       commit({ state: { status: "working" } });
       // Taken before saving, so an edit made during the save counts.
       const askedAt = editsOf(projectKey);
-      askedAtEditRef.current = askedAt;
 
       const saved = await flush().catch(() => false);
       if (token !== tokenRef.current) return;
@@ -354,6 +360,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
         return;
       }
       commit({
+        askedAtEdit: askedAt,
         state: {
           status: "proposal",
           proposal: outcome.proposal,
@@ -387,7 +394,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
 
   const accept = useCallback(
     async (options: { confirmedRemovals?: boolean } = {}): Promise<void> => {
-      const { state, key: projectKey } = slotRef.current;
+      const { state, key: projectKey, askedAtEdit } = slotRef.current;
       const { projectId, tenantId, hold } = projectRef.current;
       if (!available || !projectId || state.status !== "proposal") return;
       if (decidingRef.current.has(projectKey)) return;
@@ -402,8 +409,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
           state: { ...state, status: "accepting", problem: null },
         });
         const writes = await hold().catch(() => null);
-        const sentAt = askedAtEditRef.current;
-        const edited = editsOf(projectKey) !== sentAt;
+        const edited = editsOf(projectKey) !== askedAtEdit;
         if (!isCurrent(projectKey) || !writes || edited) {
           writes?.release({ uncertain: false });
           if (!isCurrent(projectKey)) return;
@@ -424,9 +430,15 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
           const code = outcome.kind === "failed" ? outcome.code : "unknown";
           writes.release({ uncertain: UNCERTAIN.includes(code) });
           if (!isCurrent(projectKey)) return;
+          // Another project may have asked meanwhile: put the count back too.
           commit({
+            askedAtEdit,
             state: RETRYABLE.includes(code)
-              ? { ...state, problem: code }
+              ? {
+                  ...state,
+                  stale: editsOf(projectKey) !== askedAtEdit,
+                  problem: code,
+                }
               : { status: "failed", code, during: "accept" },
           });
           return;
@@ -441,7 +453,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
           project: outcome.project,
           rev: outcome.rev,
           onScreen: isCurrent(projectKey),
-          edited: editsOf(projectKey) !== sentAt,
+          edited: editsOf(projectKey) !== askedAtEdit,
         });
         if (!isCurrent(projectKey)) return;
         commit({
@@ -456,7 +468,7 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
   );
 
   const reject = useCallback(async (): Promise<void> => {
-    const { state, key: projectKey } = slotRef.current;
+    const { state, key: projectKey, askedAtEdit } = slotRef.current;
     const { projectId, tenantId } = projectRef.current;
     if (!available || !projectId || state.status !== "proposal") return;
     if (decidingRef.current.has(projectKey)) return;
@@ -476,14 +488,20 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
         return;
       }
       commit({
+        askedAtEdit,
         state: RETRYABLE.includes(outcome.code)
-          ? { ...state, rejecting: false, problem: outcome.code }
+          ? {
+              ...state,
+              stale: state.stale || editsOf(projectKey) !== askedAtEdit,
+              rejecting: false,
+              problem: outcome.code,
+            }
           : { status: "failed", code: outcome.code, during: "reject" },
       });
     } finally {
       decidingRef.current.delete(projectKey);
     }
-  }, [available, commit, isCurrent]);
+  }, [available, commit, isCurrent, editsOf]);
 
   const undo = useCallback(async (): Promise<void> => {
     const { state, last, key: projectKey } = slotRef.current;
