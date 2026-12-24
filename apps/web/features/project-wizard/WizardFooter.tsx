@@ -6,6 +6,7 @@ interface WizardFooterProps {
   onBack?: () => void;
   onNext?: () => void;
   onGenerate?: () => void;
+  onSaveCopy?: () => void;
   canProceed?: boolean;
   isGenerating?: boolean;
   currentStep?: number;
@@ -19,6 +20,7 @@ export function WizardFooter({
   onBack,
   onNext,
   onGenerate,
+  onSaveCopy,
   canProceed = true,
   isGenerating = false,
   currentStep,
@@ -60,6 +62,16 @@ export function WizardFooter({
             className="px-8 py-2.5 text-sm font-bold text-primary-foreground bg-primary hover:bg-primary/90 rounded-md shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isGenerating ? "Generating..." : nextLabel}
+          </button>
+        )}
+        {onSaveCopy && (
+          <button
+            type="button"
+            onClick={onSaveCopy}
+            disabled={isGenerating}
+            className="px-6 py-2 text-sm font-medium text-foreground bg-muted hover:bg-muted/80 rounded-md transition-colors border border-input disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            Save as copy
           </button>
         )}
         {!showNext && onGenerate && (

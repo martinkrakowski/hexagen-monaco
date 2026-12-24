@@ -372,6 +372,18 @@ export const GeneratorBlockSchema = z
   })
   .passthrough();
 
+/**
+ * Optional pointer to the domain ontology, a sibling file of the manifest. Both
+ * paths are relative to the workspace root; whether they stay inside it is
+ * checked where they are used (`@hexagen/sync`), because that needs the disk.
+ */
+export const OntologyBlockSchema = z
+  .object({
+    source: z.string().min(1),
+    out_dir: z.string().min(1),
+  })
+  .strict();
+
 export const IndexManifestSchema = z
   .object({
     // Toolchain-compatibility stamp (see manifest-schema-version.ts). Note
@@ -420,6 +432,7 @@ export const IndexManifestSchema = z
       .optional(),
     mvk: z.record(z.unknown()).optional(),
     cross_context: z.array(CrossContextEdgeSchema).optional(),
+    ontology: OntologyBlockSchema.optional(),
     workspace_config: z.string().optional(),
     legacy_config: z.string().optional(),
   })
@@ -502,6 +515,7 @@ export const ManifestSchema = z
       )
       .optional(),
     workspaceDefaults: z.record(z.unknown()).optional(),
+    ontology: OntologyBlockSchema.optional(),
     // Both side-car pointers. `mergeSplitManifest` resolves `workspace_config`
     // into the `monorepo`/`generator` blocks above and then carries the pointer
     // through with every other index key, so the merged (flat) form has to

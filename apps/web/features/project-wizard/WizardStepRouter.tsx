@@ -167,6 +167,7 @@ export function WizardStepRouter({
               ? Object.keys(editedFiles).sort()
               : []
           }
+          saveCopy={lifecycle.saveCopy}
           currentStep={stepNumber}
           totalSteps={totalSteps}
           title={title}

@@ -606,3 +606,41 @@ describe("reapLegacyFolders – report contract", () => {
     });
   });
 });
+
+describe("reapLegacyFolders – folder locations", () => {
+  for (const dryRun of [false, true]) {
+    it(`stops when the module folder links outside the workspace (dryRun=${dryRun})`, async (t) => {
+      if (process.platform === "win32") {
+        t.skip(); // creating links needs elevated rights on Windows
+        return;
+      }
+      await withTempWorkspace(async ({ workspaceRoot }) => {
+        const outside = await fs.mkdtemp(
+          path.join(path.dirname(workspaceRoot), "reap-outside-"),
+        );
+        try {
+          await fs.mkdir(path.join(outside, "domain"));
+          await fs.mkdir(path.join(workspaceRoot, "packages"), {
+            recursive: true,
+          });
+          const modulePath = path.join(workspaceRoot, "packages", "orders");
+          await fs.symlink(outside, modulePath);
+
+          const { logger } = makeCapturingLogger();
+          const config = makeConfig(workspaceRoot, EMPTY_MANIFEST, {
+            logger,
+            dryRun,
+          });
+
+          await assert.rejects(
+            reapLegacyFolders(modulePath, config),
+            /not inside/,
+          );
+          assert.equal(await exists(path.join(outside, "domain")), true);
+        } finally {
+          await fs.rm(outside, { recursive: true, force: true });
+        }
+      });
+    });
+  }
+});

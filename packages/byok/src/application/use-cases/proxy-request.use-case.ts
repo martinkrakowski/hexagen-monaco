@@ -1,6 +1,7 @@
 import type { Result, ByokError } from "../../domain/index.js";
 import { ok, err } from "../../domain/index.js";
 import { constructAAD } from "../../domain/index.js";
+import type { AAD } from "../../domain/value-objects/aad.vo.js";
 import type {
   ProxyRequestPort,
   ProxyRequestInput,
@@ -51,54 +52,66 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
 
   private async decryptKey(
     input: ProxyRequestInput,
-  ): Promise<Result<{ rawKey: string; version: number }, ByokError>> {
-    const aad = constructAAD(input.userId);
-    const decryptResult = await this.encryption.decrypt({
-      ciphertext: input.ciphertext,
-      aad,
-    });
+  ): Promise<Result<{ rawKey: string; version: number; aad: AAD }, ByokError>> {
+    const found = await this.metadataStore.findByUserAndProvider(
+      input.userId,
+      input.provider,
+    );
+    if (!found.success) {
+      return found;
+    }
 
-    if (!decryptResult.success) {
-      await this.auditLog.record({
-        eventType: "byok.decrypt_failure",
+    if (found.value) {
+      const aad = constructAAD({
         userId: input.userId,
         provider: input.provider,
-        timestamp: new Date().toISOString(),
-        details: { reason: "decrypt_failed" },
+        keyId: found.value.keyId,
       });
-      return err({ kind: "invalid_ciphertext", message: "Decryption failed" });
+      const decrypted = await this.encryption.decrypt({
+        ciphertext: input.ciphertext,
+        aad,
+      });
+      if (decrypted.success) {
+        return ok({ ...decrypted.value, aad }) as Result<
+          { rawKey: string; version: number; aad: AAD },
+          ByokError
+        >;
+      }
     }
-    return ok({
-      rawKey: decryptResult.value.rawKey,
-      version: decryptResult.value.version,
-    }) as Result<{ rawKey: string; version: number }, ByokError>;
+
+    await this.auditLog.record({
+      eventType: "byok.decrypt_failure",
+      userId: input.userId,
+      provider: input.provider,
+      timestamp: new Date().toISOString(),
+      details: { reason: "decrypt_failed" },
+    });
+    return err({ kind: "invalid_ciphertext", message: "Decryption failed" });
   }
 
-  private async rotateIfNeeded(
-    rawKey: string,
-    currentVersion: number,
+  private async reencryptIfNotCurrent(
+    decrypted: { rawKey: string; version: number; aad: AAD },
     input: ProxyRequestInput,
   ): Promise<string | undefined> {
-    if (currentVersion >= this.encryption.getActiveKeyVersion()) {
+    const current = this.encryption.getActiveKeyVersion();
+    if (decrypted.version === current) {
       return undefined;
     }
-    const aad = constructAAD(input.userId);
-    const rotateResult = await this.encryption.encrypt({
-      rawKey,
-      aad,
-      version: this.encryption.getActiveKeyVersion(),
-      provider: input.provider,
+    const result = await this.encryption.encrypt({
+      rawKey: decrypted.rawKey,
+      aad: decrypted.aad,
+      version: current,
     });
 
-    if (rotateResult.success) {
+    if (result.success) {
       await this.auditLog.record({
         eventType: "byok.key_rotated",
         userId: input.userId,
         provider: input.provider,
         timestamp: new Date().toISOString(),
-        details: { newVersion: rotateResult.value.version },
+        details: { newVersion: result.value.version },
       });
-      return rotateResult.value.ciphertext;
+      return result.value.ciphertext;
     }
     return undefined;
   }
@@ -112,7 +125,7 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
     const decryptCheck = await this.decryptKey(input);
     if (!decryptCheck.success) return decryptCheck;
 
-    const { rawKey, version } = decryptCheck.value;
+    const { rawKey } = decryptCheck.value;
 
     const proxyResult = await this.providerProxy.proxy({
       rawKey,
@@ -131,7 +144,10 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
       return proxyResult;
     }
 
-    const rotatedCiphertext = await this.rotateIfNeeded(rawKey, version, input);
+    const rotatedCiphertext = await this.reencryptIfNotCurrent(
+      decryptCheck.value,
+      input,
+    );
 
     await this.auditLog.record({
       eventType: "byok.proxy_called",
@@ -156,7 +172,7 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
     const decryptCheck = await this.decryptKey(input);
     if (!decryptCheck.success) return decryptCheck;
 
-    const { rawKey, version } = decryptCheck.value;
+    const { rawKey } = decryptCheck.value;
 
     const streamResult = await this.providerProxy.streamProxy({
       rawKey,
@@ -175,7 +191,10 @@ export class ProxyRequestUseCase implements ProxyRequestPort {
       return streamResult;
     }
 
-    const rotatedCiphertext = await this.rotateIfNeeded(rawKey, version, input);
+    const rotatedCiphertext = await this.reencryptIfNotCurrent(
+      decryptCheck.value,
+      input,
+    );
 
     await this.auditLog.record({
       eventType: "byok.proxy_called",

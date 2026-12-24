@@ -22,4 +22,5 @@ depends_on:
   - visualization
   - governance
   - template-engine
+  - ontology
 plane: infrastructure

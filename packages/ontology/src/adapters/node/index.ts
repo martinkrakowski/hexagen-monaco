@@ -49,7 +49,9 @@ export function decodeOntologyFromNode(
 
 export {
   checkOntologyDiskDrift,
+  emitOntologyFromDisk,
   type OntologyDiskDriftOptions,
+  type OntologyDiskEmitOptions,
 } from "./drift.js";
 export {
   readSqlDdlSnapshotFromNode,
