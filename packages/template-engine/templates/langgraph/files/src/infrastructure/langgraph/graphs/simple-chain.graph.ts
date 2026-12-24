@@ -2,6 +2,7 @@ import { END, START, StateGraph } from "@langchain/langgraph";
 import type { BaseCheckpointSaver } from "@langchain/langgraph";
 import { GraphStateAnnotation } from "../state/graph-state";
 import { routeAfterError } from "../edges/routing";
+import { HUMAN_REVIEW_NODE } from "../nodes/human-review.name";
 import { inputProcessorNode } from "../nodes/input-processor.node";
 import { llmCallNode } from "../nodes/llm-call.node";
 import { outputFormatterNode } from "../nodes/output-formatter.node";
@@ -56,16 +57,16 @@ export async function buildMainGraph(checkpointer: BaseCheckpointSaver) {
       );
     }
     builder
-      .addNode("human-review", humanReviewNode)
+      .addNode(HUMAN_REVIEW_NODE, humanReviewNode)
       .addEdge(START, "input-processor")
       .addEdge("input-processor", "llm-call")
       .addConditionalEdges("llm-call", routeAfterError, {
-        continue: "human-review",
+        continue: HUMAN_REVIEW_NODE,
         error: "output-formatter",
       })
-      .addEdge("human-review", "output-formatter")
+      .addEdge(HUMAN_REVIEW_NODE, "output-formatter")
       .addEdge("output-formatter", END);
-    interruptBefore.push("human-review");
+    interruptBefore.push(HUMAN_REVIEW_NODE);
   } else {
     builder
       .addEdge(START, "input-processor")

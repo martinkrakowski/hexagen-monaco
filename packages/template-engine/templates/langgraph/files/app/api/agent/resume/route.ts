@@ -49,11 +49,9 @@ export async function POST(request: Request): Promise<NextResponse> {
       { status: 501 },
     );
   }
-  // resume() writes ONLY humanInput as a partial state update. The
-  // checkpointer restores the rest of the paused state (including the
-  // original `input` prompt) for the matching thread_id, so the original
-  // user question is preserved instead of being overwritten by the
-  // reviewer's text.
+  // resume() writes ONLY humanInput to the paused state of this thread and
+  // continues from the pause. A thread that is not paused (unknown, or
+  // already resumed) comes back as `invalid-input`.
   const result = await langGraphAdapter.resume(threadId, humanInput);
   if (!result.ok) {
     const status = result.error.kind === "invalid-input" ? 400 : 500;

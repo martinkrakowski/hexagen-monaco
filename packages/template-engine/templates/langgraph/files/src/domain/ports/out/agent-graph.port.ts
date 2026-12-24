@@ -12,11 +12,10 @@ export interface AgentGraphPort {
   ): Promise<GraphInvokeResult>;
   /**
    * Continue a graph paused at a human-review interrupt. Distinct from
-   * invoke() because resume passes ONLY the reviewer's input as a partial
-   * state update — the original prompt and the rest of the checkpointed
-   * state are restored by LangGraph from the matching thread_id. Mixing
-   * this into invoke() would mean overwriting `state.input` with the
-   * reviewer's text and losing the original prompt.
+   * invoke(), which starts a new run: resume writes ONLY the reviewer's
+   * input to the paused state and continues from the pause, so the nodes
+   * already run are not run again and the original prompt is kept. A thread
+   * that is not paused is refused as `invalid-input`.
    */
   resume?(
     threadId: string,
