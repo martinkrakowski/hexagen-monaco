@@ -66,6 +66,11 @@ describe("quoted names", () => {
     ]);
   });
 
+  it("ends a -- comment at a lone carriage return", () => {
+    const [table] = read("CREATE TABLE t (a int, -- x\r b int,\n c int);");
+    expect(table.columns.map((c) => c.name)).toEqual(["a", "b", "c"]);
+  });
+
   it("accepts a last statement without ';' when it parses in full", () => {
     expect(read("CREATE TABLE t (a int)")).toHaveLength(1);
   });
@@ -100,6 +105,8 @@ describe("refusals", () => {
     "CREATE TABLE t (a int); junk",
     "CREATE TABLE t (a int); $$ ; MARKER $$;",
     "CREATE TABLE t (a int MARKER);",
+    "CREATE TABLE t (a int, /* old /* x */ -- */ b int,\n c int);",
+    "CREATE TABLE t (a int, /* x /*/ b int, /* y */ c int);",
     "CREATE TABLE t (a text DEFAULT E'\\'', b int, c text DEFAULT E'\\'');",
     "CREATE TABLE t (a text DEFAULT $$'$$, b int, c text DEFAULT $$'$$);",
     "CREATE TABLE t (a int DEFAULT 1 MARKER int);",
