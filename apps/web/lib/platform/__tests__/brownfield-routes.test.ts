@@ -108,6 +108,8 @@ interface RouteCase {
    * projects, so only a RESOLVED brownfield project is refused.
    */
   lenient?: boolean;
+  /** push only: a `projectId` that is not a string is a malformed request. */
+  checksIdShape?: boolean;
 }
 
 const cases: RouteCase[] = [
@@ -136,6 +138,7 @@ const cases: RouteCase[] = [
       ),
     reached: () => downstream.commitFiles.mock.calls.length > 0,
     lenient: true,
+    checksIdShape: true,
   },
   {
     name: "/api/export/github",
@@ -378,10 +381,11 @@ describe("brownfield route guards (BW-D7)", () => {
           assert.equal(c.reached(), true);
         });
 
-        it("non-string id: unchanged", async () => {
+        it("non-string id: push answers 400, export is unchanged", async () => {
           const res = await c.call({ projectId: { $ne: null } });
           assert.notEqual(res.status, 403);
-          assert.equal(c.reached(), true);
+          assert.equal(res.status === 400, c.checksIdShape === true);
+          assert.equal(c.reached(), c.checksIdShape !== true);
         });
       } else {
         it("refuses an unknown id with 403 forbidden", async () => {

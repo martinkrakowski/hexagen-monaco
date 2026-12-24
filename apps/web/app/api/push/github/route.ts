@@ -1,30 +1,40 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
-import type { RepositoryLink } from "@hexagen/external-integration";
 import { getRepositoryWriter } from "@/lib/wire.server";
 import { canPublishWith, PUBLISH_ACCESS_REQUIRED } from "@/lib/github-scopes";
 import { guardBrownfieldProject } from "../../../../lib/platform/brownfield-guard";
+import { checkRateLimit } from "../../../../lib/rate-limiter";
+import { readGenerationBody } from "@/lib/generation-body";
+import {
+  MAX_PUSH_REQUEST_BYTES,
+  MAX_PUSHES_PER_MINUTE,
+  readProjectId,
+  readPushFields,
+} from "@/lib/push-body";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-interface PushGithubRequest {
-  projectId: string;
-  githubLink: RepositoryLink;
-  files: Record<string, string>;
-  message?: string;
-}
-
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as PushGithubRequest;
+    const read = await readGenerationBody<Record<string, unknown>>(
+      request,
+      MAX_PUSH_REQUEST_BYTES,
+    );
+    if (!read.ok) return read.response;
+    const body = read.body;
+
+    const id = readProjectId(body);
+    if (!id.ok) {
+      return NextResponse.json({ error: id.error }, { status: 400 });
+    }
 
     // BW-D7: a resolved brownfield workbook never reaches this route. Callers
     // already send ids of projects that may be IndexedDB-only or shared, so
     // this only ADDS a refusal; every other case is today's behaviour.
     const brownfield = await guardBrownfieldProject(
       request,
-      body.projectId,
+      id.projectId,
       "refuse-brownfield-only",
     );
     if (brownfield) return brownfield;
@@ -49,35 +59,42 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(PUBLISH_ACCESS_REQUIRED, { status: 403 });
     }
 
-    const { githubLink, files, message } = body;
-    const hasValidFiles =
-      !!files &&
-      typeof files === "object" &&
-      !Array.isArray(files) &&
-      Object.values(files).every((value) => typeof value === "string");
-    if (
-      !githubLink ||
-      !githubLink.owner ||
-      !githubLink.repo ||
-      !hasValidFiles
-    ) {
+    const signedInUser = typeof token?.sub === "string" ? token.sub : undefined;
+    const rate = checkRateLimit(
+      request,
+      MAX_PUSHES_PER_MINUTE,
+      60_000,
+      signedInUser,
+      "push-github",
+    );
+    if (!rate.allowed) {
       return NextResponse.json(
-        { error: "Missing githubLink or files (Record<string,string>)" },
-        { status: 400 },
+        { error: "Too many requests. Please try again in a minute." },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(
+              Math.max(1, Math.ceil((rate.retryAfter ?? 60_000) / 1000)),
+            ),
+          },
+        },
       );
     }
+
+    const fields = readPushFields(body);
+    if (!fields.ok) {
+      return NextResponse.json({ error: fields.error }, { status: 400 });
+    }
+    const { githubLink, files, message } = fields;
 
     // Write authorization is enforced by GitHub against the session's OAuth
     // token: a token lacking push access to githubLink.owner/repo gets 401/403,
     // which we surface below as `reauth_required`. The SavedProject (and its
     // githubLink) lives only in the client's IDB, so there is no server-side
     // ownership record to additionally check against.
-    // Defensive: only accept a string message from the untrusted body; fall
-    // back otherwise so a malformed payload can't reach the writer as a non-string.
-    const commitMessage =
-      typeof message === "string" && message.trim()
-        ? message
-        : "Update from HexaGen editor";
+    const commitMessage = message?.trim()
+      ? message
+      : "Update from HexaGen editor";
     const writer = getRepositoryWriter();
     const result = await writer.commitFiles(
       githubLink,
