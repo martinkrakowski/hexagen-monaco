@@ -18,6 +18,7 @@ import {
 } from "../../../../packages/sync/src/commands/ontology/push";
 import { runOntologyGenerate } from "../../../../packages/sync/src/commands/ontology/generate";
 import { createTestPgDb } from "../pg-test-db";
+import CHANGES from "./fixtures/ontology-push-changes.json";
 import PLAN from "./fixtures/ontology-push-plan.json";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -592,17 +593,17 @@ describe("the plan inside the transaction", () => {
   });
 });
 
-// The statements are the ones drizzle-kit 0.31.11 planned (`pushSchema`, limited
-// to the schema's tables) for this link, on the database this command had made
-// from the example. PostgreSQL 16, 17 and 18 gave the same ones.
-const LINK = [
-  `ALTER TABLE "customer" ADD COLUMN "project_id_ref" text GENERATED ALWAYS AS (tenant_id::text || ':' || project_id::text) STORED;`,
-  `ALTER TABLE "customer" ADD COLUMN "project_id" uuid NOT NULL;`,
-  `ALTER TABLE "customer" ADD CONSTRAINT "customer_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE no action ON UPDATE no action;`,
-  `ALTER TABLE "customer" ADD CONSTRAINT "customer_project_id_ref_fk" FOREIGN KEY ("project_id_ref") REFERENCES "public"."project"("tenant_ref") ON DELETE no action ON UPDATE no action;`,
-];
+// The plans were recorded with drizzle-kit 0.31.11: `pushSchema`, limited to
+// the schema's tables, on the database this command had made from the example,
+// once per change. PostgreSQL 16, 17 and 18 gave the same statements.
+interface Change {
+  entities?: string[];
+  properties?: [string, string, object][];
+  links?: [string, string, string][];
+  statements: string[];
+}
 
-describe("a new link on a schema that is there", () => {
+describe("a supported change to a schema that is there", () => {
   let dir: string;
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), "ontology-push-"));
@@ -611,36 +612,51 @@ describe("a new link on a schema that is there", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  /** The example project with one more link, its files generated. */
-  async function linked() {
+  /** The example project with the change, its files generated. */
+  async function changed(change: Change) {
     await fs.cp(EXAMPLE, dir, { recursive: true });
     const file = path.join(dir, "ontology.json");
     const ontology = JSON.parse(await fs.readFile(file, "utf8"));
-    ontology.links.push({
-      name: "ADDED",
-      from: "Customer",
-      to: "Project",
-      cardinality: "many_to_one",
-      join: { from_field: "id", to_field: "id" },
+    for (const name of change.entities ?? []) {
+      ontology.entities.push({ ...ontology.entities[0], name });
+    }
+    for (const [name, key, property] of change.properties ?? []) {
+      const entity = ontology.entities.find(
+        (e: { name: string }) => e.name === name,
+      );
+      entity.properties = { ...entity.properties, [key]: property };
+    }
+    change.links?.forEach(([from, to, cardinality], i) => {
+      const join = { from_field: "id", to_field: "id" };
+      ontology.links.push({
+        name: `ADDED_${i}`,
+        from,
+        to,
+        cardinality,
+        join,
+      });
     });
     await fs.writeFile(file, JSON.stringify(ontology));
     expect((await runOntologyGenerate({ root: dir })).exitCode).toBe(0);
     return dir;
   }
 
-  it("adds it, and the database passes the check", async () => {
-    expect((await push(project(PLAN))).err).toEqual([]);
-    const outcome = await runOntologyPush(
-      {
-        root: await linked(),
-        apply: true,
-        env: { DATABASE_URL: database.url },
-      },
-      project(LINK),
-    );
-    expect(outcome.err).toEqual([]);
-    expect(outcome.out.at(-1)).toBe("Applied and checked.");
-  });
+  it.each(Object.entries(CHANGES as unknown as Record<string, Change>))(
+    "adds %s, and the database passes the check",
+    async (_name, change) => {
+      expect((await push(project(PLAN))).err).toEqual([]);
+      const outcome = await runOntologyPush(
+        {
+          root: await changed(change),
+          apply: true,
+          env: { DATABASE_URL: database.url },
+        },
+        project(change.statements),
+      );
+      expect(outcome.err).toEqual([]);
+      expect(outcome.out.at(-1)).toBe("Applied and checked.");
+    },
+  );
 });
 
 describe("the push command", () => {
