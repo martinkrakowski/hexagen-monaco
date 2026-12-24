@@ -49,7 +49,10 @@ import {
   GovernanceAwareConflictResolverAdapter,
   LinterReportFilterAdapter,
 } from "@hexagen/reconciliation-engine";
-import { LLMProviderSelectorAdapter } from "@hexagen/agentic-interaction";
+import {
+  LLMProviderSelectorAdapter,
+  ProposeArchitectureChangeUseCase,
+} from "@hexagen/agentic-interaction";
 import type {
   ModifyArchitectureDeps,
   CloudLLMPipelineAdapterConfig,
@@ -1031,4 +1034,21 @@ export const clearModifyArchitectureCache = (): void => {
   _transactionManager = null;
   _manifestMutation = null;
   _lintValidation = null;
+};
+
+/**
+ * The model step for changes to a saved project, on the operator's model.
+ * `onCall` runs once for each request sent to the model.
+ */
+export const getProposeArchitectureChangeUseCase = (
+  onCall: () => void,
+): ProposeArchitectureChangeUseCase => {
+  const llm = createLLMProviderSelector({ preferLocal: false });
+  return new ProposeArchitectureChangeUseCase({
+    sendRequest: (request) => {
+      onCall();
+      return llm.sendRequest(request);
+    },
+    streamStructuredRequest: (request) => llm.streamStructuredRequest(request),
+  });
 };

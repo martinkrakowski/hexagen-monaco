@@ -39,6 +39,8 @@ export type AuditAction =
   | "share.grant"
   | "share.revoke"
   | "project.delete"
+  | "project.architecture.accept"
+  | "project.architecture.undo"
   | "document.precondition_failed";
 
 export interface AuditEntry {

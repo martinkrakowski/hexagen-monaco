@@ -26,6 +26,7 @@ export interface SSEStreamContext {
 export function createSSEResponse(
   start: (ctx: SSEStreamContext) => Promise<void>,
   extraHeaders?: Record<string, string>,
+  onCancel?: () => void,
 ): Response {
   const encoder = new TextEncoder();
 
@@ -52,6 +53,9 @@ export function createSSEResponse(
       };
 
       await start(ctx);
+    },
+    cancel() {
+      onCancel?.();
     },
   });
 

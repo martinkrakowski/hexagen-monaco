@@ -123,6 +123,9 @@ export async function GET(request: NextRequest) {
     );
   }
   const entitlement = await store.billing.resolve(owner.ownerId);
+  const architectureChanges = await store.architectureChanges.listForUser(
+    owner.ownerId,
+  );
 
   const bundle = {
     schemaVersion: 1 as const,
@@ -144,6 +147,7 @@ export async function GET(request: NextRequest) {
       items: documents.items,
     },
     entitlement,
+    architectureChanges,
   };
 
   const filename = `hexagen-account-export-${bundle.exportedAt.slice(0, 10)}.json`;
