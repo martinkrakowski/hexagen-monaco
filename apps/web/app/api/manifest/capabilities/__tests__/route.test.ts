@@ -132,3 +132,22 @@ test("no answer may be stored by a cache", async () => {
     "no-store",
   ]);
 });
+
+test.each([
+  ["signed out", null],
+  ["signed in", { user: { sub: "test-user-1" } }],
+])("says whether architecture changes are on, %s", async (_, session) => {
+  mocks.getServerSession.mockResolvedValue(session);
+  mocks.listLiveKeys.mockResolvedValue({ success: true, value: [] });
+  const { GET } = await import("../route");
+
+  for (const [setting, expected] of [
+    ["on", true],
+    ["", false],
+    ["true", false],
+  ] as const) {
+    process.env.ARCHITECTURE_CHANGES = setting;
+    const payload = await (await GET()).json();
+    expect(payload.architectureChanges).toBe(expected);
+  }
+});

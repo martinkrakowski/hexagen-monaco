@@ -12,6 +12,9 @@ export const runtime = "nodejs";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
+/** Whether the architecture change routes answer. */
+const architectureChanges = () => process.env.ARCHITECTURE_CHANGES === "on";
+
 export type CapabilityProbeResult = {
   provider: ByokProvider;
   hasServerKey: boolean;
@@ -82,6 +85,7 @@ export async function GET() {
         // historical name for existing consumers (governance panel badge).
         activeModelName: process.env.LLM_MODEL || "gpt-4o-mini",
         generationModelName,
+        architectureChanges: architectureChanges(),
       },
       { headers: NO_STORE },
     );
@@ -131,6 +135,7 @@ export async function GET() {
         generationModelName !== undefined,
       activeModelName: process.env.LLM_MODEL || "gpt-4o-mini",
       generationModelName,
+      architectureChanges: architectureChanges(),
     },
     { headers: NO_STORE },
   );
