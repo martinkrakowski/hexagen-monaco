@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import type { Result, ByokError } from "../../domain/index.js";
-import { ok, err } from "../../domain/index.js";
-import { aadToBuffer } from "../../domain/index.js";
+import { ok, err, aadToBuffer } from "../../domain/index.js";
 import type {
   ServerEncryptionPort,
   EncryptInput,
@@ -10,125 +9,168 @@ import type {
   DecryptOutput,
 } from "../../application/ports/out/server-encryption-port.port.js";
 
-function getActiveKeyVersion(): number {
-  const envVal = process.env.ACTIVE_KEY_VERSION;
-  if (envVal) {
-    const parsed = Number(envVal);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-  return 1;
+const MIN_SECRET_BYTES = 32;
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+// v2:{secret version}:{base64url(iv || tag || encrypted key)}
+const CIPHERTEXT_PATTERN = /^v2:([1-9]\d*):([A-Za-z0-9_-]+)$/;
+
+interface SecretRing {
+  readonly currentVersion: number;
+  readonly keys: ReadonlyMap<number, Buffer>;
 }
 
-function deriveKey(version: number): Buffer {
-  const secret = process.env.SERVER_ENCRYPTION_SECRET;
-  if (!secret) {
+// Errors name the variable only, never its value.
+function parseSecret(name: string, value: string): Buffer {
+  const bytes = /^[A-Za-z0-9+/]+={0,2}$/.test(value)
+    ? Buffer.from(value, "base64")
+    : Buffer.alloc(0);
+  if (bytes.length < MIN_SECRET_BYTES) {
+    throw new Error(
+      `${name} must be at least ${MIN_SECRET_BYTES} random bytes in base64 (openssl rand -base64 32)`,
+    );
+  }
+  return bytes;
+}
+
+function parseVersion(name: string, value: string): number {
+  const version = Number(value);
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(version)) {
+    throw new Error(`${name} must be a positive whole number`);
+  }
+  return version;
+}
+
+function deriveKey(secret: Buffer): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync("sha256", secret, "byok-enc", "byok-key-v2", 32),
+  );
+}
+
+function loadSecretRing(env: NodeJS.ProcessEnv): SecretRing {
+  const read = (name: string) => env[name]?.trim() || undefined;
+
+  const current = read("SERVER_ENCRYPTION_SECRET");
+  if (!current) {
     throw new Error("SERVER_ENCRYPTION_SECRET environment variable is not set");
   }
-  const info = Buffer.from(`byok-v${version}`, "utf-8");
-  const salt = Buffer.from("byok-enc", "utf-8");
-  return Buffer.from(crypto.hkdfSync("sha256", secret, salt, info, 32));
+  const currentSecret = parseSecret("SERVER_ENCRYPTION_SECRET", current);
+  const currentVersion = parseVersion(
+    "SERVER_ENCRYPTION_KEY_VERSION",
+    read("SERVER_ENCRYPTION_KEY_VERSION") ?? "1",
+  );
+  const keys = new Map([[currentVersion, deriveKey(currentSecret)]]);
+
+  const previous = read("SERVER_ENCRYPTION_SECRET_PREVIOUS");
+  const previousVersionValue = read("SERVER_ENCRYPTION_KEY_VERSION_PREVIOUS");
+  if (!previous && !previousVersionValue) return { currentVersion, keys };
+  if (!previous || !previousVersionValue) {
+    throw new Error(
+      "SERVER_ENCRYPTION_SECRET_PREVIOUS and SERVER_ENCRYPTION_KEY_VERSION_PREVIOUS must be set together",
+    );
+  }
+  const previousSecret = parseSecret(
+    "SERVER_ENCRYPTION_SECRET_PREVIOUS",
+    previous,
+  );
+  const previousVersion = parseVersion(
+    "SERVER_ENCRYPTION_KEY_VERSION_PREVIOUS",
+    previousVersionValue,
+  );
+  if (previousVersion === currentVersion) {
+    throw new Error(
+      "The two encryption secrets need different version numbers",
+    );
+  }
+  if (previousSecret.equals(currentSecret)) {
+    throw new Error("The two encryption secrets must differ");
+  }
+  keys.set(previousVersion, deriveKey(previousSecret));
+  return { currentVersion, keys };
 }
 
-function toBase64Url(buffer: Buffer): string {
-  return buffer.toString("base64url");
-}
-
-function fromBase64Url(str: string): Buffer {
-  return Buffer.from(str, "base64url");
+function cannotDecrypt(): Result<DecryptOutput, ByokError> {
+  return err({
+    kind: "decryption_failed",
+    message: "Cannot decrypt the stored key",
+  } satisfies ByokError);
 }
 
 export class AesGcmEncryptionAdapter implements ServerEncryptionPort {
+  private readonly ring: SecretRing;
+
+  /** Throws when the encryption secrets are missing or unusable. */
+  constructor(env: NodeJS.ProcessEnv = process.env) {
+    this.ring = loadSecretRing(env);
+  }
+
   async encrypt(
     input: EncryptInput,
   ): Promise<Result<EncryptOutput, ByokError>> {
+    const failed = () =>
+      err({
+        kind: "encryption_failed",
+        message: "Encryption failed",
+      } satisfies ByokError) as Result<EncryptOutput, ByokError>;
+
+    // Only the current secret encrypts.
+    const key = this.ring.keys.get(input.version);
+    if (!key || input.version !== this.ring.currentVersion) return failed();
+
     try {
-      const iv = crypto.randomBytes(12);
-      const key = deriveKey(input.version);
+      const iv = crypto.randomBytes(IV_BYTES);
       const cipher = crypto.createCipheriv("aes-256-gcm", key, iv, {
-        authTagLength: 16,
+        authTagLength: TAG_BYTES,
       });
       cipher.setAAD(aadToBuffer(input.aad));
       const encrypted = Buffer.concat([
         cipher.update(input.rawKey, "utf-8"),
         cipher.final(),
       ]);
-      const authTag = cipher.getAuthTag();
-      const blob = Buffer.concat([iv, authTag, encrypted]);
-      const ciphertext = `v${input.version}:${toBase64Url(blob)}`;
-      const keyId = crypto.randomUUID();
+      const blob = Buffer.concat([iv, cipher.getAuthTag(), encrypted]);
       return ok({
-        ciphertext,
-        keyId,
+        ciphertext: `v2:${input.version}:${blob.toString("base64url")}`,
         version: input.version,
       } satisfies EncryptOutput) as Result<EncryptOutput, ByokError>;
-    } catch (error) {
-      return err({
-        kind: "encryption_failed",
-        message: error instanceof Error ? error.message : "Encryption failed",
-      } satisfies ByokError);
+    } catch {
+      return failed();
     }
   }
 
   async decrypt(
     input: DecryptInput,
   ): Promise<Result<DecryptOutput, ByokError>> {
+    const match = CIPHERTEXT_PATTERN.exec(input.ciphertext);
+    if (!match) return cannotDecrypt();
+
+    const version = Number(match[1]);
+    const key = this.ring.keys.get(version);
+    const blob = Buffer.from(match[2] as string, "base64url");
+    if (!key || blob.length < IV_BYTES + TAG_BYTES) return cannotDecrypt();
+
     try {
-      const prefixMatch = input.ciphertext.match(/^v(\d+):/);
-      if (!prefixMatch) {
-        return err({
-          kind: "invalid_ciphertext",
-          message: "Missing version prefix in ciphertext",
-        } satisfies ByokError);
-      }
-      const version = Number(prefixMatch[1]);
-      const base64Part = input.ciphertext.slice(prefixMatch[0].length);
-      const blob = fromBase64Url(base64Part);
-      if (blob.length < 28) {
-        return err({
-          kind: "invalid_ciphertext",
-          message: "Ciphertext blob too short",
-        } satisfies ByokError);
-      }
-      const iv = blob.subarray(0, 12);
-      const authTag = blob.subarray(12, 28);
-      const encPayload = blob.subarray(28);
-      const key = deriveKey(version);
-      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv, {
-        authTagLength: 16,
-      });
-      decipher.setAuthTag(authTag);
+      const decipher = crypto.createDecipheriv(
+        "aes-256-gcm",
+        key,
+        blob.subarray(0, IV_BYTES),
+        { authTagLength: TAG_BYTES },
+      );
+      decipher.setAuthTag(blob.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
       decipher.setAAD(aadToBuffer(input.aad));
-      const rawKey =
-        decipher.update(encPayload, undefined, "utf-8") +
-        decipher.final("utf-8");
-      return ok({
-        rawKey,
-        version,
-      } satisfies DecryptOutput) as Result<DecryptOutput, ByokError>;
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Decryption failed";
-      if (
-        message.includes("Unsupported state") ||
-        message.includes("auth tag")
-      ) {
-        return err({
-          kind: "decryption_failed",
-          message,
-          reason: "tag_failure",
-        } satisfies ByokError);
-      }
-      return err({
-        kind: "decryption_failed",
-        message,
-        reason: "tag_failure",
-      } satisfies ByokError);
+      const rawKey = Buffer.concat([
+        decipher.update(blob.subarray(IV_BYTES + TAG_BYTES)),
+        decipher.final(),
+      ]).toString("utf-8");
+      return ok({ rawKey, version } satisfies DecryptOutput) as Result<
+        DecryptOutput,
+        ByokError
+      >;
+    } catch {
+      return cannotDecrypt();
     }
   }
 
   getActiveKeyVersion(): number {
-    return getActiveKeyVersion();
+    return this.ring.currentVersion;
   }
 }
