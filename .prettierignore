@@ -13,3 +13,6 @@ packages/template-engine/src/infrastructure/generated/**
 .architecture/arch-lint-baseline.json
 packages/template-engine/__tests__/fixtures/orchestration/
 .agents/skills/orchestrate-wave/
+
+# Byte-for-byte output of `hexagen ontology generate`.
+packages/ontology/__fixtures__/example/generated/

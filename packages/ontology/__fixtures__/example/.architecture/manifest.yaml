@@ -1,0 +1,9 @@
+system: ontology-example
+
+bounded_contexts:
+  - name: intake
+  - name: delivery
+
+ontology:
+  source: ontology.json
+  out_dir: generated
