@@ -101,15 +101,18 @@ export interface ArchitectureChangeProject {
   /** False for a project that exists in this browser only. */
   onServer: boolean;
   canWrite: boolean;
-  /**
-   * Any value that is different after each local edit of the project, and
-   * only then: saving and loading are not edits.
-   */
-  editKey: unknown;
   /** Finish the pending saves. False when the project could not be saved. */
   flush(): Promise<boolean>;
   /** Drop the pending save and stop saving. Null when that was not possible. */
   hold(): Promise<ProjectWriteHold | null>;
+}
+
+/** One project's key, in the slot, the edit counts and the undo storage. */
+function projectKeyOf(
+  tenantId: string | null,
+  projectId: string | null,
+): string {
+  return JSON.stringify([tenantId, projectId]);
 }
 
 export type ArchitectureChangeState =
@@ -223,8 +226,8 @@ interface Slot {
 
 export function useArchitectureChange(project: ArchitectureChangeProject) {
   const available = useArchitectureChangesAvailable();
-  const { projectId, tenantId, editKey } = project;
-  const key = JSON.stringify([tenantId, projectId]);
+  const { projectId, tenantId } = project;
+  const key = projectKeyOf(tenantId, projectId);
 
   // The ref is what the actions read, so two clicks in one tick see the first.
   const slotRef = useRef<Slot>({
@@ -248,7 +251,6 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
   const decidingRef = useRef(new Set<string>());
   /** Local edits seen, counted for each project. */
   const editsRef = useRef(new Map<string, number>());
-  const seenEditRef = useRef({ key, editKey });
   const editsOf = useCallback(
     (projectKey: string) => editsRef.current.get(projectKey) ?? 0,
     [],
@@ -276,17 +278,26 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
     };
   }, [key, commit, stopAsking]);
 
-  useLayoutEffect(() => {
-    const seen = seenEditRef.current;
-    seenEditRef.current = { key, editKey };
-    // Another project's content is not an edit of either one.
-    if (seen.key !== key || Object.is(seen.editKey, editKey)) return;
-    editsRef.current.set(key, editsOf(key) + 1);
-    const { state } = slotRef.current;
-    if (state.status === "proposal" && !state.stale) {
-      commit({ state: { ...state, stale: true } });
-    }
-  }, [key, editKey, commit, editsOf]);
+  /**
+   * Call in the same handler as every local edit of a project, before or after
+   * a switch to another one, naming the project that was edited. Saving,
+   * loading and showing an applied project are not edits.
+   */
+  const noteEdit = useCallback(
+    (target: ChangeTarget): void => {
+      const projectKey = projectKeyOf(target.tenantId, target.projectId);
+      editsRef.current.set(projectKey, editsOf(projectKey) + 1);
+      const { state, key: shownKey } = slotRef.current;
+      if (
+        shownKey === projectKey &&
+        state.status === "proposal" &&
+        !state.stale
+      ) {
+        commit({ state: { ...state, stale: true } });
+      }
+    },
+    [commit, editsOf],
+  );
 
   const expiresAt =
     slot.state.status === "proposal" && !slot.state.expired
@@ -584,5 +595,6 @@ export function useArchitectureChange(project: ArchitectureChangeProject) {
     reject,
     undo,
     dismiss,
+    noteEdit,
   };
 }
