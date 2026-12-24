@@ -21,7 +21,7 @@ export async function llmCallNode(
     return { steps: ["llm-call:skipped"] };
   }
   const response = await llmClient.call(state.input);
-  if (!response.ok) {
+  if (!response.success) {
     return {
       errorMessage: `llm-call failed: ${response.error.message}`,
       steps: [`llm-call:error:${response.error.kind}`],

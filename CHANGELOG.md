@@ -12,6 +12,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+Templates: the emitted LLM adapter resolves its imports and exports the `llmClient` that the LangGraph example nodes call. Projects already generated keep their files; to re-apply, run `hexagen add llm-adapter langgraph --force` (add `llm-adapter-bedrock` if installed).
+
 Web app: a repository scan whose result cannot be read now ends in an error, as an upload scan does.
 
 The checks after `hexagen arch refactor rename-entity`, `rename-port` and `rename-use-case` (build, typecheck, `lint:arch`) now start `yarn` with an argument list, without a shell except on Windows. A check that prints more than 1 MiB is no longer reported as failed for that reason; the limit is now 16 MiB per output stream. On Linux and macOS, when `yarn` is not on `PATH`, the error now reads `spawn yarn ENOENT`.

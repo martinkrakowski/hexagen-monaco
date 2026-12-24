@@ -44,7 +44,7 @@ export async function researcherNode(
       const response = await llmClient.call(q, {
         systemPrompt: RESEARCHER_SYSTEM_PROMPT,
       });
-      if (!response.ok) {
+      if (!response.success) {
         return `Q: ${q}\nA: (failed: ${response.error.message})`;
       }
       return `Q: ${q}\nA: ${response.value.content}`;
