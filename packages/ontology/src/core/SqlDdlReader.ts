@@ -200,6 +200,17 @@ function stripCommentsAndSplit(sql: string): Result<Statement[]> {
   const len = sql.length;
   while (i < len) {
     const c = sql[i];
+    // Both quote a string by other rules, which would move where it ends.
+    const escapeString =
+      c === "'" &&
+      /(^|[^A-Za-z0-9_])[Ee]$/.test(sql.slice(Math.max(0, i - 2), i));
+    if (c === "$" || escapeString) {
+      return fail(
+        "UNSUPPORTED_TYPE",
+        "sql",
+        "escape and dollar-quoted strings are outside the supported DDL subset",
+      );
+    }
     if (c === "'" || c === '"') {
       let j = i + 1;
       for (;;) {
@@ -333,6 +344,10 @@ function tokenize(statement: string): Result<Token[]> {
       tokens.push({ kind: "punct", text: c, upper: c });
       i++;
       continue;
+    }
+    // The splitter keeps a `;` only when it is inside parentheses.
+    if (c === ";") {
+      return fail("MALFORMED_ONTOLOGY", "sql", 'unexpected ";" in parentheses');
     }
     // Operators and other symbols: opaque tokens, consumed inside DEFAULT and
     // CHECK expressions and array brackets, refused anywhere else.
@@ -572,26 +587,68 @@ function skipParentheses(stream: TokenStream, context: string): Result<null> {
   return ok(null);
 }
 
-/** Skip a balanced `DEFAULT <expr>` and discard it without echoing it. */
+/** Words that make one value with the string literal after them. */
+const TYPED_LITERAL_WORDS: ReadonlySet<string> = new Set(
+  "B DATE INTERVAL N TIME TIMESTAMP TIMESTAMPTZ X".split(" "),
+);
+
+/**
+ * Skip a `DEFAULT <expr>` and discard it without echoing it. Outside
+ * parentheses a word may only stand where a value is due, so that a missing
+ * `,` cannot make the next column part of the expression.
+ */
 function skipDefaultExpression(stream: TokenStream): Result<null> {
   let depth = 0;
   // `DEFAULT NULL`: here the stop word is the whole expression.
-  let consumed = stream.takeWord("NULL") ? 1 : 0;
+  let valueDue = !stream.takeWord("NULL");
+  let consumed = valueDue ? 0 : 1;
   for (;;) {
     const t = stream.peek();
     if (t === undefined) break;
-    if (t.text === "(" || t.text === "[") {
-      if (t.kind === "punct" || t.kind === "other") depth++;
-    } else if (t.text === ")" || t.text === "]") {
-      if (t.kind === "punct" || t.kind === "other") {
-        if (depth === 0) break;
-        depth--;
-      }
-    } else if (depth === 0) {
-      if (t.kind === "punct" && t.text === ",") break;
+    const symbol = t.kind === "punct" || t.kind === "other" ? t.text : "";
+    const closes = symbol === ")" || symbol === "]";
+    if (depth === 0) {
+      if (closes || symbol === ",") break;
       if (t.kind === "word" && CLAUSE_STOP_WORDS.has(t.upper)) break;
     }
     consumed++;
+    if (symbol === "(" || symbol === "[") {
+      depth++;
+    } else if (closes) {
+      depth--;
+      valueDue = false;
+    } else if (depth === 0) {
+      if (symbol === ":" && stream.isSymbol(":", 1)) {
+        stream.pos += 2;
+        const cast = readColumnType(stream);
+        if (!cast.success) return cast;
+        valueDue = false;
+        continue;
+      }
+      if (symbol !== "") {
+        valueDue = true;
+      } else if (valueDue) {
+        const next = stream.peek(1);
+        valueDue = TYPED_LITERAL_WORDS.has(t.upper) && next?.kind === "string";
+      } else if (
+        stream.isWord("AT") &&
+        stream.isWord("TIME", 1) &&
+        stream.isWord("ZONE", 2)
+      ) {
+        stream.pos += 2;
+        valueDue = true;
+      } else if (
+        // `1e10` is read as a number and a word.
+        !/^E[0-9]*$/.test(t.upper) ||
+        !/^[0-9]+$/.test(stream.tokens[stream.pos - 1].text)
+      ) {
+        return fail(
+          "MALFORMED_ONTOLOGY",
+          "sql",
+          "unexpected words in DEFAULT expression",
+        );
+      }
+    }
     stream.next();
   }
   if (depth !== 0) {

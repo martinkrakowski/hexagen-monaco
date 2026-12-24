@@ -71,6 +71,20 @@ describe("quoted names", () => {
   });
 });
 
+describe("DEFAULT expressions", () => {
+  it.each([
+    "NULL::character varying",
+    "'{}'::text[]",
+    "-1.5e10",
+    "now() AT TIME ZONE 'utc'",
+    "CURRENT_DATE + INTERVAL '1 day'",
+    "public.make_id()",
+  ])("reads DEFAULT %s and the next column", (value) => {
+    const [table] = read(`CREATE TABLE t (a text DEFAULT ${value}, b int);`);
+    expect(table.columns).toHaveLength(2);
+  });
+});
+
 describe("refusals", () => {
   it.each([
     'CREATE TABLE t ("a;b" int);',
@@ -86,6 +100,10 @@ describe("refusals", () => {
     "CREATE TABLE t (a int); junk",
     "CREATE TABLE t (a int); $$ ; MARKER $$;",
     "CREATE TABLE t (a int MARKER);",
+    "CREATE TABLE t (a text DEFAULT E'\\'', b int, c text DEFAULT E'\\'');",
+    "CREATE TABLE t (a text DEFAULT $$'$$, b int, c text DEFAULT $$'$$);",
+    "CREATE TABLE t (a int DEFAULT 1 MARKER int);",
+    "CREATE TABLE t (a int DEFAULT (1); CREATE TABLE u (b int));",
   ])("refuses without repeating input: %s", (sql) => {
     const result = parseSqlDdlToSchemaSnapshot("test", sql);
     expect(result.success).toBe(false);
@@ -101,7 +119,9 @@ describe("refusals", () => {
       `CREATE TABLE t (a int DEFAULT ${"(".repeat(100_000)};`,
     ],
   ])("refuses %s with a typed error", (_label, sql) => {
+    const started = Date.now();
     const result = parseSqlDdlToSchemaSnapshot("test", sql);
+    expect(Date.now() - started).toBeLessThan(5_000);
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.name).toBe("OntologyCodecError");
