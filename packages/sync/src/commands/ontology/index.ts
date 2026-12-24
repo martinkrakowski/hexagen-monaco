@@ -7,6 +7,11 @@ import {
   type OntologyGenerateOutcome,
 } from "./generate.js";
 import { runOntologyPush, type OntologyPushOptions } from "./push.js";
+import {
+  APPLY_POLICIES,
+  runOntologyPlan,
+  type OntologyPlanOptions,
+} from "./plan.js";
 
 const DONE: Record<OntologyFileAction, string> = {
   create: "created",
@@ -18,9 +23,6 @@ const PLANNED: Record<OntologyFileAction, string> = {
   update: "would update",
   unchanged: "unchanged",
 };
-
-const APPLY_POLICIES =
-  "Run rls.sql after every push or migration, before the application uses the database.";
 
 /** The lines to print: `out` for stdout, `err` for stderr. */
 export function renderOntologyGenerate(
@@ -89,7 +91,30 @@ const pushCommander = new Command("push")
     process.exitCode = outcome.exitCode;
   });
 
+const planCommander = new Command("plan")
+  .description(
+    "List what a change of the ontology will do to tables, links, access rules, agent tools, actions and certified elements, compared with an older version of the file. It writes nothing and never connects to a database, so it assumes the database was made from generated files that have the tenant reference columns (exit 0 done, 1 refused, 2 could not run)",
+  )
+  .option(
+    "--from-ref <ref>",
+    "Older version: the ontology and the manifest as this git ref holds them",
+  )
+  .option(
+    "--from-file <path>",
+    "Older version: a copy of the ontology file, checked against today's manifest",
+  )
+  .option("--json", "Print the change plan as one line of JSON")
+  .option("--root <dir>", "Where to look for the project (defaults to cwd)")
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
+  .action(async (options: OntologyPlanOptions) => {
+    const outcome = await runOntologyPlan(options);
+    for (const line of outcome.out) console.log(line);
+    for (const line of outcome.err) console.error(line);
+    process.exitCode = outcome.exitCode;
+  });
+
 export const ontologyCommander = new Command("ontology")
   .description("Compile the domain ontology named by the manifest")
   .addCommand(generateCommander)
-  .addCommand(pushCommander);
+  .addCommand(pushCommander)
+  .addCommand(planCommander);

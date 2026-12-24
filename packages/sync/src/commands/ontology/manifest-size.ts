@@ -10,7 +10,7 @@ import yaml from "js-yaml";
 export const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 
 /** The files an index manifest points to, as the manifest loader finds them. */
-function pointedFiles(manifest: unknown): string[] {
+export function pointedFiles(manifest: unknown): string[] {
   if (typeof manifest !== "object" || manifest === null) return [];
   const { workspace_config, bounded_contexts, apps } = manifest as Record<
     string,

@@ -147,6 +147,47 @@ Links within one tenant:
   run by the owner of the tables after `rls.sql`, whose forced policies show it
   no row, it upgrades them and checks the new keys against every row.
 
+Previewing a change:
+
+```bash
+npx hexagen ontology plan --from-ref main           # compare with a git ref
+npx hexagen ontology plan --from-file old.yaml --json
+```
+
+`plan` compares the ontology source in your working tree with an older version
+and lists the tables, columns, links and keys, access rules, agent tools,
+actions and certified elements that the change touches, and which of the files
+that `generate` writes differ. It writes nothing in the project, writes no
+migration SQL and never connects to a database.
+
+- Give exactly one of `--from-ref` and `--from-file`.
+- `--from-ref` reads the manifest, the files it points to and the ontology
+  source as that commit holds them, so a context renamed or a source moved since
+  then is no error. It runs no checkout, filter or text conversion and needs git
+  2.30 or later. It asks the repository of the project folder, also in a git
+  hook: variables such as `GIT_DIR` are not passed to git. With a partial clone,
+  use git 2.45 or later, so that no missing object is fetched.
+- `--from-file` takes an older copy of the ontology file only, so it is checked
+  against today's manifest.
+- The size limits are those of `generate`, for each version.
+- Use it for a database made from generated files that have the `<column>_ref`
+  columns.
+- It says what differs between two files, not what a database holds;
+  `ontology push` without `--apply` prints the statements a database needs.
+- A removed and an added link with the same table, columns and targets are
+  listed as a rename, and a property and a link that use one column of one type
+  as one column. The engine's migration SQL drops and adds that column, or the
+  junction table, so both count as data loss.
+- `--json` prints the change plan as one line (`schema_version` `"1.0"`):
+  `status`, `artefacts`, `rls_policies`, `mcp_tools`, `kinetic_actions`,
+  `certified_elements` and `consequences`. It has no list of columns or keys.
+  Its `artefacts` also count agent tool files and a migration file, which
+  `generate` does not write.
+- Exit codes: `0` done, also when there are changes; `1` refused: the change
+  drops or can lose data (the plan is still printed), or the comparison refuses
+  it, such as a change of a property's type (nothing is printed on stdout);
+  `2` could not run.
+
 Applying the schema and the policies:
 
 ```bash

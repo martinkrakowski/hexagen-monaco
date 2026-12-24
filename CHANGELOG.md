@@ -12,6 +12,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+CLI: `hexagen ontology plan` lists what a change of the ontology will do to tables, links, access rules, agent tools, actions and certified elements, compared with a git ref or an older copy of the file. It writes no SQL and never connects to a database.
+
 Templates: emitted projects build with the default answers. `LANGGRAPH_CHECKPOINTER` accepts `memory` or the backend chosen at install. Projects already generated keep their files.
 
 Templates: resuming a paused LangGraph agent now continues from the pause instead of starting a new run, and a thread that is not paused is refused. Projects already generated keep their files; to re-apply, run `hexagen add langgraph --force`.

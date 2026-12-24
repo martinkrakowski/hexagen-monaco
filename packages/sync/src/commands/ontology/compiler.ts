@@ -19,6 +19,9 @@ export {
   checkOntologyDiskDrift,
   emitOntologyFromDisk,
   isGeneratedOntologyFile,
+  MAX_ONTOLOGY_SOURCE_BYTES,
+  planOntologyFileChange,
+  type OntologyFileChange,
 } from "@hexagen/ontology";
 
 export interface OntologyPushSources {
