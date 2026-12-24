@@ -6,3 +6,4 @@ export * from "./limits.js";
 export * from "./scan-child.js";
 export * from "./types.js";
 export * from "./zip-entry-name.js";
+export * from "./zip-unpack.js";
