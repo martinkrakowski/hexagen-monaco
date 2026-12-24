@@ -3,9 +3,8 @@ import { describe, it } from "vitest";
 import { EncryptApiKeyUseCase } from "../../../src/application/use-cases/encrypt-api-key.use-case.js";
 import { ProxyRequestUseCase } from "../../../src/application/use-cases/proxy-request.use-case.js";
 import { StubAuditLogAdapter } from "../../doubles/stub-audit-log.adapter.js";
-import { StubKeyMetadataAdapter } from "../../doubles/stub-key-metadata.adapter.js";
+import { StubKeyStoreAdapter } from "../../doubles/stub-key-store.adapter.js";
 import { StubProviderProxyAdapter } from "../../doubles/stub-provider-proxy.adapter.js";
-import { StubRevocationAdapter } from "../../doubles/stub-revocation.adapter.js";
 import { AesGcmEncryptionAdapter } from "../../../src/infrastructure/adapters/aes-gcm-encryption.adapter.js";
 import {
   constructAAD,
@@ -90,33 +89,26 @@ describe("AesGcmEncryptionAdapter", () => {
   });
 
   it("decrypts a value made with the previous secret and re-encrypts it with the current one", async () => {
-    const metadataStore = new StubKeyMetadataAdapter();
+    const keyStore = new StubKeyStoreAdapter();
     const stored = await new EncryptApiKeyUseCase(
       first(),
-      metadataStore,
+      keyStore,
       new StubAuditLogAdapter(),
     ).execute({ apiKey: RAW_KEY, provider: "openai", userId: "user-1" });
     assert.ok(stored.success);
 
     const adapter = rotated();
-    const providerProxy = new StubProviderProxyAdapter();
     const result = await new ProxyRequestUseCase(
       adapter,
-      new StubRevocationAdapter(),
-      providerProxy,
+      keyStore,
+      new StubProviderProxyAdapter(),
       new StubAuditLogAdapter(),
-      metadataStore,
-    ).execute({
-      ciphertext: stored.value.ciphertext,
-      provider: "openai",
-      payload: {},
-      userId: "user-1",
-    });
+    ).execute({ provider: "openai", payload: {}, userId: "user-1" });
     assert.ok(result.success);
-    const next = result.value.rotatedCiphertext;
-    assert.ok(next?.startsWith("v2:2:"));
+    const next = keyStore.rows[0].ciphertext;
+    assert.ok(next.startsWith("v2:2:"));
     const decrypted = await adapter.decrypt({
-      ciphertext: next!,
+      ciphertext: next,
       aad: constructAAD({
         userId: "user-1",
         provider: "openai",
