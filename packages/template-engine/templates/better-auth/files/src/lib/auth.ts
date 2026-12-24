@@ -66,7 +66,7 @@ export const auth = betterAuth({
   },
   // Better Auth's built-in rate limiter (from the rate_limiting answer).
   rateLimit: {
-    enabled: "{rate_limiting}" === "true",
+    enabled: ("{rate_limiting}" as string) === "true",
   },
   plugins,
 });

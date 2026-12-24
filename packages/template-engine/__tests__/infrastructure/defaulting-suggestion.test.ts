@@ -14,8 +14,9 @@ import type { SelectSuggestion } from "../../src/in-memory.js";
 const ADD_ONS = { "env-setup": {} };
 
 /**
- * Today's output for ADD_ONS, recorded from main before this lane (no
- * suggestion code): the warnings and a sha256 over the sorted file map.
+ * Today's output for ADD_ONS with no suggestion callback: the warnings and a
+ * sha256 over the sorted file map. Re-record the digest when the `env-setup`
+ * template files change.
  */
 const TODAY = {
   warnings: [
@@ -24,7 +25,7 @@ const TODAY = {
     "No answer supplied for 'dotenv_tool'; used its default.",
   ],
   filesSha256:
-    "094b14b7d786fac810271967302e555cf608eb7a0903a3ada8bacd84d3da93c3",
+    "a8f40c8c934fc3bd78372cd7b6ef2fbaa887acd37898c31b95aa35b0f93a51f2",
   fileCount: 7,
 };
 

@@ -47,7 +47,7 @@ const HTTP_STATUS_BY_CODE: Record<ErrorCode, number> = {
 const TYPE_BASE_URL = "https://errors.example.com/";
 
 // Set by the error-handling wizard via the `sentry` answer.
-const SENTRY_ENABLED = "{sentry}" === "true";
+const SENTRY_ENABLED = ("{sentry}" as string) === "true";
 
 type TypedError = DomainError | ApplicationError | InfrastructureError;
 

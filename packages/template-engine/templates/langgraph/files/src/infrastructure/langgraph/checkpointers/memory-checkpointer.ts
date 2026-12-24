@@ -7,6 +7,6 @@ import { MemorySaver } from "@langchain/langgraph";
  * lost on restart and not shared between Node processes, which is the
  * right default for a "Hello, world" graph.
  */
-export function createMemoryCheckpointer(): MemorySaver {
+export function createCheckpointer(): MemorySaver {
   return new MemorySaver();
 }

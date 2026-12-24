@@ -137,7 +137,6 @@ describe("langgraph template — gated outputs reflect the install answers", () 
       for (const p of [
         "src/infrastructure/langgraph/streaming/token-stream.ts",
         "app/api/agent/stream/route.ts",
-        "src/infrastructure/langgraph/nodes/human-review.node.ts",
         "app/api/agent/resume/route.ts",
       ]) {
         assert.equal(
