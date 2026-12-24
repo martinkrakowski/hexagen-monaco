@@ -25,6 +25,7 @@ export default defineConfig({
     reuseExistingServer: !isCI,
     env: {
       LLM_API_KEY: "mock-key",
+      NEXTAUTH_SECRET: "e2e-only-not-a-secret",
     },
   },
 });
