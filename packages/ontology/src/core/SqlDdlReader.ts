@@ -37,7 +37,40 @@ export const MAX_DISCOVERY_SOURCE_BYTES = 1_048_576;
 /** Table/column identifier grammar (same shape as the ontology identifier). */
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
 
-/** Injected options for `parseSqlDdlToSchemaSnapshot`. */
+/** Everything a table definition can say that `SchemaSnapshot` cannot hold. */
+export const SQL_DDL_OMISSION_KINDS = [
+  "not-null",
+  "null",
+  "unique",
+  "check",
+  "referential-action",
+  "generated",
+  "collation",
+  "table-option",
+  "composite-foreign-key",
+  "foreign-key-without-column",
+  "table-name",
+  "column-name",
+] as const;
+
+export type SqlDdlOmissionKind = (typeof SQL_DDL_OMISSION_KINDS)[number];
+
+/**
+ * How often one kind of thing was left out of one table. `table` is empty for a
+ * table whose name cannot be shown (a quoted or overlong one).
+ */
+export interface SqlDdlOmission {
+  readonly table: string;
+  readonly kind: SqlDdlOmissionKind;
+  readonly count: number;
+}
+
+export interface SqlDdlReading {
+  readonly snapshot: SchemaSnapshot;
+  readonly omitted: readonly SqlDdlOmission[];
+}
+
+/** Injected options for `parseSqlDdl` and `parseSqlDdlToSchemaSnapshot`. */
 export interface ParseSqlDdlOptions {
   /** Injected clock used to enforce `MAX_PARSE_BUDGET_MS`. */
   readonly now?: () => number;
@@ -430,21 +463,7 @@ interface Name {
   readonly quoted: boolean;
 }
 
-type SqlDdlOmissionKind =
-  | "not-null"
-  | "null"
-  | "unique"
-  | "check"
-  | "referential-action"
-  | "generated"
-  | "collation"
-  | "table-option"
-  | "composite-foreign-key"
-  | "foreign-key-without-column"
-  | "table-name"
-  | "column-name";
-
-/** The code with which each thing the snapshot cannot hold is refused. */
+/** The code with which the strict reader refuses each omission. */
 const STRICT_CODES: Record<SqlDdlOmissionKind, OntologyCodecErrorCode> = {
   "not-null": "UNSUPPORTED_TYPE",
   null: "UNSUPPORTED_TYPE",
@@ -460,7 +479,7 @@ const STRICT_CODES: Record<SqlDdlOmissionKind, OntologyCodecErrorCode> = {
   "column-name": "MALFORMED_ONTOLOGY",
 };
 
-/** Refuse one thing that the snapshot cannot hold. */
+/** Count one omission, or refuse it when the reader is strict. */
 type Note = (
   kind: SqlDdlOmissionKind,
   code?: OntologyCodecErrorCode,
@@ -1103,13 +1122,20 @@ function readTableOptions(stream: TokenStream, note: Note): Result<null> {
 
 interface ParsedTable extends TableBody {
   readonly name: Name;
+  readonly omitted: Map<SqlDdlOmissionKind, number>;
 }
 
 function parseCreateTableStatement(
   stream: TokenStream,
   clock: DecodeClock,
+  strict: boolean,
 ): Result<ParsedTable> {
-  const note: Note = strictRefusal;
+  const omitted = new Map<SqlDdlOmissionKind, number>();
+  const note: Note = (kind, code) => {
+    if (strict) return strictRefusal(kind, code);
+    omitted.set(kind, (omitted.get(kind) ?? 0) + 1);
+    return ok(null);
+  };
 
   const create = stream.next();
   if (create === undefined || create.kind !== "word") {
@@ -1277,65 +1303,138 @@ function parseCreateTableStatement(
       }
     }
   }
-  return ok({ ...body, name: name.value });
+  return ok({ ...body, name: name.value, omitted });
 }
 
-/** Apply the name rule to a parsed table and sort its parts. */
-function toSchemaTable(parsed: ParsedTable): Result<SchemaTable> {
-  const { name } = parsed.name;
-  if (!NAME_RE.test(name)) return strictRefusal("table-name");
-  if (!parsed.columns.every((c) => NAME_RE.test(c.name))) {
-    return strictRefusal("column-name");
-  }
-  const foreignKeys: SchemaForeignKey[] = [];
-  for (const { from, table, column } of parsed.references) {
-    if (!NAME_RE.test(table.name)) return strictRefusal("table-name");
-    if (column === undefined) {
-      return strictRefusal("foreign-key-without-column");
+// ---------------------------------------------------------------------------
+// Assembly: what is left out as a whole, and keys that need another table
+// ---------------------------------------------------------------------------
+
+/** Columns of one table whose names the ontology's name rule does not allow. */
+function refusedColumnCount(table: ParsedTable): number {
+  return table.columns.filter((c) => !NAME_RE.test(c.name)).length;
+}
+
+function assembleReading(
+  source: string,
+  parsed: readonly ParsedTable[],
+  strict: boolean,
+): Result<SqlDdlReading> {
+  const counts = new Map<string, Map<SqlDdlOmissionKind, number>>();
+  const add = (
+    table: string,
+    kind: SqlDdlOmissionKind,
+    count: number,
+  ): Result<null> => {
+    if (strict) return strictRefusal(kind);
+    const kinds = counts.get(table) ?? new Map<SqlDdlOmissionKind, number>();
+    kinds.set(kind, (kinds.get(kind) ?? 0) + count);
+    counts.set(table, kinds);
+    return ok(null);
+  };
+
+  // Names are compared as written: `t` and `T` are two tables.
+  const byName = new Map(parsed.map((t) => [t.name.name, t]));
+  const tables: SchemaTable[] = [];
+  for (const table of parsed) {
+    const { name, quoted } = table.name;
+    if (!NAME_RE.test(name)) {
+      const shown = !quoted && name.length <= 63 ? name : "";
+      const noted = add(shown, "table-name", 1);
+      if (!noted.success) return noted;
+      continue;
     }
-    if (!NAME_RE.test(column)) return strictRefusal("column-name");
-    foreignKeys.push({
-      from_column: from,
-      to_table: table.name,
-      to_column: column,
+    const refused = refusedColumnCount(table);
+    if (refused > 0) {
+      const noted = add(name, "column-name", refused);
+      if (!noted.success) return noted;
+      continue;
+    }
+    for (const [kind, count] of table.omitted) {
+      const noted = add(name, kind, count);
+      if (!noted.success) return noted;
+    }
+
+    const foreignKeys: SchemaForeignKey[] = [];
+    for (const reference of table.references) {
+      const target = reference.table.name;
+      let column = reference.column;
+      let kind: SqlDdlOmissionKind | undefined;
+      if (!NAME_RE.test(target)) {
+        kind = "table-name";
+      } else {
+        if (column === undefined) {
+          const key = byName.get(target)?.primaryKey;
+          if (key?.length === 1) column = key[0];
+        }
+        if (column === undefined) kind = "foreign-key-without-column";
+        else if (!NAME_RE.test(column)) kind = "column-name";
+      }
+      if (kind !== undefined) {
+        const noted = add(name, kind, 1);
+        if (!noted.success) return noted;
+        continue;
+      }
+      foreignKeys.push({
+        from_column: reference.from,
+        to_table: target,
+        to_column: column as string,
+      });
+    }
+
+    tables.push({
+      name,
+      columns: [...table.columns].sort((a, b) =>
+        compareCodePoint(a.name, b.name),
+      ),
+      ...(table.primaryKey !== undefined
+        ? { primary_key: [...table.primaryKey].sort(compareCodePoint) }
+        : {}),
+      ...(foreignKeys.length > 0
+        ? {
+            foreign_keys: foreignKeys.sort(
+              (a, b) =>
+                compareCodePoint(a.from_column, b.from_column) ||
+                compareCodePoint(a.to_table, b.to_table) ||
+                compareCodePoint(a.to_column, b.to_column),
+            ),
+          }
+        : {}),
     });
   }
+
+  const omitted: SqlDdlOmission[] = [];
+  for (const [table, kinds] of counts) {
+    for (const [kind, count] of kinds) omitted.push({ table, kind, count });
+  }
+  omitted.sort(
+    (a, b) =>
+      compareCodePoint(a.table, b.table) || compareCodePoint(a.kind, b.kind),
+  );
   return ok({
-    name,
-    columns: [...parsed.columns].sort((a, b) =>
-      compareCodePoint(a.name, b.name),
-    ),
-    ...(parsed.primaryKey !== undefined
-      ? { primary_key: [...parsed.primaryKey].sort(compareCodePoint) }
-      : {}),
-    ...(foreignKeys.length > 0
-      ? {
-          foreign_keys: foreignKeys.sort(
-            (a, b) =>
-              compareCodePoint(a.from_column, b.from_column) ||
-              compareCodePoint(a.to_table, b.to_table) ||
-              compareCodePoint(a.to_column, b.to_column),
-          ),
-        }
-      : {}),
+    snapshot: {
+      source,
+      tables: tables.sort((a, b) => compareCodePoint(a.name, b.name)),
+    },
+    omitted,
   });
 }
 
 // ---------------------------------------------------------------------------
-// Public entry point
+// Public entry points
 // ---------------------------------------------------------------------------
 
 /**
- * Parse a bounded SQL DDL subset into a deterministic `SchemaSnapshot`.
- * Every unsupported or malformed construct returns a typed refusal; DEFAULT
- * expressions, comments, and data-row tokens are dropped at the boundary and
- * never echoed.
+ * Parse several SQL texts as one schema, so that a key may point to a table of
+ * another text. Each text has its own parse budget. With `strict`, anything
+ * that would be left out is a refusal.
  */
-export function parseSqlDdlToSchemaSnapshot(
+export function parseSqlDdlSources(
   source: string,
-  sql: string,
-  options?: ParseSqlDdlOptions,
-): Result<SchemaSnapshot> {
+  sqlTexts: readonly string[],
+  options: ParseSqlDdlOptions | undefined,
+  strict: boolean,
+): Result<SqlDdlReading> {
   const optionsResult = readParseSqlDdlOptions(options);
   if (!optionsResult.success) return optionsResult;
   const { now } = optionsResult.value;
@@ -1361,86 +1460,123 @@ export function parseSqlDdlToSchemaSnapshot(
       `source exceeds MAX_STRING_LENGTH (${MAX_STRING_LENGTH})`,
     );
   }
-  if (typeof sql !== "string") {
-    return fail("MALFORMED_ONTOLOGY", "sql", "sql must be a string");
-  }
-  if (sql.includes("\0")) {
-    return fail("MALFORMED_ONTOLOGY", "sql", "sql must not contain NUL bytes");
-  }
-  const byteLength = utf8ByteLengthBounded(sql, MAX_DISCOVERY_SOURCE_BYTES);
-  if (byteLength > MAX_DISCOVERY_SOURCE_BYTES) {
-    return fail(
-      "BOUNDS_EXCEEDED",
-      "MAX_DISCOVERY_SOURCE_BYTES",
-      `sql exceeds MAX_DISCOVERY_SOURCE_BYTES (${MAX_DISCOVERY_SOURCE_BYTES})`,
-    );
-  }
 
-  const clockResult = buildClock(now ?? Date.now);
-  if (!clockResult.success) return clockResult;
-  const clock: DecodeClock = clockResult.value;
-  const budgetCheck = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
-  if (!budgetCheck.success) return budgetCheck;
-
-  const splitResult = stripCommentsAndSplit(sql);
-  if (!splitResult.success) return splitResult;
-  const statements = splitResult.value;
-
-  const tables: SchemaTable[] = [];
+  const parsed: ParsedTable[] = [];
   const tableNames = new Set<string>();
-  for (const statement of statements) {
-    const perStatementBudget = checkBudget(
-      clock,
-      MAX_PARSE_BUDGET_MS,
-      "timeout",
-    );
-    if (!perStatementBudget.success) return perStatementBudget;
-    const tokensResult = tokenize(statement.text);
-    if (!tokensResult.success) return tokensResult;
-    const postTokenBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
-    if (!postTokenBudget.success) return postTokenBudget;
-    const parsed = parseCreateTableStatement(
-      new TokenStream(tokensResult.value),
-      clock,
-    );
-    const built = parsed.success ? toSchemaTable(parsed.value) : parsed;
-    if (!built.success) {
-      // A last statement without `;` counts only when it parses in full.
-      const code = (built.error as OntologyCodecError).code;
-      return statement.terminated ||
-        code === "BOUNDS_EXCEEDED" ||
-        code === "HOSTILE_INPUT"
-        ? built
-        : fail(
-            "MALFORMED_ONTOLOGY",
-            "sql",
-            "trailing garbage after the final SQL statement",
-          );
+  // Tables kept and tables left out are capped separately.
+  let kept = 0;
+  let leftOut = 0;
+  for (const sql of sqlTexts) {
+    if (typeof sql !== "string") {
+      return fail("MALFORMED_ONTOLOGY", "sql", "sql must be a string");
     }
-    const table = built.value;
-    if (tableNames.has(table.name)) {
+    if (sql.includes("\0")) {
       return fail(
-        "DUPLICATE_NAME",
-        "tables",
-        `duplicate table name "${table.name}" in SQL input`,
+        "MALFORMED_ONTOLOGY",
+        "sql",
+        "sql must not contain NUL bytes",
       );
     }
-    tableNames.add(table.name);
-    tables.push(table);
-    if (tables.length > MAX_DISCOVERY_TABLES) {
+    const byteLength = utf8ByteLengthBounded(sql, MAX_DISCOVERY_SOURCE_BYTES);
+    if (byteLength > MAX_DISCOVERY_SOURCE_BYTES) {
       return fail(
         "BOUNDS_EXCEEDED",
-        "MAX_DISCOVERY_TABLES",
-        `SQL input exceeds MAX_DISCOVERY_TABLES (${MAX_DISCOVERY_TABLES})`,
+        "MAX_DISCOVERY_SOURCE_BYTES",
+        `sql exceeds MAX_DISCOVERY_SOURCE_BYTES (${MAX_DISCOVERY_SOURCE_BYTES})`,
       );
     }
-  }
-  const finalBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
-  if (!finalBudget.success) return finalBudget;
 
-  const snapshot: SchemaSnapshot = {
-    source,
-    tables: [...tables].sort((a, b) => compareCodePoint(a.name, b.name)),
-  };
-  return ok(snapshot);
+    const clockResult = buildClock(now ?? Date.now);
+    if (!clockResult.success) return clockResult;
+    const clock: DecodeClock = clockResult.value;
+    const budgetCheck = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!budgetCheck.success) return budgetCheck;
+
+    const splitResult = stripCommentsAndSplit(sql);
+    if (!splitResult.success) return splitResult;
+
+    for (const statement of splitResult.value) {
+      const perStatementBudget = checkBudget(
+        clock,
+        MAX_PARSE_BUDGET_MS,
+        "timeout",
+      );
+      if (!perStatementBudget.success) return perStatementBudget;
+      const tokensResult = tokenize(statement.text);
+      if (!tokensResult.success) return tokensResult;
+      const postTokenBudget = checkBudget(
+        clock,
+        MAX_PARSE_BUDGET_MS,
+        "timeout",
+      );
+      if (!postTokenBudget.success) return postTokenBudget;
+      const result = parseCreateTableStatement(
+        new TokenStream(tokensResult.value),
+        clock,
+        strict,
+      );
+      if (!result.success) {
+        // A last statement without `;` counts only when it parses in full.
+        const code = (result.error as OntologyCodecError).code;
+        return statement.terminated ||
+          code === "BOUNDS_EXCEEDED" ||
+          code === "HOSTILE_INPUT"
+          ? result
+          : fail(
+              "MALFORMED_ONTOLOGY",
+              "sql",
+              "trailing garbage after the final SQL statement",
+            );
+      }
+      const table = result.value;
+      const { name } = table.name;
+      if (tableNames.has(name)) {
+        return fail(
+          "DUPLICATE_NAME",
+          "tables",
+          NAME_RE.test(name)
+            ? `duplicate table name "${name}" in SQL input`
+            : "duplicate table name in SQL input",
+        );
+      }
+      tableNames.add(name);
+      parsed.push(table);
+      if (NAME_RE.test(name) && refusedColumnCount(table) === 0) kept++;
+      else leftOut++;
+      if (kept > MAX_DISCOVERY_TABLES || leftOut > MAX_DISCOVERY_TABLES) {
+        return fail(
+          "BOUNDS_EXCEEDED",
+          "MAX_DISCOVERY_TABLES",
+          `SQL input exceeds MAX_DISCOVERY_TABLES (${MAX_DISCOVERY_TABLES})`,
+        );
+      }
+    }
+    const finalBudget = checkBudget(clock, MAX_PARSE_BUDGET_MS, "timeout");
+    if (!finalBudget.success) return finalBudget;
+  }
+  return assembleReading(source, parsed, strict);
+}
+
+/**
+ * Parse a bounded SQL DDL subset into a deterministic `SchemaSnapshot` and the
+ * list of what the snapshot cannot hold. A construct that would make columns
+ * missing or wrong is a typed refusal; DEFAULT and CHECK expressions, computed
+ * columns, comments and data-row tokens are never echoed.
+ */
+export function parseSqlDdl(
+  source: string,
+  sql: string,
+  options?: ParseSqlDdlOptions,
+): Result<SqlDdlReading> {
+  return parseSqlDdlSources(source, [sql], options, false);
+}
+
+/** `parseSqlDdl`, refusing any input that it could not represent in full. */
+export function parseSqlDdlToSchemaSnapshot(
+  source: string,
+  sql: string,
+  options?: ParseSqlDdlOptions,
+): Result<SchemaSnapshot> {
+  const result = parseSqlDdlSources(source, [sql], options, true);
+  return result.success ? ok(result.value.snapshot) : result;
 }

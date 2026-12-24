@@ -15,25 +15,23 @@ import {
 import { readRegularFile } from "./readRegularFile.js";
 import { MAX_STRING_LENGTH } from "../../core/OntologyCodec.js";
 import {
-  MAX_DISCOVERY_TABLES,
   refusePollutingOwnKeys,
   type SchemaSnapshot,
-  type SchemaTable,
 } from "../../core/LinkProposals.js";
 import {
   MAX_DISCOVERY_FILES,
   MAX_DISCOVERY_SOURCE_BYTES,
-  parseSqlDdlToSchemaSnapshot,
+  parseSqlDdlSources,
   readParseSqlDdlOptions,
+  type SqlDdlReading,
 } from "../../core/SqlDdlReader.js";
-import { compareCodePoint } from "../../core/OntologyCodec.js";
 
 // Fail closed: if the platform does not expose `O_NOFOLLOW`, opening without
 // it would follow symlinks, which the adapter refuses by contract.
 const O_NOFOLLOW: number | undefined =
   typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : undefined;
 
-/** Options for `readSqlDdlSnapshotFromNode`. */
+/** Options for `readSqlDdlFromNode` and `readSqlDdlSnapshotFromNode`. */
 export interface ReadSqlDdlSnapshotOptions {
   /** Paths of the SQL DDL files to read (bounded by MAX_DISCOVERY_FILES). */
   readonly files: readonly string[];
@@ -131,14 +129,10 @@ async function readDdlFilePinned(
   }
 }
 
-/**
- * Read SQL DDL files from a Node host and produce a deterministic, merged
- * `SchemaSnapshot`. Every validation and I/O failure returns a typed
- * `err(OntologyCodecError)` refusal.
- */
-export async function readSqlDdlSnapshotFromNode(
+async function readSqlDdlFiles(
   options: ReadSqlDdlSnapshotOptions,
-): Promise<Result<SchemaSnapshot, OntologyCodecError>> {
+  strict: boolean,
+): Promise<Result<SqlDdlReading, OntologyCodecError>> {
   if (
     options === null ||
     options === undefined ||
@@ -366,42 +360,29 @@ export async function readSqlDdlSnapshotFromNode(
     contents.push(readResult.value);
   }
 
-  const tables: SchemaTable[] = [];
-  const tableNames = new Set<string>();
-  for (const content of contents) {
-    const parsed = parseSqlDdlToSchemaSnapshot(
-      resolvedSource,
-      content,
-      clockValidation.value,
-    );
-    if (!parsed.success) return parsed;
-    for (const table of parsed.value.tables) {
-      if (tableNames.has(table.name)) {
-        return err(
-          new OntologyCodecError(
-            "DUPLICATE_NAME",
-            "tables",
-            `duplicate table name "${table.name}" across DDL files`,
-          ),
-        );
-      }
-      tableNames.add(table.name);
-      tables.push(table);
-      if (tables.length > MAX_DISCOVERY_TABLES) {
-        return err(
-          new OntologyCodecError(
-            "BOUNDS_EXCEEDED",
-            "MAX_DISCOVERY_TABLES",
-            `merged snapshot exceeds MAX_DISCOVERY_TABLES (${MAX_DISCOVERY_TABLES})`,
-          ),
-        );
-      }
-    }
-  }
+  return parseSqlDdlSources(
+    resolvedSource,
+    contents,
+    clockValidation.value,
+    strict,
+  ) as Result<SqlDdlReading, OntologyCodecError>;
+}
 
-  const snapshot: SchemaSnapshot = {
-    source: resolvedSource,
-    tables: [...tables].sort((a, b) => compareCodePoint(a.name, b.name)),
-  };
-  return ok(snapshot);
+/**
+ * Read SQL DDL files from a Node host as one schema and list what the snapshot
+ * cannot hold. Every validation and I/O failure returns a typed
+ * `err(OntologyCodecError)` refusal.
+ */
+export async function readSqlDdlFromNode(
+  options: ReadSqlDdlSnapshotOptions,
+): Promise<Result<SqlDdlReading, OntologyCodecError>> {
+  return readSqlDdlFiles(options, false);
+}
+
+/** `readSqlDdlFromNode`, refusing anything it could not represent in full. */
+export async function readSqlDdlSnapshotFromNode(
+  options: ReadSqlDdlSnapshotOptions,
+): Promise<Result<SchemaSnapshot, OntologyCodecError>> {
+  const result = await readSqlDdlFiles(options, true);
+  return result.success ? ok(result.value.snapshot) : result;
 }

@@ -62,8 +62,8 @@ parser is bundled.
 - Bounds are those of `OD4` (`MAX_DISCOVERY_TABLES`, `MAX_COLUMNS_PER_TABLE`,
   `MAX_PARSE_BUDGET_MS`, source bytes), checked before allocation.
 - Vendor-specific syntax outside the supported DDL subset is refused with a
-  named reason, never skipped silently: a table that is partly read would look
-  like a table that is complete.
+  named reason, or left out and listed, never skipped silently: a table that is
+  partly read would look like a table that is complete.
 - Consumers: link proposals (`HXO15`), entity proposals (`HXO21`), and
   two-snapshot change detection (`HXO16`).
 
