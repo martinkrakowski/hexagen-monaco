@@ -63,7 +63,7 @@ describe("SyncEngineAdapter.getLinterReport: starting the linter", () => {
     tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mcp-lint-")));
     root = path.join(tmp, "a dir $(x)");
     fs.mkdirSync(root);
-    // A project script the report has no use for.
+    // A project script, which is not part of the report.
     fs.writeFileSync(
       path.join(root, "package.json"),
       JSON.stringify({ scripts: { "lint:arch": "node -e 'process.exit(1)'" } }),
@@ -97,7 +97,7 @@ describe("SyncEngineAdapter.getLinterReport: starting the linter", () => {
     };
   }
 
-  it("the MCP linter report runs the linter installed with this tool and does not start yarn", async () => {
+  it("the MCP linter report runs the linter installed with this tool", async () => {
     assert.deepEqual(await report(), { isCompliant: true, messages: [] });
 
     const options = {
