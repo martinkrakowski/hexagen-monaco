@@ -1,11 +1,11 @@
 /* eslint-disable no-console */
 import { Command } from "commander";
-import { promises as fs } from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
 import { err, ok, type Result } from "../../domain/result.js";
 import { detectWorkspaces } from "../shared/detect-workspaces.js";
 import { lstatExists } from "../shared/lstat-exists.js";
+import { writeOutputFiles } from "../shared/refuse-linked-output.js";
 
 export interface AdoptOptions {
   root: string;
@@ -72,8 +72,6 @@ export async function runAdopt(
       );
     }
 
-    await fs.mkdir(path.dirname(layoutPath), { recursive: true });
-
     const existsLookup = await lstatExists(layoutPath);
     if (!existsLookup.success) return existsLookup;
     if (existsLookup.value && options.force !== true) {
@@ -84,7 +82,7 @@ export async function runAdopt(
       );
     }
 
-    await fs.writeFile(layoutPath, contents, "utf8");
+    await writeOutputFiles(options.root, [{ path: layoutPath, contents }]);
 
     const manifestLookup = await lstatExists(
       path.join(options.root, ".architecture", "manifest.yaml"),
