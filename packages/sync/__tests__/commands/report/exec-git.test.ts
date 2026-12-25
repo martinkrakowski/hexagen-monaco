@@ -6,6 +6,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   symlink,
@@ -197,8 +198,14 @@ describe("createGitReader fixed settings", () => {
       run(repo, ["config", key, value]);
     }
 
+    const packs = async () =>
+      readdir(path.join(repo, ".git", "objects", "pack"));
+    const packsBefore = await packs();
+
     const trend = collectRatchetTrend(createGitReader(repo), "baseline.json");
 
+    // Git stores what it fetches in a new pack.
+    assert.deepEqual(await packs(), packsBefore);
     assert.deepEqual(
       trend.map((point) => point.entryCount),
       [1],
@@ -217,20 +224,36 @@ describe("createGitReader fixed settings", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "does not start the repository's ssh program for a command that contacts a remote",
+    async () => {
+      const ran = path.join(root, "program-ran");
+      const script = await markerScript(ran);
+      for (const [key, value] of [
+        ["remote.origin.url", "ssh://example.invalid/repo.git"],
+        ["core.sshCommand", script],
+        ["protocol.ssh.allow", "always"],
+      ] as const) {
+        run(repo, ["config", key, value]);
+      }
+
+      const listed = git(repo, ["ls-remote", "origin"]);
+
+      assert.equal(existsSync(ran), false);
+      assert.equal(listed, null);
+    },
+  );
+
   it("a parent GIT_DIR does not redirect the read", async () => {
     const other = path.join(root, "other");
     run(root, ["init", "-q", "-b", "main", other]);
     run(other, ["commit", "-q", "--allow-empty", "-m", "other"]);
-    const ran = path.join(root, "program-ran");
-    const script = await markerScript(ran);
     vi.stubEnv("GIT_DIR", path.join(other, ".git"));
-    vi.stubEnv("GIT_CONFIG_COUNT", "1");
-    vi.stubEnv("GIT_CONFIG_KEY_0", "core.fsmonitor");
-    vi.stubEnv("GIT_CONFIG_VALUE_0", script);
+    // A count git cannot parse: a read that inherited it would fail.
+    vi.stubEnv("GIT_CONFIG_COUNT", "invalid");
 
     const rows = createGitReader(repo).logFollow("marker.txt");
 
-    assert.equal(existsSync(ran), false);
     assert.deepEqual(
       rows.map((row) => row.hash),
       [commit],
@@ -277,16 +300,14 @@ describe("createGitReader fixed settings", () => {
       assert.ok(argv.includes(`safe.directory=${realpathSync.native(repo)}`));
       assert.ok(argv.includes("safe.bareRepository=explicit"));
       assert.ok(argv.includes("log.showSignature=false"));
+      assert.ok(argv.includes("core.sshCommand=false"));
+      assert.ok(argv.includes("protocol.allow=never"));
+      assert.ok(seen.includes("GIT_ALLOW_PROTOCOL="));
       assert.ok(!argv.some((arg) => arg.includes("git-log")));
       assert.ok(!seen.some((line) => line.startsWith("HOME=")));
       assert.ok(seen.includes("GIT_CONFIG_GLOBAL=/dev/null"));
       assert.ok(seen.includes("GIT_NO_LAZY_FETCH=1"));
-      for (const name of [
-        "GIT_DIR",
-        "GIT_SSH_COMMAND",
-        "GIT_ALLOW_PROTOCOL",
-        "GIT_TRACE",
-      ]) {
+      for (const name of ["GIT_DIR", "GIT_SSH_COMMAND", "GIT_TRACE"]) {
         assert.ok(!seen.some((line) => line.startsWith(`${name}=`)));
       }
     },

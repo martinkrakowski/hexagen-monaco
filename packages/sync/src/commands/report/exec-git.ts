@@ -13,11 +13,13 @@ const FIXED_CONFIG = [
   `core.hooksPath=${NULL_DEVICE}`,
   "core.pager=",
   "credential.helper=",
-  "core.sshCommand=",
+  // A program that only fails: git would run an empty value through the shell.
+  "core.sshCommand=false",
   "diff.external=",
   "filter.lfs.smudge=",
   "filter.lfs.process=",
   "filter.lfs.clean=",
+  "protocol.allow=never",
   "protocol.ext.allow=never",
 ];
 
@@ -33,6 +35,8 @@ function readEnvironment(): NodeJS.ProcessEnv {
     GIT_TERMINAL_PROMPT: "0",
     GIT_PAGER: "cat",
     GIT_OPTIONAL_LOCKS: "0",
+    // An empty list: no transport, whatever a `protocol.<name>.allow` says.
+    GIT_ALLOW_PROTOCOL: "",
     // An object a partial clone does not hold is not fetched.
     GIT_NO_LAZY_FETCH: "1",
   };

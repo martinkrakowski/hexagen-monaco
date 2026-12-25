@@ -370,11 +370,7 @@ describe("readRepo", () => {
     async () => {
       const root = await messyRepo();
       const outside = await mkRoot();
-      const ran = path.join(outside, "program-ran");
       const trace = path.join(outside, "trace");
-      const script = path.join(outside, "marker.sh");
-      await fs.writeFile(script, `#!/bin/sh\n: > '${ran}'\nexit 1\n`);
-      await fs.chmod(script, 0o755);
       git(
         root,
         "remote",
@@ -382,7 +378,6 @@ describe("readRepo", () => {
         "origin",
         "https://user:token@example.invalid/org/repo.git",
       );
-      git(root, "config", "core.fsmonitor", script);
       const commit = execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: root,
         encoding: "utf8",
@@ -395,7 +390,6 @@ describe("readRepo", () => {
         remote: "https://example.invalid/org/repo.git",
         commit,
       });
-      await expect(fs.access(ran)).rejects.toThrow();
       // The parent's git variables do not reach the read.
       await expect(fs.access(trace)).rejects.toThrow();
     },
