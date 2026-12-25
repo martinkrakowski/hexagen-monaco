@@ -80,7 +80,12 @@ const MAX_CONTEXT_DESCRIPTION_CHARS = 1_000;
 const MANIFEST_YAML = "system: acme\nscope: acme\n";
 const BASELINE_JSON = '{\n  "version": 1,\n  "entries": []\n}\n';
 
-type Behaviour = "writes" | "writes-nothing" | "fails" | "hangs";
+type Behaviour =
+  | "writes"
+  | "writes-nothing"
+  | "fails"
+  | "hangs"
+  | "blocks-once";
 
 const BEHAVIOURS: Record<Behaviour, string> = {
   writes: `
@@ -98,6 +103,27 @@ const BEHAVIOURS: Record<Behaviour, string> = {
   fails: `
     process.stderr.write("\\u274c Refusing to overwrite existing architecture files:\\n  " + path.join(root, ".architecture", "manifest.yaml") + "\\n");
     process.exit(1);
+  `,
+  // The first run waits for a `release` file beside the script; later runs
+  // finish at once. Each run writes what "writes" writes.
+  "blocks-once": `
+    const finish = () => {
+      const archDir = path.join(root, ".architecture");
+      fs.mkdirSync(archDir, { recursive: true });
+      fs.writeFileSync(path.join(archDir, "manifest.yaml"), ${JSON.stringify(MANIFEST_YAML)});
+      fs.writeFileSync(path.join(archDir, "arch-lint-baseline.json"), ${JSON.stringify(BASELINE_JSON)});
+    };
+    const started = path.join(__dirname, "started");
+    if (fs.existsSync(started)) {
+      finish();
+    } else {
+      fs.writeFileSync(started, "");
+      const timer = setInterval(() => {
+        if (!fs.existsSync(path.join(__dirname, "release"))) return;
+        clearInterval(timer);
+        finish();
+      }, 20);
+    }
   `,
   // Long enough to outlive any sane budget; dies on the SIGTERM execFile sends.
   hangs: `
@@ -761,6 +787,29 @@ describe("POST /api/projects/bootstrap — running at once", () => {
     assert.equal(accountCount(), 0);
   });
 
+  it("holds a slot while its child runs, and frees it afterwards", async () => {
+    vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "1");
+    await installFakeCli("blocks-once");
+    const first = postJson(validBody());
+    try {
+      await vi.waitFor(
+        () => assert.ok(existsSync(path.join(cliDir, "started"))),
+        { timeout: 4_000 },
+      );
+
+      const over = await postJson(validBody());
+      assert.equal(over.status, 429);
+      assert.equal(((await over.json()) as { reason: string }).reason, "busy");
+      assert.equal(accountCount(), 1);
+    } finally {
+      await writeFile(path.join(cliDir, "release"), "");
+      await first;
+    }
+
+    assert.equal((await first).status, 200);
+    assert.equal((await postJson(validBody())).status, 200);
+  });
+
   it("frees its slot when the child fails", async () => {
     vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "1");
     await installFakeCli("fails");
@@ -842,16 +891,23 @@ describe("POST /api/projects/bootstrap — daily limit", () => {
   });
 
   it("refuses when the count cannot be written, and frees the slot", async () => {
+    vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "1");
+    // Recorded, not asserted, inside the spy: a throw there is the 503 itself.
+    const slotFree: boolean[] = [];
     const consume = vi.spyOn(store, "consume").mockImplementation(() => {
+      slotFree.push(bootstrapSlotAvailable());
       throw new Error("read-only");
     });
     for (let i = 0; i < 3; i++) {
       assert.equal((await postJson(validBody())).status, 503);
+      assert.equal(bootstrapSlotAvailable(), true);
     }
+    assert.deepEqual(slotFree, [false, false, false]);
     assert.equal(cliRan(), false);
 
     consume.mockRestore();
     assert.equal((await postJson(validBody())).status, 200);
+    vi.unstubAllEnvs();
   });
 
   it("the quota status includes the bootstrap limit and not the total for all accounts", async () => {
