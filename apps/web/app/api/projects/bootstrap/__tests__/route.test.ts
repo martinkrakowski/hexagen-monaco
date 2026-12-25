@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * HTTP mapping and staging behaviour for `POST /api/projects/bootstrap` (F-08).
  *
@@ -13,11 +14,9 @@
  * into `last-run.json` NEXT TO ITSELF — not inside the staging directory, which
  * the route deletes before the response is returned.
  *
- * Mocking `node:child_process` was tried first and does NOT work here: under
- * this Vitest config a builtin mock rewires the test file's own import binding
- * but not the route's, so the real `execFile` ran and every "the fake was
- * called" assertion silently passed against an empty recording. Verified, not
- * assumed — the route spawned the real node and returned MODULE_NOT_FOUND.
+ * `node:child_process` is never faked. `execFile` is wrapped only to record the
+ * options of each call, and the real one then runs. This file uses the node
+ * environment: under jsdom the wrapper does not reach the route's import.
  *
  * Note the route exports only `POST`, `GET`, and the segment config: Next's
  * generated per-route type check rejects any other value export, so there are
@@ -30,6 +29,18 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
+
+const execFileOptions = vi.hoisted((): unknown[] => []);
+
+// Records the options of each call and then runs the real `execFile`.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFile = (...args: unknown[]) => {
+    execFileOptions.push(args[2]);
+    return (actual.execFile as (...all: unknown[]) => unknown)(...args);
+  };
+  return { ...actual, execFile, default: { ...actual, execFile } };
+});
 
 const resolveHexagenBinMock = vi.hoisted(() => vi.fn());
 
@@ -217,6 +228,7 @@ function stagingRemoved(run: LastRun): boolean {
 beforeEach(async () => {
   cliDir = await mkdtemp(path.join(tmpdir(), "hexagen-fake-cli-"));
   resolveHexagenBinMock.mockReset();
+  execFileOptions.length = 0;
   await installFakeCli("writes");
 });
 
@@ -543,6 +555,72 @@ describe("POST /api/projects/bootstrap — invocation", () => {
   it("falls back to the system name when the scope is blank", async () => {
     await postJson(validBody({ system: "Acme Platform", scope: "   " }));
     assert.equal((await lastRun()).answers.scope, "acme-platform");
+  });
+});
+
+describe("POST /api/projects/bootstrap — child environment", () => {
+  const LISTED_KEYS = [
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_SYSTEM",
+    "HOME",
+    "NODE_ENV",
+    "PATH",
+    "TMPDIR",
+    ...(process.platform === "win32"
+      ? ["ComSpec", "NoDefaultCurrentDirectoryInExePath", "SystemRoot"]
+      : []),
+  ].sort();
+
+  const PARENT_ONLY_KEYS = [
+    "NEXTAUTH_SECRET",
+    "AUTH_SECRET",
+    "WEB_LLM_API_KEY",
+    "DATABASE_URL",
+    "GITHUB_TOKEN",
+    "NODE_OPTIONS",
+    "LD_PRELOAD",
+  ];
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  async function envGivenToExecFile(): Promise<Record<string, string>> {
+    const response = await postJson(validBody());
+    assert.equal(response.status, 200);
+    assert.equal(execFileOptions.length, 1);
+    const { env } = execFileOptions[0] as { env?: Record<string, string> };
+    assert.ok(env, "execFile was given no env option");
+    return env;
+  }
+
+  it("the bootstrap child receives only the listed environment", async () => {
+    const env = await envGivenToExecFile();
+    const staging = path.dirname((await lastRun()).root);
+
+    assert.deepEqual(Object.keys(env).sort(), LISTED_KEYS);
+    assert.equal(env.HOME, staging);
+    assert.equal(env.TMPDIR, staging);
+    assert.equal(env.GIT_CEILING_DIRECTORIES, staging);
+    assert.equal(env.NODE_ENV, "production");
+  });
+
+  it("the bootstrap child does not receive the server's other variables", async () => {
+    // Empty values for the two that would act on the child if it got them.
+    for (const key of PARENT_ONLY_KEYS) {
+      vi.stubEnv(
+        key,
+        key === "NODE_OPTIONS" || key === "LD_PRELOAD" ? "" : "parent-value",
+      );
+    }
+
+    const env = await envGivenToExecFile();
+
+    for (const key of PARENT_ONLY_KEYS) {
+      assert.equal(key in env, false, `${key} was passed to the child`);
+    }
   });
 });
 
