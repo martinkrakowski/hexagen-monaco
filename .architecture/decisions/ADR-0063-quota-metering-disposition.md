@@ -66,10 +66,11 @@ The product now requires an account (ADR-0070), so limits count per account. The
    | Generation (each generate route call)                                                                                              | 3           | 30                    |
    | Chat and improvements (each chat message, decision extraction, governance suggestion request and model-backed architecture change) | 30          | 500                   |
    | Scan                                                                                                                               | 5           | 50                    |
+   | Bootstrap                                                                                                                          | 10          | 50                    |
 
-   Each number is a setting: `QUOTA_USER_GENERATION`, `QUOTA_USER_CHAT`, `QUOTA_USER_SCAN`, `QUOTA_GLOBAL_GENERATION`, `QUOTA_GLOBAL_CHAT`, `QUOTA_GLOBAL_SCAN`. A missing or invalid value uses the number in the table, never "no limit".
+   Each number is a setting: `QUOTA_USER_GENERATION`, `QUOTA_USER_CHAT`, `QUOTA_USER_SCAN`, `QUOTA_USER_BOOTSTRAP`, `QUOTA_GLOBAL_GENERATION`, `QUOTA_GLOBAL_CHAT`, `QUOTA_GLOBAL_SCAN`, `QUOTA_GLOBAL_BOOTSTRAP`. A missing or invalid value uses the number in the table, never "no limit".
 
-3. **When the counter cannot be read or written.** Model calls paid by the operator, and scans, are refused with a 503, and the log carries an alert.
+3. **When the counter cannot be read or written.** Model calls paid by the operator, and scans, are refused with a 503, and the log carries an alert. Bootstrap is refused with a 503 when the counter cannot be read or written, the same as scans.
 4. **Unchanged.** A loose-spec import still counts twice. A call with the user's own key is not counted. Counts stay in `quota.db` (ADR-0071).
 5. **In place of the do-not-touch list.** A change to who is counted, how much, or what is exempt needs an amendment here.
 6. **Sign-in.** GitHub sign-in is still not a paid entitlement. Plans and payment are a later decision.

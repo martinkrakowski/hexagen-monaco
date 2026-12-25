@@ -89,6 +89,7 @@ const NOUNS: Record<QuotaKind, string> = {
   generation: "generations",
   chat: "chat messages",
   scan: "project scans",
+  bootstrap: "bootstraps",
   project: "project generations",
   export: "project exports",
 };

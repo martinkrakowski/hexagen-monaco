@@ -54,6 +54,20 @@ export function readManifestFile(body: unknown): string | null {
   return null;
 }
 
+function bodyField(body: unknown, name: "kind" | "reason"): unknown {
+  if (typeof body !== "object" || body === null) return undefined;
+  return (body as Record<string, unknown>)[name];
+}
+
+function retryHint(retryAfter: string | null): string {
+  const seconds = Number(retryAfter);
+  return `${
+    Number.isFinite(seconds) && seconds > 0
+      ? `Try again in about ${Math.ceil(seconds)} seconds.`
+      : "Wait a moment and try again."
+  } ${ANSWERS_KEPT}`;
+}
+
 function serverMessage(body: unknown): string | null {
   if (typeof body !== "object" || body === null) return null;
   const message = (body as { error?: unknown }).error;
@@ -106,15 +120,32 @@ export function describeBootstrapFailure(
     };
   }
   if (status === 429) {
-    const seconds = Number(retryAfter);
+    if (bodyField(body, "kind") === "bootstrap") {
+      return {
+        title: "The daily limit for manifests is reached",
+        detail: message ?? "The daily limit resets at midnight UTC.",
+        hint: `Try again after the limit resets. ${ANSWERS_KEPT}`,
+      };
+    }
+    if (bodyField(body, "reason") === "busy") {
+      return {
+        title:
+          "The server is already creating as many manifests as it will at once",
+        detail: message ?? "Every place for a new manifest is in use.",
+        hint: retryHint(retryAfter),
+      };
+    }
     return {
       title: "Too many requests in a short time",
       detail: "The server creates a limited number of manifests per minute.",
-      hint: `${
-        Number.isFinite(seconds) && seconds > 0
-          ? `Try again in about ${Math.ceil(seconds)} seconds.`
-          : "Wait a moment and try again."
-      } ${ANSWERS_KEPT}`,
+      hint: retryHint(retryAfter),
+    };
+  }
+  if (status === 503 && bodyField(body, "reason") === "quota-unavailable") {
+    return {
+      title: "The daily limit could not be checked",
+      detail: message ?? "The server could not check the daily limit.",
+      hint: `Try again later. ${ANSWERS_KEPT}`,
     };
   }
   if (status === 503) {

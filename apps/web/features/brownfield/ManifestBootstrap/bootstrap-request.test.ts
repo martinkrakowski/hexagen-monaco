@@ -28,6 +28,9 @@ const resolveHexagenBinMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/project-scan/hexagen-bin", () => ({
   resolveHexagenBin: resolveHexagenBinMock,
 }));
+vi.mock("next-auth/jwt", () => ({
+  getToken: async () => ({ sub: "account" }),
+}));
 vi.mock("@/lib/monorepo-root", () => ({
   findMonorepoRoot: () => "/workspace",
 }));
@@ -36,6 +39,10 @@ vi.mock("../../../lib/rate-limiter", () => ({
 }));
 
 import { POST } from "../../../app/api/projects/bootstrap/route";
+import * as quotaStore from "../../../lib/quota-store";
+
+/** A counter of its own for each test. */
+let store: quotaStore.QuotaStore;
 
 /** Echoes the answers it was given into manifest.yaml, as JSON. */
 const CLI_SOURCE = `
@@ -53,6 +60,8 @@ fs.writeFileSync(path.join(__dirname, "answers.json"), answers);
 let cliDir: string;
 
 beforeEach(async () => {
+  store = quotaStore.createQuotaStore(":memory:");
+  vi.spyOn(quotaStore, "getQuotaStore").mockImplementation(() => store);
   cliDir = await mkdtemp(path.join(tmpdir(), "hexagen-fake-cli-"));
   const file = path.join(cliDir, "cli.cjs");
   await writeFile(file, CLI_SOURCE, "utf8");
@@ -60,6 +69,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  store.close();
   await rm(cliDir, { recursive: true, force: true });
 });
 
@@ -120,6 +131,9 @@ describe("the ratified payload against the real route", () => {
     const response = await post(toRatificationPayload(draftOf()));
 
     expect(response.status).toBe(200);
+    expect(
+      store.peek(quotaStore.userSubject("account"), "bootstrap").used,
+    ).toBe(1);
     const answers: unknown = JSON.parse(
       await readFile(path.join(cliDir, "answers.json"), "utf8"),
     );
@@ -364,6 +378,45 @@ describe("describeBootstrapFailure", () => {
     expect(describeBootstrapFailure(429, null, null).hint).toContain(
       "Wait a moment",
     );
+  });
+
+  it("a daily-limit refusal is not described as a per-minute limit", () => {
+    const sentence =
+      "You've reached the free-tier daily limit of 10 bootstraps. It resets at midnight UTC.";
+    const failure = describeBootstrapFailure(
+      429,
+      { error: sentence, kind: "bootstrap" },
+      "3600",
+    );
+
+    expect(failure.detail).toBe(sentence);
+    expect(JSON.stringify(failure)).not.toContain("per minute");
+  });
+
+  it("a refusal while two bootstraps are running is not described as the daily limit", () => {
+    const failure = describeBootstrapFailure(
+      429,
+      { error: "server sentence", reason: "busy" },
+      "30",
+    );
+
+    expect(failure.title).toContain("as many manifests as it will at once");
+    expect(failure.detail).toBe("server sentence");
+    expect(failure.hint).toContain("about 30 seconds");
+    expect(JSON.stringify(failure)).not.toContain("daily limit");
+  });
+
+  it("a counter that cannot be read is not described as the CLI being missing", () => {
+    const failure = describeBootstrapFailure(
+      503,
+      { error: "server sentence", reason: "quota-unavailable" },
+      null,
+    );
+
+    expect(failure.title).toContain("daily limit could not be checked");
+    expect(failure.detail).toBe("server sentence");
+    expect(failure.hint).toContain("Try again later");
+    expect(JSON.stringify(failure)).not.toContain("rarely helps");
   });
 
   it.each([400, 401, 403, 413, 418, 429, 500, 503, 504])(

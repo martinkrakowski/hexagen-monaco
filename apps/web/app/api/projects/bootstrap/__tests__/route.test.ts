@@ -29,6 +29,16 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
+import * as quotaStore from "../../../../../lib/quota-store";
+import {
+  acquireBootstrapSlot,
+  bootstrapSlotAvailable,
+} from "../../../../lib/project-bootstrap/slots";
+
+const session = vi.hoisted(() => ({ sub: "account" }));
+vi.mock("next-auth/jwt", () => ({
+  getToken: async () => ({ sub: session.sub }),
+}));
 
 const execFileOptions = vi.hoisted((): unknown[] => []);
 
@@ -57,6 +67,10 @@ vi.mock("../../../../../lib/rate-limiter", () => ({
 }));
 
 import { GET, POST } from "../route";
+import { GET as quotaStatus } from "../../../free-tier/quota/route";
+
+/** A counter of its own for each test. */
+let store: quotaStore.QuotaStore;
 
 /** Mirrors of the route's own caps; they cannot be imported (see the header). */
 const MAX_BOOTSTRAP_REQUEST_BYTES = 256 * 1024;
@@ -66,7 +80,12 @@ const MAX_CONTEXT_DESCRIPTION_CHARS = 1_000;
 const MANIFEST_YAML = "system: acme\nscope: acme\n";
 const BASELINE_JSON = '{\n  "version": 1,\n  "entries": []\n}\n';
 
-type Behaviour = "writes" | "writes-nothing" | "fails" | "hangs";
+type Behaviour =
+  | "writes"
+  | "writes-nothing"
+  | "fails"
+  | "hangs"
+  | "blocks-once";
 
 const BEHAVIOURS: Record<Behaviour, string> = {
   writes: `
@@ -84,6 +103,27 @@ const BEHAVIOURS: Record<Behaviour, string> = {
   fails: `
     process.stderr.write("\\u274c Refusing to overwrite existing architecture files:\\n  " + path.join(root, ".architecture", "manifest.yaml") + "\\n");
     process.exit(1);
+  `,
+  // The first run waits for a `release` file beside the script; later runs
+  // finish at once. Each run writes what "writes" writes.
+  "blocks-once": `
+    const finish = () => {
+      const archDir = path.join(root, ".architecture");
+      fs.mkdirSync(archDir, { recursive: true });
+      fs.writeFileSync(path.join(archDir, "manifest.yaml"), ${JSON.stringify(MANIFEST_YAML)});
+      fs.writeFileSync(path.join(archDir, "arch-lint-baseline.json"), ${JSON.stringify(BASELINE_JSON)});
+    };
+    const started = path.join(__dirname, "started");
+    if (fs.existsSync(started)) {
+      finish();
+    } else {
+      fs.writeFileSync(started, "");
+      const timer = setInterval(() => {
+        if (!fs.existsSync(path.join(__dirname, "release"))) return;
+        clearInterval(timer);
+        finish();
+      }, 20);
+    }
   `,
   // Long enough to outlive any sane budget; dies on the SIGTERM execFile sends.
   hangs: `
@@ -226,6 +266,9 @@ function stagingRemoved(run: LastRun): boolean {
 }
 
 beforeEach(async () => {
+  store = quotaStore.createQuotaStore(":memory:");
+  vi.spyOn(quotaStore, "getQuotaStore").mockImplementation(() => store);
+  session.sub = "account";
   cliDir = await mkdtemp(path.join(tmpdir(), "hexagen-fake-cli-"));
   resolveHexagenBinMock.mockReset();
   execFileOptions.length = 0;
@@ -233,6 +276,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  store.close();
   await rm(cliDir, { recursive: true, force: true });
 });
 
@@ -704,6 +749,180 @@ describe("POST /api/projects/bootstrap — outcomes", () => {
       "bootstrap-failed",
     );
     assert.equal(stagingRemoved(await lastRun()), true);
+  });
+});
+
+const spentBy = (subject: string) => store.peek(subject, "bootstrap").used;
+const accountCount = () => spentBy(quotaStore.userSubject(session.sub));
+
+describe("POST /api/projects/bootstrap — running at once", () => {
+  const held: Array<() => void> = [];
+
+  beforeEach(() => {
+    vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "2");
+  });
+
+  afterEach(() => {
+    for (const release of held.splice(0)) release();
+    vi.unstubAllEnvs();
+  });
+
+  it("is refused while two bootstraps are running", async () => {
+    for (let i = 0; i < 2; i++) {
+      const release = acquireBootstrapSlot();
+      assert.ok(release);
+      held.push(release);
+    }
+
+    const response = await postJson(validBody());
+
+    assert.equal(response.status, 429);
+    const body = (await response.json()) as Record<string, unknown>;
+    assert.equal(body.reason, "busy");
+    assert.equal(
+      response.headers.get("Retry-After"),
+      String(body.retryAfterSeconds),
+    );
+    assert.equal(cliRan(), false);
+    assert.equal(accountCount(), 0);
+  });
+
+  it("holds a slot while its child runs, and frees it afterwards", async () => {
+    vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "1");
+    await installFakeCli("blocks-once");
+    const first = postJson(validBody());
+    try {
+      await vi.waitFor(
+        () => assert.ok(existsSync(path.join(cliDir, "started"))),
+        { timeout: 4_000 },
+      );
+
+      const over = await postJson(validBody());
+      assert.equal(over.status, 429);
+      assert.equal(((await over.json()) as { reason: string }).reason, "busy");
+      assert.equal(accountCount(), 1);
+    } finally {
+      await writeFile(path.join(cliDir, "release"), "");
+      await first;
+    }
+
+    assert.equal((await first).status, 200);
+    assert.equal((await postJson(validBody())).status, 200);
+  });
+
+  it("frees its slot when the child fails", async () => {
+    vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "1");
+    await installFakeCli("fails");
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await postJson(validBody())).status, 500);
+      assert.equal(bootstrapSlotAvailable(), true);
+    }
+  });
+});
+
+describe("POST /api/projects/bootstrap — daily limit", () => {
+  it("counts a run once, also when the child fails", async () => {
+    assert.equal((await postJson(validBody())).status, 200);
+    await installFakeCli("fails");
+    assert.equal((await postJson(validBody())).status, 500);
+    assert.equal(accountCount(), 2);
+  });
+
+  it("does not count a request that fails validation", async () => {
+    assert.equal(
+      (await postJson(validBody({ system: undefined }))).status,
+      400,
+    );
+    resolveHexagenBinMock.mockReturnValue(null);
+    assert.equal((await postJson(validBody())).status, 503);
+    assert.equal(accountCount(), 0);
+    assert.equal(spentBy(quotaStore.TOTAL_SUBJECT), 0);
+
+    // The same counter does count the request that runs.
+    await installFakeCli("writes");
+    assert.equal((await postJson(validBody())).status, 200);
+    assert.equal(accountCount(), 1);
+    assert.equal(spentBy(quotaStore.TOTAL_SUBJECT), 1);
+  });
+
+  it("refuses once the account's daily bootstrap count is spent, and does not start the child", async () => {
+    const subject = quotaStore.userSubject(session.sub);
+    for (let i = 0; i < quotaStore.DEFAULT_USER_LIMITS.bootstrap; i++) {
+      store.consume(subject, "bootstrap");
+    }
+
+    const response = await postJson(validBody());
+
+    assert.equal(response.status, 429);
+    const body = (await response.json()) as { kind: string; error: string };
+    assert.equal(body.kind, "bootstrap");
+    assert.match(body.error, /10 bootstraps.*midnight UTC/);
+    assert.equal(cliRan(), false);
+  });
+
+  it("refuses once the count for all accounts is spent", async () => {
+    for (let i = 0; i < quotaStore.DEFAULT_TOTAL_LIMITS.bootstrap; i++) {
+      store.consume(quotaStore.userSubject(`other-${i}`), "bootstrap");
+    }
+
+    const response = await postJson(validBody());
+
+    assert.equal(response.status, 429);
+    assert.match(
+      await errorOf(response),
+      /free service has reached its limit for today/,
+    );
+    assert.equal(cliRan(), false);
+  });
+
+  it("refuses when the count cannot be read", async () => {
+    vi.spyOn(store, "peek").mockImplementation(() => {
+      throw new Error("unreadable");
+    });
+
+    const response = await postJson(validBody());
+
+    assert.equal(response.status, 503);
+    assert.equal(
+      ((await response.json()) as { reason: string }).reason,
+      "quota-unavailable",
+    );
+    assert.equal(cliRan(), false);
+  });
+
+  it("refuses when the count cannot be written, and frees the slot", async () => {
+    vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "1");
+    // Recorded, not asserted, inside the spy: a throw there is the 503 itself.
+    const slotFree: boolean[] = [];
+    const consume = vi.spyOn(store, "consume").mockImplementation(() => {
+      slotFree.push(bootstrapSlotAvailable());
+      throw new Error("read-only");
+    });
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await postJson(validBody())).status, 503);
+      assert.equal(bootstrapSlotAvailable(), true);
+    }
+    assert.deepEqual(slotFree, [false, false, false]);
+    assert.equal(cliRan(), false);
+
+    consume.mockRestore();
+    assert.equal((await postJson(validBody())).status, 200);
+    vi.unstubAllEnvs();
+  });
+
+  it("the quota status includes the bootstrap limit and not the total for all accounts", async () => {
+    await postJson(validBody());
+
+    const response = await quotaStatus(
+      new NextRequest("http://localhost/api/free-tier/quota"),
+    );
+    const body = (await response.json()) as Record<
+      string,
+      { used: number; limit: number }
+    >;
+
+    assert.deepEqual([body.bootstrap.used, body.bootstrap.limit], [1, 10]);
+    assert.equal("total" in body, false);
   });
 });
 
