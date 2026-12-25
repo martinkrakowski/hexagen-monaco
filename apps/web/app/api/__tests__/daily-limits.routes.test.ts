@@ -152,6 +152,7 @@ beforeEach(() => {
   session.sub = `account-${account}`;
   vi.stubEnv("NEXTAUTH_SECRET", TEST_SECRET);
   vi.stubEnv("BROWNFIELD_GITHUB_SCAN", "1");
+  vi.stubEnv("BROWNFIELD_UPLOAD_SCAN", "1");
   vi.clearAllMocks();
 });
 afterEach(() => {

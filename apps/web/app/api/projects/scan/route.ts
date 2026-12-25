@@ -12,6 +12,7 @@ import {
   MAX_SCAN_ZIP_BYTES,
 } from "@/lib/project-scan/limits";
 import * as slots from "@/lib/project-scan/scan-slots";
+import { isUploadScanEnabled } from "@/lib/project-scan/upload-scan";
 import { logger } from "../../../../lib/structured-logger";
 
 export const runtime = "nodejs";
@@ -56,7 +57,14 @@ function scanBusy(): NextResponse {
   );
 }
 
+function notFound(): NextResponse {
+  return NextResponse.json({ error: "Not found" }, { status: 404 });
+}
+
 export async function POST(request: NextRequest) {
+  // Before the guard, the quota and the body. Read at call time.
+  if (!isUploadScanEnabled(process.env)) return notFound();
+
   // Rate limit first. It is the cheapest rejection, and a cross-origin or
   // flooding caller must not be handed an anonymous-session cookie.
   const gate = guardMutation(request, SCAN_MUTATION_GUARD);
@@ -205,6 +213,7 @@ async function handleScanRequest(
 }
 
 export async function GET() {
+  if (!isUploadScanEnabled(process.env)) return notFound();
   return NextResponse.json(
     { error: "Use POST with multipart zip and name" },
     { status: 405, headers: { Allow: "POST" } },

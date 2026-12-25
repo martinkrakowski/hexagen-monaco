@@ -32,6 +32,26 @@ export function ImportScanPage() {
   const [running, setRunning] = useState(false);
   const [clientError, setClientError] = useState<string | null>(null);
   const [result, setResult] = useState<ProjectScanResponse | null>(null);
+  const [availability, setAvailability] = useState<
+    "checking" | "available" | "unavailable"
+  >("checking");
+
+  // Asked before a file is offered: 404 means this server has upload scan off.
+  useEffect(() => {
+    let active = true;
+    const settle = (next: "available" | "unavailable") => {
+      if (active) setAvailability(next);
+    };
+    fetch("/api/projects/scan").then(
+      (response) =>
+        settle(response.status === 404 ? "unavailable" : "available"),
+      // No answer: the upload itself reports what goes wrong.
+      () => settle("available"),
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!carriedName) {
@@ -48,6 +68,7 @@ export function ImportScanPage() {
 
   const handleScan = useCallback(async () => {
     if (!file || !carriedName || running || nameTooLong) return;
+    if (availability !== "available") return;
     setClientError(null);
     setResult(null);
     setRunning(true);
@@ -83,13 +104,14 @@ export function ImportScanPage() {
     } finally {
       setRunning(false);
     }
-  }, [file, carriedName, running, nameTooLong]);
+  }, [file, carriedName, running, nameTooLong, availability]);
 
   if (!carriedName) {
     return null;
   }
 
-  const canRun = Boolean(file) && !running && !nameTooLong;
+  const available = availability === "available";
+  const canRun = available && Boolean(file) && !running && !nameTooLong;
 
   return (
     <ProjectsShellWithFreeTier
@@ -151,7 +173,7 @@ export function ImportScanPage() {
                 accept=".zip,application/zip,application/x-zip-compressed"
                 aria-describedby="scan-zip-help"
                 onChange={handleFileChange}
-                disabled={running}
+                disabled={running || !available}
                 className="block w-full text-sm text-muted-foreground file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-accent file:text-accent-foreground hover:file:bg-accent/90"
               />
               <p id="scan-zip-help" className="text-sm text-muted-foreground">
@@ -161,6 +183,12 @@ export function ImportScanPage() {
               </p>
               {file && (
                 <p className="text-sm text-foreground">Selected: {file.name}</p>
+              )}
+
+              {availability === "unavailable" && (
+                <p role="status" className="text-sm text-foreground">
+                  Upload scan is not available on this server.
+                </p>
               )}
 
               {(clientError || nameTooLong) && (

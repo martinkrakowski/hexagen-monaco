@@ -106,6 +106,10 @@ const PASS_RESULT: ProjectScanResponse = {
   errorMessage: null,
 };
 
+// Every case runs with upload scan on unless it says otherwise.
+beforeEach(() => vi.stubEnv("BROWNFIELD_UPLOAD_SCAN", "1"));
+afterEach(() => vi.unstubAllEnvs());
+
 describe("POST /api/projects/scan", () => {
   beforeEach(() => {
     scanZip.mockReset();
@@ -377,5 +381,108 @@ describe("GET /api/projects/scan", () => {
   it("returns 405", async () => {
     const res = await GET();
     assert.equal(res.status, 405);
+  });
+});
+
+describe("upload scan setting", () => {
+  beforeEach(() => {
+    scanZip.mockReset();
+    scanZip.mockResolvedValue({ kind: "scanned", result: PASS_RESULT });
+    vi.stubEnv("BROWNFIELD_UPLOAD_SCAN", undefined);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  /** A request whose body records, and throws on, any read. */
+  function unreadable(headers: Record<string, string> = {}) {
+    const read = vi.fn(() => {
+      throw new Error("body was read");
+    });
+    const request = new NextRequest("http://localhost/api/projects/scan", {
+      method: "POST",
+      headers,
+      body: new ReadableStream({ pull: read }, { highWaterMark: 0 }),
+      duplex: "half",
+    });
+    return { request, read };
+  }
+
+  async function assertNotFound(res: Response) {
+    assert.equal(res.status, 404);
+    assert.deepEqual(await res.json(), { error: "Not found" });
+  }
+
+  it("answers 404 and does not read the body when the upload scan setting is unset", async () => {
+    const peek = vi.spyOn(getQuotaStore(), "peek");
+    const consume = vi.spyOn(getQuotaStore(), "consume");
+    const { request, read } = unreadable();
+
+    await assertNotFound(await POST(request));
+    assert.equal(read.mock.calls.length, 0);
+    assert.equal(scanZip.mock.calls.length, 0);
+    assert.equal(peek.mock.calls.length, 0);
+    assert.equal(consume.mock.calls.length, 0);
+  });
+
+  it("answers 404 ahead of the origin check when the upload scan setting is unset", async () => {
+    const { request, read } = unreadable({
+      host: "localhost",
+      origin: "http://other.example",
+    });
+
+    await assertNotFound(await POST(request));
+    assert.equal(read.mock.calls.length, 0);
+  });
+
+  it("answers 404 for every value other than 1 and true", async () => {
+    for (const value of [
+      "",
+      "0",
+      "false",
+      "yes",
+      "on",
+      "enabled",
+      "tru",
+      "2",
+      "true extra",
+    ]) {
+      vi.stubEnv("BROWNFIELD_UPLOAD_SCAN", value);
+      const res = await postForm({ name: "Demo", zip: dummyZip() });
+      assert.equal(res.status, 404, JSON.stringify(value));
+      assert.equal((await GET()).status, 404, JSON.stringify(value));
+    }
+    assert.equal(scanZip.mock.calls.length, 0);
+
+    for (const value of ["1", "true", " TRUE ", "True"]) {
+      vi.stubEnv("BROWNFIELD_UPLOAD_SCAN", value);
+      const res = await postForm({ name: "Demo", zip: dummyZip() });
+      assert.equal(res.status, 200, JSON.stringify(value));
+    }
+    assert.equal(scanZip.mock.calls.length, 4);
+  });
+
+  it("answers 404 when only a different setting is set", async () => {
+    vi.stubEnv("BROWNFIELD_UPLOAD_SCAN_ENABLED", "1");
+    vi.stubEnv("BROWNFIELD_GITHUB_SCAN", "1");
+
+    await assertNotFound(await postForm({ name: "Demo", zip: dummyZip() }));
+    assert.equal(scanZip.mock.calls.length, 0);
+  });
+
+  it("reads the setting at call time", async () => {
+    vi.resetModules();
+    const route = await import("../route");
+    assert.equal((await route.GET()).status, 404);
+
+    vi.stubEnv("BROWNFIELD_UPLOAD_SCAN", "1");
+    assert.equal((await route.GET()).status, 405);
+  });
+
+  it("answers 404 for GET when the setting is unset and 405 when it is 1", async () => {
+    await assertNotFound(await GET());
+
+    vi.stubEnv("BROWNFIELD_UPLOAD_SCAN", "1");
+    const res = await GET();
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get("allow"), "POST");
   });
 });
