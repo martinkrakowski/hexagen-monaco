@@ -1,6 +1,5 @@
 /* eslint-disable no-console */
 import { Command, InvalidArgumentError } from "commander";
-import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
@@ -35,6 +34,7 @@ import {
   type ExtractorCoverageStatus,
   type ImportEdgeExtractorPort,
 } from "./imports/port.js";
+import { git } from "../report/exec-git.js";
 import { samePath } from "./same-path.js";
 import { timeCapReason, walk, type WalkResult } from "./walk.js";
 
@@ -170,19 +170,6 @@ export function stripCredentials(remote: string): string {
   }
 }
 
-function git(root: string, args: string[]): string | null {
-  try {
-    return execFileSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-    }).trim();
-  } catch {
-    return null;
-  }
-}
-
 export class ObserveError extends Error {}
 
 function realNative(p: string): string {
@@ -195,19 +182,19 @@ function realNative(p: string): string {
 
 export function readRepo(root: string): { remote?: string; commit: string } {
   realNative(root);
-  const commit = git(root, ["rev-parse", "HEAD"]);
+  const commit = git(root, ["rev-parse", "HEAD"])?.trim();
   if (!commit) {
     throw new ObserveError(
       `${root} is not a git checkout with at least one commit; observe records the commit it read`,
     );
   }
-  const top = git(root, ["rev-parse", "--show-toplevel"]);
+  const top = git(root, ["rev-parse", "--show-toplevel"])?.trim();
   if (!top || !samePath(realNative(top), realNative(root))) {
     throw new ObserveError(
       `--root must be the repo top level (git says ${top ?? "unknown"})`,
     );
   }
-  const remote = git(root, ["config", "--get", "remote.origin.url"]);
+  const remote = git(root, ["config", "--get", "remote.origin.url"])?.trim();
   return remote ? { remote: stripCredentials(remote), commit } : { commit };
 }
 
