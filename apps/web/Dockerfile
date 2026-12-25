@@ -171,6 +171,8 @@ RUN mkdir -p /app/.scan-workspaces && chown nextjs:nodejs /app/.scan-workspaces
 RUN su -s /bin/sh nextjs -c '\
       test -f /app/apps/web/server.js \
       && test ! -w /app/apps/web/server.js \
+      && test -d /app/apps/web/.next/static \
+      && test ! -w /app/apps/web/.next/static \
       && test ! -w /app \
       && test -w /app/.scan-workspaces \
       && test -w /tmp' \
