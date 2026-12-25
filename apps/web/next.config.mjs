@@ -259,6 +259,15 @@ const nextConfig = {
       ...(config.resolve.modules || []),
     ];
 
+    // Installed packages look up their own dependencies nearest-first, as Node
+    // does. The root-first order above would hand them the hoisted copy even
+    // where a different version is installed next to them (mermaid and its
+    // dependencies need that).
+    config.module.rules.push({
+      include: /[\\/]node_modules[\\/]/,
+      resolve: { modules: ["node_modules"] },
+    });
+
     config.resolve.extensionAlias = {
       ...(config.resolve.extensionAlias || {}),
       ".js": [".ts", ".tsx", ".js"],

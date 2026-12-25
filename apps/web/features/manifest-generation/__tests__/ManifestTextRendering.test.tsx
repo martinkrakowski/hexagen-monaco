@@ -1,18 +1,19 @@
 import { describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { render, waitFor } from "@testing-library/react";
-import { useEffect } from "react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { parseYamlToViewData } from "@hexagen/manifest-generation";
 import { ManifestYamlSidebar } from "../ManifestYamlSidebar";
 import { generateMermaidDiagram } from "../generate-mermaid-diagram";
 import { MermaidDiagramView } from "../MermaidDiagramView";
 
-vi.mock("next/script", () => ({
-  default: function Script({ onLoad }: { onLoad: () => void }) {
-    useEffect(() => onLoad(), [onLoad]);
-    return null;
-  },
+const diagramLibrary = vi.hoisted(() => ({
+  initialize: vi.fn(),
+  render: vi.fn(async () => ({ svg: "<svg></svg>" })),
 }));
+
+vi.mock("mermaid", () => ({ default: diagramLibrary }));
 
 const MARKUP = '<img src="x">';
 
@@ -78,13 +79,32 @@ describe("manifest text outside the validation report", () => {
   });
 
   it("is rendered by the diagram library in strict mode", async () => {
-    const initialize = vi.fn();
-    window.mermaid = {
-      initialize,
-      render: async () => ({ svg: "<svg></svg>" }),
-    };
     render(<MermaidDiagramView mermaidCode="classDiagram" />);
-    await waitFor(() => assert.ok(initialize.mock.calls.length > 0));
-    assert.equal(initialize.mock.calls[0][0].securityLevel, "strict");
+    await waitFor(() =>
+      assert.ok(diagramLibrary.initialize.mock.calls.length > 0),
+    );
+    assert.equal(
+      diagramLibrary.initialize.mock.calls[0][0].securityLevel,
+      "strict",
+    );
+  });
+
+  it("the diagram view does not request a script from another site", async () => {
+    const code = [
+      "classDiagram",
+      '</script><script src="https://cdn.jsdelivr.net/npm/x.js"></script>',
+    ].join("\n");
+    const { container } = render(<MermaidDiagramView mermaidCode={code} />);
+    await waitFor(() =>
+      assert.doesNotMatch(container.textContent ?? "", /Rendering\.\.\./),
+    );
+
+    assert.equal(document.querySelector("script"), null);
+    assert.equal(container.querySelector("pre")?.textContent, code);
+    const moduleSource = readFileSync(
+      join(import.meta.dirname, "../MermaidDiagramView.tsx"),
+      "utf-8",
+    );
+    assert.doesNotMatch(moduleSource, /cdn\.jsdelivr\.net|next\/script/);
   });
 });
