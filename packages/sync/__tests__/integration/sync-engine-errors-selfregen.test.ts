@@ -318,6 +318,7 @@ describe("SyncEngine — self-regen lock behaviour (fixture-only)", () => {
         makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
         {
           targetRoot: fixtureRoot,
+          trust: true,
           manifest: makeValidManifest([{ name: "alpha", type: "core" }]),
         },
       );
@@ -358,6 +359,7 @@ describe("SyncEngine — self-regen lock behaviour (fixture-only)", () => {
       makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
       {
         targetRoot: fixtureRoot,
+        trust: true,
         manifest: makeValidManifest([
           { name: "dup", type: "core" },
           { name: "dup", type: "shared-kernel" },
@@ -432,6 +434,7 @@ describe("SyncEngine — self-regen rollback + process.exit (fixture-only)", () 
       makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
       {
         targetRoot: fixtureRoot,
+        trust: true,
         manifest: makeValidManifest([
           { name: "dup", type: "core" },
           { name: "dup", type: "shared-kernel" },
@@ -489,6 +492,7 @@ describe("SyncEngine — self-regen rollback + process.exit (fixture-only)", () 
       makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
       {
         targetRoot: fixtureRoot,
+        trust: true,
         manifest: makeValidManifest([
           { name: "dup", type: "core" },
           { name: "dup", type: "shared-kernel" },
@@ -522,6 +526,7 @@ describe("SyncEngine — self-regen rollback + process.exit (fixture-only)", () 
       makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
       {
         targetRoot: fixtureRoot,
+        trust: true,
       },
     );
 
@@ -667,6 +672,7 @@ describe(
         makeSelfRegenFlags({ logger, allowDirty: false, dryRun: false }),
         {
           targetRoot: fixtureRoot,
+          trust: true,
           manifest: makeValidManifest([
             { name: "alpha", type: "core" },
             { name: "beta", type: "core" },
@@ -752,6 +758,7 @@ describe(
         makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
         {
           targetRoot: fixtureRoot,
+          trust: true,
           manifest: makeValidManifest([
             { name: "alpha", type: "core" },
             { name: "beta", type: "core" },

@@ -64,8 +64,8 @@ export interface SyncEngineOptions {
   manifest?: Manifest;
   // Skips the turbo build and leaves it to the gate.
   noPreflight?: boolean;
-  // Allows a self-regen run to start the project's build. Defaults to true for
-  // in-process callers; the CLI passes it from --trust.
+  // Allows a self-regen run to start the project's build. Defaults to false;
+  // the CLI passes it from --trust.
   trust?: boolean;
 }
 
@@ -585,7 +585,7 @@ export class SyncEngine {
         const preflightStart = Date.now();
         await ensureDependenciesBuilt(this.fullConfig!, {
           skip: this.options?.noPreflight,
-          trust: this.options?.trust ?? true,
+          trust: this.options?.trust ?? false,
         });
         preflightMs = Date.now() - preflightStart;
       } else {

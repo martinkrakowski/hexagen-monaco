@@ -113,7 +113,7 @@ apps:
 Always run after modifying `manifest.yaml`:
 
 ```bash
-hexagen sync --allow-dirty    # Regenerate packages
+hexagen sync --allow-dirty --trust    # Regenerate packages
 yarn build                 # Verify compilation
 yarn typecheck             # Verify types
 ```
@@ -262,22 +262,22 @@ What are the positive, negative, and neutral outcomes?
 
 ```bash
 # Regenerate all packages from manifest
-hexagen sync
+hexagen sync --trust
 
 # Preview changes without writing
 hexagen sync --dry-run
 
 # Force overwrite non-generated files
-hexagen sync --force
+hexagen sync --force --trust
 
 # Allow sync with uncommitted changes
-hexagen sync --allow-dirty
+hexagen sync --allow-dirty --trust
 
 # Overwrite protected root files (turbo.json, .gitignore)
-hexagen sync --force-root
+hexagen sync --force-root --trust
 
 # Fail on arch-linter warnings
-hexagen sync --strict
+hexagen sync --strict --trust
 ```
 
 ### Validation
@@ -294,7 +294,7 @@ yarn build && yarn typecheck && yarn lint
 
 ```bash
 # Recommended workflow
-hexagen sync --allow-dirty
+hexagen sync --allow-dirty --trust
 yarn build
 yarn typecheck
 ```

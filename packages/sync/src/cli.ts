@@ -165,7 +165,7 @@ function buildProgram(): Command {
         }
         if (check && summary.totalOps > 0) {
           console.error(
-            `Drift detected: ${summary.totalOps} pending change(s) (${summary.created} to create, ${summary.updated} to update, ${summary.deleted} to delete). Run \`hexagen sync\` to converge.`,
+            `Drift detected: ${summary.totalOps} pending change(s) (${summary.created} to create, ${summary.updated} to update, ${summary.deleted} to delete). Run \`hexagen sync --trust\` to converge.`,
           );
           process.exitCode = 1;
         }
