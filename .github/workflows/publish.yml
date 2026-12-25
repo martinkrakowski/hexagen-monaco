@@ -6,7 +6,8 @@ name: "Publish to NPM"
 # published manifests reference only third-party deps. Staged via
 # prepare-publish-package.js, which strips workspace/private/dev fields and
 # rewrites @hexagen/* → @hexagen-monaco/*. No @hexagen/shared publish and no
-# propagation `sleep`s — the packages don't depend on each other at publish time.
+# propagation `sleep`s. The published sync depends on arch-linter at the same
+# version, so arch-linter is published first.
 #
 # Three jobs, so that each permission exists only where it is used:
 #   build    installs, builds, tests and packs; read-only.
@@ -166,10 +167,11 @@ jobs:
           done
 
       # Packs both staged folders, refuses any file publish-files.json does not
-      # allow, and hashes what the publish job will receive.
+      # allow, and hashes what the publish job will receive. The argument order
+      # is the publish order: sync depends on arch-linter, which goes first.
       - name: "Pack and check the tarballs"
         id: pack
-        run: node scripts/ci/pack-release.mjs "$RUNNER_TEMP/release" packages/sync tools/arch-linter
+        run: node scripts/ci/pack-release.mjs "$RUNNER_TEMP/release" tools/arch-linter packages/sync
 
       - name: "Upload the tarballs"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -14,8 +14,9 @@ yarn add @hexagen-monaco/sync
 pnpm add @hexagen-monaco/sync
 ```
 
-`@hexagen-monaco/sync` ships as a self-contained ESM package with only two runtime
-dependencies (`commander`, `js-yaml`). All internal Hexagen-Monaco packages
+`@hexagen-monaco/sync` ships as a bundled ESM package. Installing it also installs
+the architecture linter, `@hexagen-monaco/arch-linter`, at the same version, so
+`hexagen sync` and `hexagen arch validate` can check the project. All internal Hexagen-Monaco packages
 (`@hexagen/governance`, `@hexagen/ontology`, `@hexagen/project-configuration`,
 `@hexagen/shared`, `@hexagen/visualization`) are bundled into the published
 artifact — consumers never see them in their `node_modules`.
@@ -1506,12 +1507,15 @@ is codified in [`.architecture/decisions/ADR-0068-published-cli-bundling.md`](..
 
 ### Runtime Dependencies (not bundled)
 
-| Package     | Version   | Why it stays external                  |
-| ----------- | --------- | -------------------------------------- |
-| `commander` | `^14.0.3` | Stable CLI arg parser; semver-stable   |
-| `js-yaml`   | `^4.1.0`  | Manifest parsing; widely-consumed peer |
+| Package                       | Version      | Why it stays external                  |
+| ----------------------------- | ------------ | -------------------------------------- |
+| `commander`                   | `^14.0.3`    | Stable CLI arg parser; semver-stable   |
+| `js-yaml`                     | `^4.1.1`     | Manifest parsing; widely-consumed peer |
+| `ts-morph`                    | `^27.0.2`    | Breaks when inlined into an ESM bundle |
+| `zod`                         | `^3.23.8`    | Schema validation                      |
+| `@hexagen-monaco/arch-linter` | same version | Separate package with its own binary   |
 
-Both are pulled in transitively through standard `npm install` resolution
+All are pulled in transitively through standard `npm install` resolution
 when `@hexagen-monaco/sync` is installed.
 
 ---

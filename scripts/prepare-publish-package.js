@@ -15,6 +15,9 @@
  *        - Filters `dependencies` to remove any spec using the `workspace:`
  *          protocol (those packages are assumed to be bundled into dist/)
  *        - Retains only fields meaningful to an external consumer
+ *      Each `@hexagen/*` name in `coReleaseDependencies` (a package released
+ *      with this one, not bundled) is added to `dependencies` under its
+ *      published name, at exactly this package's version.
  *   3. Copies `<package>/dist/` into `<package>/publish/dist/` (a missing
  *      dist/ is exit 1), then every OTHER entry of the source package.json's
  *      `files` array (e.g. `bin`, `public`) into `publish/`, keeping file
@@ -119,6 +122,32 @@ function cleanDependencies(deps) {
     kept[name] = spec;
   }
   return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/**
+ * Published dependencies on packages released together with this one, pinned
+ * to its version. They are declared by their internal names outside
+ * `dependencies`, so the monorepo install neither fetches them from npm nor
+ * gains a workspace cycle.
+ */
+function coReleaseDependencies(srcPkg) {
+  const names = srcPkg.coReleaseDependencies ?? [];
+  const prefix = `${SOURCE_SCOPE}/`;
+  if (
+    !Array.isArray(names) ||
+    names.some((n) => typeof n !== "string" || !n.startsWith(prefix))
+  ) {
+    console.error(
+      `❌ package.json "coReleaseDependencies" must be a list of ${prefix}* names.`,
+    );
+    process.exit(2);
+  }
+  return Object.fromEntries(
+    names.map((n) => [
+      `${PUBLISH_SCOPE}/${n.slice(prefix.length)}`,
+      srcPkg.version,
+    ]),
+  );
 }
 
 function copyRecursive(src, dest) {
@@ -246,7 +275,8 @@ function prepare(packageDir) {
 
   const srcDepCount = Object.keys(srcPkg.dependencies || {}).length;
   const cleanedDeps = cleanDependencies(srcPkg.dependencies);
-  if (cleanedDeps) staged.dependencies = cleanedDeps;
+  const dependencies = { ...cleanedDeps, ...coReleaseDependencies(srcPkg) };
+  if (Object.keys(dependencies).length > 0) staged.dependencies = dependencies;
   let strippedDepCount = srcDepCount - Object.keys(cleanedDeps || {}).length;
 
   // peerDependencies / optionalDependencies are retained verbatim by the

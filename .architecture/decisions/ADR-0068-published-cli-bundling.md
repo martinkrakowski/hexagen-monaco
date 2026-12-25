@@ -260,9 +260,14 @@ tsup-bundled (`noExternal: [/^@hexagen\//]`) so its private `@hexagen/*` deps
 `import type { Manifest } from "@hexagen/sync"` is type-only and erased at build,
 so no `sync` runtime dependency is introduced.
 
-**Which linter runs.** The linter is a separate package, not a dependency of
-`@hexagen/sync`. The CLI looks for it from its own files, so it is found when
-both packages are installed in the same project, as generated projects declare.
+**Which linter runs.** The linter is a separate package, not bundled into the
+CLI. The published `@hexagen-monaco/sync` depends on
+`@hexagen-monaco/arch-linter` at exactly its own version, so installing the CLI
+alone installs the linter. The staging script writes that dependency from
+`coReleaseDependencies` in `packages/sync/package.json`; a workspace dependency
+would form a cycle with the linter's type-only dev dependency on sync.
+`publish.yml` publishes the linter first. The CLI looks for it from its own
+files.
 It starts the linter's `.js` entry with the current Node, with `--root` set to
 the project's absolute path. When the lookup finds no linter, the callers report
 it as not installed and nothing is verified. The MCP linter report does the same

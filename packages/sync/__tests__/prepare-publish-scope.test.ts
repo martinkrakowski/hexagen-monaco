@@ -1,5 +1,6 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { stagePublishedManifest as stage } from "./helpers/stage-publish-package.js";
 
 describe("prepare-publish-package scope rewrite", () => {
@@ -21,6 +22,32 @@ describe("prepare-publish-package scope rewrite", () => {
   it("does not rewrite a lookalike scope like @hexagenic/*", async () => {
     const staged = await stage("@hexagenic/thing");
     assert.equal(staged.name, "@hexagenic/thing");
+  });
+});
+
+describe("prepare-publish-package co-release dependencies", () => {
+  it("adds them under the published name at the package's own version", async () => {
+    const staged = await stage("@hexagen/sync", {
+      dependencies: { zod: "^3.0.0" },
+      coReleaseDependencies: ["@hexagen/arch-linter"],
+    });
+    assert.deepEqual(staged.dependencies, {
+      zod: "^3.0.0",
+      "@hexagen-monaco/arch-linter": "1.2.3",
+    });
+  });
+
+  it("refuses a name outside the internal scope", async () => {
+    await assert.rejects(
+      stage("@hexagen/sync", { coReleaseDependencies: ["left-pad"] }),
+    );
+  });
+
+  it("is declared by the CLI package for the linter", () => {
+    const manifest = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    assert.deepEqual(manifest.coReleaseDependencies, ["@hexagen/arch-linter"]);
   });
 });
 
