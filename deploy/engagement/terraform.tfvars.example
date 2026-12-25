@@ -1,0 +1,32 @@
+# deploy/engagement/terraform.tfvars.example
+#
+# Copy to terraform.tfvars (git-ignored) and fill in neutral values.
+# NEVER put a real credential in this file or in any committed tfvars file:
+# the five secret variables below are listed by name only. Supply them out
+# of band with TF_VAR_* environment variables only — never with `-var`
+# flags, which place secret values in process arguments.
+
+engagement_slug = "example-engagement"
+vps_host        = "vps.example.invalid"
+vps_ssh_user    = "deploy"
+
+postgres_db_name = "engagement_db"
+postgres_user    = "engagement_app"
+backup_schedule  = "*-*-* 02:30:00"
+
+# HXO28: leave mcp_read_only at true unless the engagement explicitly
+# requires kinetic MCP tools.
+mcp_read_only = true
+
+# Default-deny posture: name only the networks that genuinely need access.
+# 192.0.2.0/24 is the documentation range used here as a placeholder.
+ingress_allowlist_cidrs = ["192.0.2.0/24"]
+egress_allowlist_cidrs  = []
+source_db_egress_cidrs  = []
+
+# Secrets — supplied out of band, never written here:
+#   TF_VAR_postgres_password
+#   TF_VAR_postgres_backup_password
+#   TF_VAR_backup_encryption_key
+#   TF_VAR_ssh_public_key
+#   TF_VAR_mcp_auth_token
