@@ -11,7 +11,7 @@ export function registerRenameEntityCommand(parent: Command): void {
     .option("--dry-run", "Preview changes without applying them")
     .option(
       "--trust",
-      "Run this project's scripts (build, typecheck, lint:arch) to check the rename. Required unless --dry-run.",
+      "Run this project's scripts (build, typecheck) to check the rename. Required unless --dry-run.",
     )
     .option("--skip-validation", "Skip validation suite (not recommended)")
     .option("--auto-commit", "Commit the renamed files on success")

@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   valid: true,
   duringValidation: undefined as undefined | (() => void),
-  cliOptions: [] as Array<{ autoCommit?: boolean }>,
+  cliOptions: [] as Array<{ autoCommit?: boolean; trust?: boolean }>,
 }));
 
 vi.mock("../../src/refactoring/validation-suite.js", () => ({
@@ -288,6 +288,25 @@ describe("the --auto-commit flag", () => {
       assert.deepEqual(
         state.cliOptions.map((options) => options.autoCommit),
         [false, false, true],
+      );
+    });
+
+    it(`trusts ${command} only when --trust is given`, async () => {
+      for (const flags of [
+        [],
+        ["--auto-commit"],
+        ["--skip-validation"],
+        ["--trust"],
+      ]) {
+        const parent = new Command();
+        register(parent);
+        await parent.parseAsync([command, "A", "B", ...flags], {
+          from: "user",
+        });
+      }
+      assert.deepEqual(
+        state.cliOptions.map((options) => options.trust),
+        [false, false, false, true],
       );
     });
   }

@@ -224,6 +224,7 @@ class SafeRefactoringOrchestrator {
       runArchLint: true,
       runTests: false,
       autoCommit: false,
+      trust: false,
     };
   }
 
@@ -234,6 +235,7 @@ class SafeRefactoringOrchestrator {
       runArchLint: false,
       runTests: false,
       autoCommit: false,
+      trust: false,
     };
   }
 
@@ -244,6 +246,7 @@ class SafeRefactoringOrchestrator {
       runArchLint: true,
       runTests: true,
       autoCommit: false,
+      trust: false,
     };
   }
 }
