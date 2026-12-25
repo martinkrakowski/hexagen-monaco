@@ -172,4 +172,64 @@ describe("hexagen adopt", () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it("does not write layout.yaml through a link", async () => {
+    const root = await makeRepo();
+    try {
+      const archDir = path.join(root, ".architecture");
+      await fs.mkdir(archDir, { recursive: true });
+      const target = path.join(root, "kept.yaml");
+      await fs.writeFile(target, "keep", "utf8");
+      const layoutPath = path.join(archDir, "layout.yaml");
+      await fs.symlink(target, layoutPath);
+
+      const result = await runAdopt({ root, yes: true, force: true });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.message).toContain(layoutPath);
+        expect(result.error.message).toContain("is a symbolic link");
+      }
+      expect(await fs.readFile(target, "utf8")).toBe("keep");
+      expect((await fs.lstat(layoutPath)).isSymbolicLink()).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not write layout.yaml when a parent directory is a link", async () => {
+    const root = await makeRepo();
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-out-"));
+    try {
+      const archDir = path.join(root, ".architecture");
+      await fs.symlink(outside, archDir);
+
+      const result = await runAdopt({ root, yes: true });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.message).toContain(archDir);
+        expect(result.error.message).toContain("is a symbolic link");
+      }
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the report when the output path is an ordinary file", async () => {
+    const root = await makeRepo();
+    try {
+      const layoutPath = path.join(root, ".architecture", "layout.yaml");
+      await fs.mkdir(path.dirname(layoutPath), { recursive: true });
+      await fs.writeFile(layoutPath, "old".repeat(10_000), "utf8");
+
+      const result = await runAdopt({ root, yes: true, force: true });
+      expect(result.success).toBe(true);
+      const raw = await fs.readFile(layoutPath, "utf8");
+      expect(raw).toContain("packages/billing");
+      expect(raw).not.toContain("oldold");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

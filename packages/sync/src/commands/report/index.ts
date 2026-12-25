@@ -1,8 +1,11 @@
 /* eslint-disable no-console */
-import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { loadManifest } from "../../manifest-service.js";
 import { getProjectRoot } from "../shared/project-root.js";
+import {
+  writeOutputFiles,
+  type OutputFile,
+} from "../shared/refuse-linked-output.js";
 import { buildEngagementReport } from "./build-report.js";
 import { createGitReader } from "./exec-git.js";
 import { buildHandoffZip } from "./handoff.js";
@@ -38,17 +41,19 @@ export async function reportCommand(
   });
 
   const outDir = path.resolve(workspaceRoot, options.out ?? ".");
-  mkdirSync(outDir, { recursive: true });
-
   const format = options.format ?? "both";
   const markdownPath = path.join(outDir, "hexagen-report.md");
   const htmlPath = path.join(outDir, "hexagen-report.html");
+  const outputs: OutputFile[] = [];
 
   if (format === "md" || format === "both") {
-    writeFileSync(markdownPath, renderReportMarkdown(report), "utf8");
+    outputs.push({
+      path: markdownPath,
+      contents: renderReportMarkdown(report),
+    });
   }
   if (format === "html" || format === "both") {
-    writeFileSync(htmlPath, renderReportHtml(report), "utf8");
+    outputs.push({ path: htmlPath, contents: renderReportHtml(report) });
   }
 
   let handoffPath: string | undefined;
@@ -57,9 +62,13 @@ export async function reportCommand(
       workspaceRoot,
       options.handoffOut ?? path.join(outDir, "hexagen-handoff.zip"),
     );
-    mkdirSync(path.dirname(handoffPath), { recursive: true });
-    writeFileSync(handoffPath, buildHandoffZip(report, workspaceRoot));
+    outputs.push({
+      path: handoffPath,
+      contents: buildHandoffZip(report, workspaceRoot),
+    });
   }
+
+  await writeOutputFiles(workspaceRoot, outputs);
 
   return { markdownPath, htmlPath, handoffPath };
 }

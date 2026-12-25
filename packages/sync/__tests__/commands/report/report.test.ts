@@ -251,3 +251,139 @@ bounded_contexts:
     await fs.rm(temp, { recursive: true, force: true });
   });
 });
+
+describe("reportCommand output paths", () => {
+  const lint: LintCollector = {
+    collect: () => ({
+      fresh: [],
+      baselined: [],
+      stale: [],
+      expired: [],
+      collected: true,
+    }),
+  };
+
+  async function withProject(
+    run: (project: string, outside: string) => Promise<void>,
+  ): Promise<void> {
+    const temp = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-report-out-")),
+    );
+    const project = path.join(temp, "project");
+    const outside = path.join(temp, "outside");
+    await fs.mkdir(path.join(project, ".architecture"), { recursive: true });
+    await fs.mkdir(outside);
+    await fs.writeFile(
+      path.join(project, ".architecture", "manifest.yaml"),
+      `system: acme-billing
+scope: acme
+architecture: modular-monolith
+bounded_contexts:
+  - name: shared
+    type: shared-kernel
+    layers:
+      domain: {}
+`,
+      "utf8",
+    );
+    try {
+      await run(project, outside);
+    } finally {
+      await fs.rm(temp, { recursive: true, force: true });
+    }
+  }
+
+  async function linkedFile(link: string, target: string): Promise<void> {
+    await fs.writeFile(target, "keep", "utf8");
+    await fs.symlink(target, link);
+  }
+
+  function namesLink(file: string): (e: Error) => boolean {
+    return (e) =>
+      e.message.includes(file) && e.message.includes("is a symbolic link");
+  }
+
+  it("does not write a report through a link", async () => {
+    await withProject(async (project, outside) => {
+      for (const [format, name] of [
+        ["md", "hexagen-report.md"],
+        ["html", "hexagen-report.html"],
+      ] as const) {
+        const link = path.join(project, name);
+        const target = path.join(outside, name);
+        await linkedFile(link, target);
+        await assert.rejects(
+          reportCommand({ cwd: project, format, lint }),
+          namesLink(link),
+        );
+        assert.equal(await fs.readFile(target, "utf8"), "keep");
+      }
+    });
+  });
+
+  it("does not write a handoff zip through a link", async () => {
+    await withProject(async (project, outside) => {
+      const link = path.join(project, "hexagen-handoff.zip");
+      const target = path.join(outside, "hexagen-handoff.zip");
+      await linkedFile(link, target);
+      await assert.rejects(
+        reportCommand({ cwd: project, handoff: true, lint }),
+        namesLink(link),
+      );
+      assert.equal(await fs.readFile(target, "utf8"), "keep");
+      await assert.rejects(fs.lstat(path.join(project, "hexagen-report.md")));
+    });
+  });
+
+  it("does not write a report when the output directory is a link", async () => {
+    await withProject(async (project, outside) => {
+      const elsewhere = path.join(path.dirname(project), "linked-out");
+      for (const out of [path.join(project, "out"), elsewhere]) {
+        await fs.symlink(outside, out);
+        await assert.rejects(
+          reportCommand({ cwd: project, out, lint }),
+          namesLink(out),
+        );
+        assert.deepEqual(await fs.readdir(outside), []);
+      }
+    });
+  });
+
+  it("writes the report again over an ordinary file", async () => {
+    await withProject(async (project) => {
+      const written = await reportCommand({ cwd: project, lint });
+      await fs.writeFile(written.markdownPath, "old".repeat(10_000), "utf8");
+      await reportCommand({ cwd: project, lint });
+      const md = await fs.readFile(written.markdownPath, "utf8");
+      assert.match(md, /acme-billing/);
+      assert.doesNotMatch(md, /oldold/);
+    });
+  });
+
+  it("a link above the workspace does not block the report", async () => {
+    await withProject(async (project) => {
+      const alias = path.join(path.dirname(project), "alias");
+      await fs.symlink(path.dirname(project), alias);
+      await reportCommand({ cwd: path.join(alias, "project"), lint });
+      const md = await fs.readFile(
+        path.join(project, "hexagen-report.md"),
+        "utf8",
+      );
+      assert.match(md, /acme-billing/);
+    });
+  });
+
+  it("an outside output directory whose parent is a link is still written", async () => {
+    await withProject(async (project, outside) => {
+      const alias = path.join(path.dirname(project), "alias");
+      await fs.symlink(outside, alias);
+      const out = path.join(alias, "reports");
+      await reportCommand({ cwd: project, out, lint });
+      const md = await fs.readFile(
+        path.join(outside, "reports", "hexagen-report.md"),
+        "utf8",
+      );
+      assert.match(md, /acme-billing/);
+    });
+  });
+});
