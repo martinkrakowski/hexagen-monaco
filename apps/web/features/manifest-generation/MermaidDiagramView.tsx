@@ -1,5 +1,4 @@
 import { useEffect, useState, useRef } from "react";
-import Script from "next/script";
 import { Share2 } from "lucide-react";
 import { CopyButton } from "@hexagen/ui";
 
@@ -7,56 +6,45 @@ interface MermaidDiagramViewProps {
   mermaidCode: string;
 }
 
-declare global {
-  interface Window {
-    mermaid: {
-      initialize: (config: {
-        startOnLoad: boolean;
-        theme: string;
-        securityLevel: "strict";
-      }) => void;
-      render: (id: string, code: string) => Promise<{ svg: string }>;
-    };
-  }
-}
-
 export function MermaidDiagramView({ mermaidCode }: MermaidDiagramViewProps) {
   const [svg, setSvg] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
-  const [scriptLoaded, setScriptLoaded] = useState(false);
   const diagramRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!scriptLoaded || !window.mermaid) return;
+    // Set on cleanup, so a late render cannot replace a newer one.
+    let stale = false;
 
     const renderDiagram = async () => {
       try {
-        window.mermaid.initialize({
+        // Imported here so the library is only fetched when a diagram is shown.
+        const { default: mermaid } = await import("mermaid");
+        if (stale) return;
+        mermaid.initialize({
           startOnLoad: false,
           theme: "dark",
           // Set explicitly so it does not depend on the library default.
           securityLevel: "strict",
         });
         const id = `mermaid-${Date.now()}`;
-        const { svg } = await window.mermaid.render(id, mermaidCode);
+        const { svg } = await mermaid.render(id, mermaidCode);
+        if (stale) return;
         setSvg(svg);
         setError(null);
       } catch {
+        if (stale) return;
         setError("Mermaid render issue — source code available below");
       }
     };
 
     renderDiagram();
-  }, [mermaidCode, scriptLoaded]);
+    return () => {
+      stale = true;
+    };
+  }, [mermaidCode]);
 
   return (
     <div className="absolute inset-0 flex flex-col bg-background">
-      <Script
-        src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"
-        strategy="lazyOnload"
-        onLoad={() => setScriptLoaded(true)}
-      />
-
       <div className="flex items-center gap-3 px-3 sm:px-5 py-2 border-b border-border bg-card/85 backdrop-blur-md shrink-0">
         <Share2 className="w-4 h-4 text-primary" />
         <span className="text-xs font-semibold text-foreground">

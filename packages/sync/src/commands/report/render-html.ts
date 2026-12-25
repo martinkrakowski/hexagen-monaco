@@ -30,7 +30,7 @@ export function renderReportHtml(report: EngagementReport): string {
   </style>
 </head>
 <body>
-  <p class="meta">Self-contained engagement artifact. Context map rendered by Mermaid in the browser; source is in the Markdown section below.</p>
+  <p class="meta">Self-contained engagement artifact. The context map is shown as Mermaid source.</p>
   <h1>Hexagen engagement report — ${escapeHtml(report.systemName)}</h1>
   <p class="meta">${escapeHtml(report.generatedAt)} · ${escapeHtml(report.workspaceRoot)}</p>
   <h2>Context map</h2>
@@ -69,10 +69,6 @@ export function renderReportHtml(report: EngagementReport): string {
   </tbody></table>
   <h2>Markdown source</h2>
   <pre>${escapeHtml(md)}</pre>
-  <script type="module">
-    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs";
-    mermaid.initialize({ startOnLoad: true, theme: "neutral" });
-  </script>
 </body>
 </html>
 `;
