@@ -504,8 +504,11 @@ jobs:
           cache-from: type=gha,scope=container-smoke
           cache-to: ${{ github.event_name == 'push' && 'type=gha,scope=container-smoke,mode=max' || '' }}
 
-      - name: "Boot the container the way compose does"
-        run: docker run -d --name hexagen-smoke -p 127.0.0.1:3123:3000 -e HOSTNAME=0.0.0.0 -e NEXTAUTH_URL=http://127.0.0.1:3123 -e NEXTAUTH_SECRET=ci-smoke-placeholder -e AUTH_SECRET=ci-smoke-placeholder -e QUOTA_DB_PATH=/data/quota.db -e BYOK_DB_PATH=/data/byok.db -e PLATFORM_DB_PATH=/data/platform.db -e PLATFORM_DB=sqlite hexagen-monaco-web:smoke
+      # A read-only root filesystem: only /tmp, /data and the scan workspace
+      # accept writes. Both volumes are anonymous and take their ownership from
+      # the image; the teardown removes them with the container.
+      - name: "Boot the container the way compose does, with a read-only root"
+        run: docker run -d --name hexagen-smoke --read-only --tmpfs /tmp -v /data -v /app/.scan-workspaces -p 127.0.0.1:3123:3000 -e HOSTNAME=0.0.0.0 -e NEXTAUTH_URL=http://127.0.0.1:3123 -e NEXTAUTH_SECRET=ci-smoke-placeholder -e AUTH_SECRET=ci-smoke-placeholder -e QUOTA_DB_PATH=/data/quota.db -e BYOK_DB_PATH=/data/byok.db -e PLATFORM_DB_PATH=/data/platform.db -e PLATFORM_DB=sqlite hexagen-monaco-web:smoke
 
       - name: "Wait until the app answers like the deploy healthcheck"
         run: node scripts/verify-container-scan.mjs --wait http://127.0.0.1:3123/api/auth/providers
@@ -526,10 +529,22 @@ jobs:
       # Default exec user is the image's USER nextjs — the scan runs exactly
       # as production runs it, permissions included.
       - name: "Run the packaged scan inside the image"
-        run: docker exec hexagen-smoke node /app/packages/sync/dist/cli.js scan --yes --root /app/.scan-workspaces/project > scan-stdout.txt
+        run: |
+          status=0
+          docker exec hexagen-smoke node /app/packages/sync/dist/cli.js scan --yes --root /app/.scan-workspaces/project > scan-stdout.txt 2> scan-stderr.txt || status=$?
+          cat scan-stderr.txt >&2
+          exit "$status"
 
       - name: "Assert findings were collected"
         run: node scripts/verify-container-scan.mjs --assert scan-stdout.txt
+
+      - name: "Assert no write was refused"
+        run: |
+          docker logs hexagen-smoke > container.log 2>&1
+          if grep -E 'EROFS|EACCES' container.log scan-stdout.txt scan-stderr.txt; then
+            echo "A write was refused inside the container"
+            exit 1
+          fi
 
       # Best-effort, both steps: a failure BEFORE `docker run` (e.g. the image
       # build) means no container exists, and an unguarded `docker logs` /
@@ -549,7 +564,7 @@ jobs:
         if: always()
         run: |
           if docker ps -a --format '{{.Names}}' | grep -q '^hexagen-smoke$'; then
-            docker rm -f hexagen-smoke
+            docker rm -f -v hexagen-smoke
           else
             echo "hexagen-smoke absent — nothing to remove"
           fi

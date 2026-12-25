@@ -103,11 +103,13 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 RUN addgroup -g 1001 -S nodejs
 RUN adduser -S nextjs -u 1001
 
-# Copy the entire standalone directory to preserve monorepo structure
-COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/standalone ./
+# Copy the entire standalone directory to preserve monorepo structure.
+# The application files stay owned by root: the runtime user reads them and
+# writes only to the directories created for it below and to /tmp.
+COPY --from=builder /app/apps/web/.next/standalone ./
 
 # Copy static assets to the mirrored path
-COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder /app/apps/web/.next/static ./apps/web/.next/static
 
 # Mount point for the free-tier quota SQLite DB (a persistent volume in the
 # k3s Deployment). Pre-create + own it as root so the volume
@@ -162,6 +164,17 @@ RUN mkdir -p /app/node_modules/@hexagen \
 # (apps/web/app/lib/project-scan/*).
 ENV HEXAGEN_SCAN_WORKSPACE_DIR=/app/.scan-workspaces
 RUN mkdir -p /app/.scan-workspaces && chown nextjs:nodejs /app/.scan-workspaces
+
+# Test: "the runtime user cannot write the application files, and can write the
+# scan workspace and /tmp". Run as nextjs, because root passes every `-w` test.
+# Its login shell is /bin/false, hence `su -s /bin/sh`.
+RUN su -s /bin/sh nextjs -c '\
+      test -f /app/apps/web/server.js \
+      && test ! -w /app/apps/web/server.js \
+      && test ! -w /app \
+      && test -w /app/.scan-workspaces \
+      && test -w /tmp' \
+    || { echo "FATAL: unexpected write access for the runtime user"; exit 1; }
 
 USER nextjs
 EXPOSE 3000
