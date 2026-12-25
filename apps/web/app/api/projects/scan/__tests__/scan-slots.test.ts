@@ -69,6 +69,7 @@ beforeEach(() => {
   run.mockReset().mockImplementation(hold);
   preflight.mockReset().mockResolvedValue(REACHABLE);
   vi.stubEnv("BROWNFIELD_GITHUB_SCAN", "1");
+  vi.stubEnv("BROWNFIELD_UPLOAD_SCAN", "1");
 });
 afterEach(() => {
   Reflect.deleteProperty(globalThis, Symbol.for("hexagen.web.runningScans"));

@@ -44,6 +44,33 @@ describe("ImportScanPage", () => {
     );
   });
 
+  /** Upload once the page has its answer to the availability request. */
+  async function offeredInput(): Promise<HTMLInputElement> {
+    const input = screen.getByLabelText(/upload a zip/i) as HTMLInputElement;
+    await waitFor(() => assert.equal(input.disabled, false));
+    return input;
+  }
+
+  const posts = () =>
+    vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
+
+  it("the import page does not send a file when the scan answers 404", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: false, status: 404 }),
+    );
+    const user = userEvent.setup();
+    render(<ImportScanPage />);
+    await screen.findByText("Upload scan is not available on this server.");
+
+    await user.upload(
+      screen.getByLabelText(/upload a zip/i),
+      new File(["PK"], "repo.zip", { type: "application/zip" }),
+    );
+    await user.click(screen.getByRole("button", { name: /run scan/i }));
+    assert.equal(posts().length, 0);
+  });
+
   it("shows the zip upload control and the carried project name", () => {
     render(<ImportScanPage />);
     assert.ok(screen.getByRole("heading", { name: "Scan existing project" }));
@@ -54,7 +81,7 @@ describe("ImportScanPage", () => {
   it("posts the zip to /api/projects/scan and shows a pass panel", async () => {
     const user = userEvent.setup();
     render(<ImportScanPage />);
-    const input = screen.getByLabelText(/upload a zip/i) as HTMLInputElement;
+    const input = await offeredInput();
     const file = new File(["PK\u0003\u0004"], "repo.zip", {
       type: "application/zip",
     });
@@ -64,16 +91,15 @@ describe("ImportScanPage", () => {
     await waitFor(() => {
       assert.ok(screen.getByText("Scan passed"));
     });
-    const fetchMock = vi.mocked(fetch);
-    assert.equal(fetchMock.mock.calls.length, 1);
-    assert.equal(fetchMock.mock.calls[0]?.[0], "/api/projects/scan");
+    assert.equal(posts().length, 1);
+    assert.equal(posts()[0]?.[0], "/api/projects/scan");
   });
 
   it("does not upload when the carried name exceeds the scan limit", async () => {
     searchParams.set("name", "x".repeat(MAX_PROJECT_NAME_CHARS + 1));
     const user = userEvent.setup();
     render(<ImportScanPage />);
-    const input = screen.getByLabelText(/upload a zip/i);
+    const input = await offeredInput();
     await user.upload(
       input,
       new File(["PK"], "repo.zip", { type: "application/zip" }),
@@ -85,7 +111,7 @@ describe("ImportScanPage", () => {
       screen.getByRole("alert").textContent || "",
       new RegExp(`exceeds ${MAX_PROJECT_NAME_CHARS}`),
     );
-    assert.equal(vi.mocked(fetch).mock.calls.length, 0);
+    assert.equal(posts().length, 0);
   });
 
   it("surfaces a rejected zip (zip-slip) without spinning", async () => {
@@ -101,7 +127,7 @@ describe("ImportScanPage", () => {
     );
     const user = userEvent.setup();
     render(<ImportScanPage />);
-    const input = screen.getByLabelText(/upload a zip/i);
+    const input = await offeredInput();
     await user.upload(
       input,
       new File(["PK"], "evil.zip", { type: "application/zip" }),
