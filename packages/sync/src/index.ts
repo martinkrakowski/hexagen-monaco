@@ -29,4 +29,5 @@ export * from "./domain/index.js";
 export { findInvalidManifestNames } from "./domain/services/manifest-paths.js";
 export * from "./application/ports/out/index.js";
 export * from "./manifest-service.js";
+export { toolLinterCommand } from "./arch-linter-bin.js";
 export { isIndexManifest, mergeSplitManifest } from "./loaders/index.js";

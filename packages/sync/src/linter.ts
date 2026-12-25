@@ -1,7 +1,7 @@
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import type { SyncConfig } from "./config.js";
-import { resolveArchLinterExec } from "./arch-linter-bin.js";
+import { toolLinterCommand } from "./arch-linter-bin.js";
 
 const execPromise = promisify(execFile);
 
@@ -71,13 +71,11 @@ export async function runArchLinter(config: SyncConfig): Promise<void> {
 
   const timeoutMs = resolveLinterTimeoutMs();
 
-  // Installed arch-linter bin (scope-agnostic) — works in this monorepo and
-  // in a generated project (via the @hexagen-monaco/arch-linter devDep),
-  // unlike `yarn workspace …` which only resolves here.
+  // The arch-linter installed with this tool, checking the workspace.
   //
   // Resolved OUTSIDE the try below so the strict abort keeps its own message:
   // inside, the catch would relabel it as the generic "failed in strict mode".
-  const bin = resolveArchLinterExec(config.workspaceRoot);
+  const bin = toolLinterCommand(config.workspaceRoot);
   if (bin === null) {
     // A missing bin is "could not verify", exactly like a timeout — and a
     // strict run exists to certify the architecture, so it must not exit 0
@@ -101,6 +99,7 @@ export async function runArchLinter(config: SyncConfig): Promise<void> {
     const { stdout, stderr } = await execPromise(bin.file, bin.args, {
       cwd: config.workspaceRoot,
       timeout: timeoutMs,
+      shell: false,
     });
 
     if (stdout) logger.info(stdout.trim());

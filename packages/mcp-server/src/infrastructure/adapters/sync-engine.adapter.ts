@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import type { ArchitectureGraph } from "@hexagen/visualization";
 import type { LinterReport } from "@hexagen/governance";
 import type { Result } from "@hexagen/shared";
+import { toolLinterCommand } from "@hexagen/sync";
 import type { ArchitectureQueryPort } from "../../application/ports/out/sync-engine.port.js";
 import type {
   CreateAdapterCommand,
@@ -139,41 +140,39 @@ export class SyncEngineAdapter
       let errors: string[] = [];
       let leftOut = false;
 
-      try {
-        // The workspace's own `lint:arch` script decides what runs. On Windows
-        // `yarn` is a `.cmd` shim, which only a shell can start; the command
-        // is then this constant, so no outside value reaches the shell.
-        const shell = process.platform === "win32";
-        await execFileAsync(
-          shell ? "yarn lint:arch" : "yarn",
-          shell ? [] : ["lint:arch"],
-          {
-            cwd: this.workspaceRoot,
-            timeout: 30_000,
-            maxBuffer: MAX_LINT_OUTPUT_BYTES,
-            shell,
-            signal,
-          },
+      // The linter installed with this tool, checking the workspace.
+      const linter = toolLinterCommand(this.workspaceRoot);
+      if (linter === null) {
+        throw new Error(
+          "arch-linter not installed — no linter report was produced",
         );
+      }
+
+      try {
+        await execFileAsync(linter.file, linter.args, {
+          cwd: this.workspaceRoot,
+          timeout: 30_000,
+          maxBuffer: MAX_LINT_OUTPUT_BYTES,
+          shell: false,
+          signal,
+        });
       } catch (error) {
         // A cancel is not a finding of the linter.
         if (signal?.aborted) throw error;
-        valid = false;
         const err = error as Error & {
           stderr?: string | Buffer;
-          code?: string;
+          code?: number | string | null;
         };
-        if (err.code === "ENOENT") {
-          errors = ["yarn executable not found on PATH"];
-        } else {
-          const message = err.stderr ? String(err.stderr) : err.message;
-          const output = reportedOutput(message);
-          leftOut = output.leftOut;
-          errors = output.kept
-            .split("\n")
-            .map((line) => line.trim())
-            .filter((line) => line.length > 0);
-        }
+        // Only exit 1 carries violations; anything else produced no report.
+        if (err.code !== 1) throw error;
+        valid = false;
+        const message = err.stderr ? String(err.stderr) : err.message;
+        const output = reportedOutput(message);
+        leftOut = output.leftOut;
+        errors = output.kept
+          .split("\n")
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0);
       }
 
       const violation = (severity: "error" | "warning", message: string) => ({

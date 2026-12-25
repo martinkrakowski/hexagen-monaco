@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { resolveArchLinterExec } from "../../arch-linter-bin.js";
+import { toolLinterCommand } from "../../arch-linter-bin.js";
 import {
   DEFAULT_ARCH_VALIDATE_TIMEOUT_MS,
   resolveLinterTimeoutMs,
@@ -45,7 +45,7 @@ export async function validateCommand(
     // Always --json, in human mode too: an exit 1 with no readable line
     // (a crashed linter) is detectable in both modes. Only the
     // classification reads the JSON line; the rendering reads stderr.
-    const bin = resolveArchLinterExec(workspaceRoot, [
+    const bin = toolLinterCommand(workspaceRoot, [
       "--json",
       ...(baseRef === undefined ? [] : ["--pr-diff", "--base-ref", baseRef]),
     ]);
@@ -58,6 +58,7 @@ export async function validateCommand(
       try {
         const result = await execAsync(bin.file, bin.args, {
           cwd: workspaceRoot,
+          shell: false,
           // ARCH_LINTER_TIMEOUT_MS as for `hexagen sync`; arch validate default 300 s.
           timeout: resolveLinterTimeoutMs(
             process.env,

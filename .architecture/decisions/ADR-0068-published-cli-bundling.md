@@ -260,6 +260,12 @@ tsup-bundled (`noExternal: [/^@hexagen\//]`) so its private `@hexagen/*` deps
 `import type { Manifest } from "@hexagen/sync"` is type-only and erased at build,
 so no `sync` runtime dependency is introduced.
 
+**Which linter runs.** The linter stays a separate package and is not a
+dependency of `@hexagen/sync`. The CLI and the MCP linter report look for it
+beside their own files and start its `.js` entry with the current Node, with
+`--root` set to the project. When that lookup returns null, the callers keep
+their not-installed result and do not start a file from the project.
+
 **Scope note.** Published under `@hexagen-monaco` (the `@hexagen` npm org was
 unavailable). Monorepo package names are unchanged (`@hexagen/*`); the
 `@hexagen-monaco` scope is applied only to the published name and the scaffold's

@@ -1,5 +1,5 @@
 // A cancelled request ends the child process of the tool. The stand-ins for
-// `yarn` and `git` on PATH are real processes that do not end by themselves.
+// the linter and `git` on PATH are real processes that do not end by themselves.
 import { describe, it, beforeEach, afterEach, vi } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -14,6 +14,12 @@ import type { MCPServerAdapterDependencies } from "../../../../src/infrastructur
 import { SyncEngineAdapter } from "../../../../src/infrastructure/adapters/sync-engine.adapter.js";
 import { auditBoundariesTool } from "../../../../src/infrastructure/adapters/tools/audit-boundaries.js";
 import { diffManifestTool } from "../../../../src/infrastructure/adapters/tools/diff-manifest.js";
+
+// The installed linter is stood in by `linter` on PATH.
+vi.mock("@hexagen/sync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hexagen/sync")>()),
+  toolLinterCommand: () => ({ file: "linter", args: [] }),
+}));
 
 /** Writes its own id, then becomes `sleep`, which keeps that id. */
 const STALLING = `#!/bin/sh
@@ -47,7 +53,7 @@ function dependencies(root: string): MCPServerAdapterDependencies {
 }
 
 const TOOLS = [
-  { tool: auditBoundariesTool, command: "yarn" },
+  { tool: auditBoundariesTool, command: "linter" },
   { tool: diffManifestTool, command: "git" },
 ];
 
