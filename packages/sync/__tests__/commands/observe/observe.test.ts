@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs, realpathSync } from "node:fs";
@@ -8,6 +8,7 @@ import { ObservedReport } from "@hexagen/shared";
 import {
   observe,
   observeCommander,
+  readRepo,
   runObserve,
 } from "../../../src/commands/observe/index.js";
 import { samePath } from "../../../src/commands/observe/same-path.js";
@@ -357,6 +358,42 @@ describe("hexagen observe", () => {
       ]),
     );
   });
+});
+
+describe("readRepo", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "observe still reads the commit and the origin url",
+    async () => {
+      const root = await messyRepo();
+      const outside = await mkRoot();
+      const trace = path.join(outside, "trace");
+      git(
+        root,
+        "remote",
+        "add",
+        "origin",
+        "https://user:token@example.invalid/org/repo.git",
+      );
+      const commit = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: root,
+        encoding: "utf8",
+      }).trim();
+      vi.stubEnv("GIT_TRACE", trace);
+
+      const repo = readRepo(root);
+
+      expect(repo).toEqual({
+        remote: "https://example.invalid/org/repo.git",
+        commit,
+      });
+      // The parent's git variables do not reach the read.
+      await expect(fs.access(trace)).rejects.toThrow();
+    },
+  );
 });
 
 describe("globToRegExp", () => {
