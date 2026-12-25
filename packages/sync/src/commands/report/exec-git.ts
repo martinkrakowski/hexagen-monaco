@@ -13,7 +13,7 @@ const FIXED_CONFIG = [
   `core.hooksPath=${NULL_DEVICE}`,
   "core.pager=",
   "credential.helper=",
-  // A program that only fails: git would run an empty value through the shell.
+  // A fixed command that only fails.
   "core.sshCommand=false",
   "filter.lfs.smudge=",
   "filter.lfs.process=",
@@ -45,14 +45,14 @@ function withoutDiffPrograms(args: string[]): string[] {
 }
 
 /**
- * The top level of the working tree that holds `directory`, found on disk
- * without starting git; `directory` itself when there is none.
+ * `safe.directory` for `root`, only when it is itself the top level of a working
+ * tree: a folder inside one leaves git's ownership check to decide.
  */
-function topLevel(directory: string): string {
-  for (let at = directory; ; at = path.dirname(at)) {
-    if (existsSync(path.join(at, ".git"))) return at;
-    if (path.dirname(at) === at) return directory;
-  }
+function safeDirectory(root: string): string[] {
+  const real = realpathSync.native(root);
+  if (!existsSync(path.join(real, ".git"))) return [];
+  // Git spells the path with forward slashes on every system.
+  return [`safe.directory=${real.split(path.sep).join("/")}`];
 }
 
 /**
@@ -94,12 +94,7 @@ export function git(
   _env?: NodeJS.ProcessEnv,
 ): string | null {
   try {
-    // Git compares `safe.directory` with the real path, spelled with forward
-    // slashes on every system.
-    const directory = topLevel(realpathSync.native(root))
-      .split(path.sep)
-      .join("/");
-    const config = [`safe.directory=${directory}`, ...FIXED_CONFIG];
+    const config = [...safeDirectory(root), ...FIXED_CONFIG];
     return execFileSync(
       "git",
       [

@@ -240,13 +240,25 @@ describe("createGitReader fixed settings", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "passes the top level to safe.directory when given a folder inside it",
+    "leaves a folder inside another owner's checkout to git's ownership check",
     async () => {
-      const folder = path.join(repo, "a", "b");
-      await mkdir(folder, { recursive: true });
-      const { argv } = await record(folder);
+      const folder = path.join(repo, "folder");
+      await mkdir(folder);
+      // A stand-in that has the real git treat every owner as someone else.
+      const real = execFileSync("/bin/sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const bin = path.join(root, "bin");
+      await mkdir(bin);
+      await writeFile(
+        path.join(bin, "git"),
+        `#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '${real}' "$@"\n`,
+      );
+      await chmod(path.join(bin, "git"), 0o755);
+      vi.stubEnv("PATH", bin);
 
-      assert.ok(argv.includes(`safe.directory=${realpathSync.native(repo)}`));
+      assert.equal(git(repo, ["rev-parse", "HEAD"])?.trim(), commit);
+      assert.equal(git(folder, ["rev-parse", "HEAD"]), null);
     },
   );
 
