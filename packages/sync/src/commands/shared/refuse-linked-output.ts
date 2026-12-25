@@ -82,15 +82,15 @@ async function writeOne(
   contents: string | Uint8Array,
 ): Promise<void> {
   const present = (await lstatIfPresent(target)) !== undefined;
-  const create = present
-    ? constants.O_TRUNC
-    : constants.O_CREAT | constants.O_EXCL;
+  const create = present ? 0 : constants.O_CREAT | constants.O_EXCL;
   // O_NOFOLLOW is undefined on Windows; the lstat check covers that platform.
   const handle = await fs.open(
     target,
     constants.O_WRONLY | create | (constants.O_NOFOLLOW ?? 0),
   );
   try {
+    // Truncate by descriptor: Windows rejects O_TRUNC without O_CREAT.
+    if (present) await handle.truncate(0);
     await handle.writeFile(contents);
   } finally {
     await handle.close();
