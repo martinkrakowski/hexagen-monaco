@@ -10,6 +10,7 @@ import {
   resolveArchLinterExec,
   resolveArchLinterBin,
   resolveToolLinterBin,
+  toolLinterCommand,
 } from "../src/arch-linter-bin.js";
 
 const BIN = process.platform === "win32" ? "hexagen-lint.cmd" : "hexagen-lint";
@@ -272,6 +273,25 @@ describe("resolveToolLinterBin", () => {
       const toolDir = path.join(root, "node_modules", "tool", "dist");
 
       assert.equal(resolveToolLinterBin(toolDir), entry);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("toolLinterCommand", () => {
+  it("passes a relative workspace root to the linter as an absolute path", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "arch-bin-"));
+    try {
+      const entry = await installPackage(root, "@hexagen/arch-linter", {
+        built: true,
+      });
+      const workspace = path.join(root, "project");
+
+      assert.deepEqual(
+        toolLinterCommand(path.relative(process.cwd(), workspace), [], root),
+        { file: process.execPath, args: [entry, "--root", workspace] },
+      );
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

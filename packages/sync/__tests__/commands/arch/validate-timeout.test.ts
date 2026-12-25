@@ -39,7 +39,7 @@ vi.mock("node:child_process", () => ({
 
 vi.mock("../../../src/arch-linter-bin.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../src/arch-linter-bin.js")>()),
-  resolveArchLinterExec: (_dir: string, extra: string[] = []) => ({
+  toolLinterCommand: (_dir: string, extra: string[] = []) => ({
     file: execState.exe.file,
     args: [...execState.exe.args, ...extra],
   }),

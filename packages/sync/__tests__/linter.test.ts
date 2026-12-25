@@ -23,7 +23,7 @@ const { execState, binState } = vi.hoisted(() => ({
     impl: (cb: (err: unknown, res?: unknown) => void) =>
       cb(null, { stdout: "", stderr: "" }),
   },
-  // Drives resolveArchLinterExec: a value = "installed", null = "not installed".
+  // Drives toolLinterCommand: a value = "installed", null = "not installed".
   binState: {
     exec: { file: "/fake/node_modules/.bin/hexagen-lint", args: [] } as {
       file: string;
@@ -54,10 +54,10 @@ vi.mock("node:child_process", () => ({
 }));
 
 // Defaults to "installed" so most tests exercise the exec path; the missing-bin
-// tests flip binState.exec to null. Only the resolver is stubbed.
+// tests flip binState.exec to null. Only the helper is stubbed.
 vi.mock("../src/arch-linter-bin.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/arch-linter-bin.js")>()),
-  resolveArchLinterExec: () => binState.exec,
+  toolLinterCommand: () => binState.exec,
 }));
 
 const {

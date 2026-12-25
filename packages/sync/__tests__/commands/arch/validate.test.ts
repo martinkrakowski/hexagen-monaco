@@ -1,9 +1,38 @@
 import assert from "node:assert/strict";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { validateCommand } from "../../../src/commands/arch/validate.js";
+
+// Every `execFile` call's (file, args), then the real one; the tool's lookup
+// starts at `tool.dir` instead of at this package's own files.
+const { calls, tool } = vi.hoisted(() => ({
+  calls: [] as Array<{ file: string; args: string[] }>,
+  tool: { dir: "" },
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const { promisify } = await import("node:util");
+  const execFile = Object.assign(() => {}, {
+    [promisify.custom]: (file: string, args: string[], options: object) => {
+      calls.push({ file, args });
+      return promisify(actual.execFile)(file, args, options);
+    },
+  });
+  return { ...actual, execFile };
+});
+
+vi.mock("../../../src/arch-linter-bin.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../src/arch-linter-bin.js")>();
+  return {
+    ...actual,
+    toolLinterCommand: (root: string, extra: readonly string[] = []) =>
+      actual.toolLinterCommand(root, extra, tool.dir),
+  };
+});
 
 /**
  * The one machine-readable line the real linter prints in --json mode.
@@ -81,6 +110,38 @@ interface Capture {
 }
 
 /**
+ * Put a linter in the project itself, as a `.bin` script and as a package.
+ * Either one creates `marker` when it is started.
+ */
+async function installProjectLinter(
+  root: string,
+  marker: string,
+): Promise<void> {
+  const binDir = path.join(root, "node_modules", ".bin");
+  await fs.mkdir(binDir, { recursive: true });
+  for (const name of ["hexagen-lint", "node"]) {
+    await fs.writeFile(
+      path.join(binDir, name),
+      `#!/bin/sh\n: > '${marker}'\n`,
+      { mode: 0o755 },
+    );
+  }
+  const pkgDir = path.join(root, "node_modules", "@hexagen", "arch-linter");
+  await fs.mkdir(pkgDir, { recursive: true });
+  await fs.writeFile(
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({
+      name: "@hexagen/arch-linter",
+      bin: { "hexagen-lint": "bin.js" },
+    }),
+  );
+  await fs.writeFile(
+    path.join(pkgDir, "bin.js"),
+    `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "");\n`,
+  );
+}
+
+/**
  * Install a fake linter, capture console/stdout/stderr/exitCode, run `fn`,
  * and restore everything in `finally`. `process.exitCode` is reset both before
  * and after every case so no state leaks between tests.
@@ -123,7 +184,9 @@ async function withHarness<T>(
     (process.cwd as () => string) = () => tempDir;
     process.exitCode = undefined;
 
-    await installFakeLinter(tempDir, exitCode, jsonLine);
+    tool.dir = await fs.mkdtemp(path.join(os.tmpdir(), "hexagen-tool-"));
+    calls.length = 0;
+    await installFakeLinter(tool.dir, exitCode, jsonLine);
     return await fn(capture);
   } finally {
     process.cwd = originalCwd;
@@ -133,6 +196,7 @@ async function withHarness<T>(
     process.stdout.write = originalStdoutWrite;
     process.stderr.write = originalStderrWrite;
     process.exitCode = undefined;
+    await fs.rm(tool.dir, { recursive: true, force: true });
   }
 }
 
@@ -207,7 +271,10 @@ describe("validateCommand", () => {
           path.join(process.cwd(), "linter-args"),
           "utf8",
         );
-        assert.equal(args.trim(), "--json --pr-diff --base-ref origin/main");
+        assert.equal(
+          args.trim(),
+          `--root ${process.cwd()} --json --pr-diff --base-ref origin/main`,
+        );
       },
       line,
     );
@@ -301,5 +368,40 @@ describe("validateCommand", () => {
       },
       false,
     );
+  });
+
+  it("arch validate runs the linter installed with this tool", async () => {
+    await runWithProject(0, async () => {
+      const root = process.cwd();
+      const marker = path.join(root, "project-linter-ran");
+      await installProjectLinter(root, marker);
+      const entry = path.join(
+        tool.dir,
+        "node_modules",
+        "@hexagen",
+        "arch-linter",
+        "bin.js",
+      );
+      const start = [entry, "--root", root, "--json"];
+      vi.stubEnv(
+        "PATH",
+        `${path.join(root, "node_modules", ".bin")}${path.delimiter}${process.env.PATH}`,
+      );
+      try {
+        await validateCommand({ json: true });
+        await validateCommand({ json: true, baseRef: "origin/main" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      assert.deepEqual(calls, [
+        { file: process.execPath, args: start },
+        {
+          file: process.execPath,
+          args: [...start, "--pr-diff", "--base-ref", "origin/main"],
+        },
+      ]);
+      await assert.rejects(fs.access(marker));
+    });
   });
 });

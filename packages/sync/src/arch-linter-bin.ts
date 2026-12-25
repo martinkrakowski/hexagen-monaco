@@ -86,8 +86,7 @@ function resolveFromPackage(dir: string): string | null {
  * argument list for `execFile`.
  */
 // Kept for apps/web (project-scan workspace-root test) and the exec resolver's
-// "installed" semantics; the sync package itself starts the linter through
-// resolveArchLinterExec.
+// "installed" semantics.
 export function resolveArchLinterBin(startDir: string): string | null {
   let dir = path.resolve(startDir);
   for (;;) {
@@ -117,6 +116,24 @@ export function resolveToolLinterBin(
     if (parent === dir) return null;
     dir = parent;
   }
+}
+
+/**
+ * The `execFile` start of the linter installed with this tool, checking
+ * `workspaceRoot`: the current Node, the linter's `.js` entry, `--root` with
+ * the absolute root, and `extraArgs`. `null` when no such linter is installed.
+ */
+export function toolLinterCommand(
+  workspaceRoot: string,
+  extraArgs: readonly string[] = [],
+  fromDir?: string,
+): { file: string; args: string[] } | null {
+  const bin = resolveToolLinterBin(fromDir);
+  if (bin === null) return null;
+  return {
+    file: process.execPath,
+    args: [bin, "--root", path.resolve(workspaceRoot), ...extraArgs],
+  };
 }
 
 /**

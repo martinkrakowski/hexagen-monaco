@@ -131,6 +131,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly string[] = [
   "recordWriteStatus",
   "sanitizeScope",
   "saveManifest",
+  "toolLinterCommand",
   "validateManifest",
 ];
 
