@@ -22,6 +22,8 @@ export interface OntologyPushOptions {
   /** Name of the variable that holds the database address. */
   urlEnv?: string;
   apply?: boolean;
+  /** Allows the project schema to be loaded. */
+  trust?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
 }
 
@@ -286,6 +288,12 @@ export async function runOntologyPush(
     const { schema, verify, tables, policies } = planned.value;
 
     const names = [...tables.keys()];
+    if (options.trust !== true) {
+      return stop(
+        2,
+        "the project schema is loaded only when --trust is set; pass --trust to run ontology push",
+      );
+    }
     const project = load(workspace.outDirPath, schema, names);
     const check = evaluateGenerated(verify, () => undefined) as {
       assertDatabaseReady(

@@ -121,6 +121,7 @@ async function executeRefactoring(
     : SafeRefactoringOrchestrator.getDefaultConfig();
 
   config.autoCommit = options.autoCommit ?? false;
+  config.trust = options.trust === true;
 
   const result = await orchestrator.executeWithValidation(request, config);
 

@@ -75,6 +75,7 @@ const pushCommander = new Command("push")
     "DATABASE_URL",
   )
   .option("--apply", "Run the plan; without it nothing changes")
+  .option("--trust", "The project schema is loaded only when --trust is set")
   .option("--root <dir>", "Where to look for the project (defaults to cwd)")
   // Commander's own errors repeat the argument, which may be an address.
   .configureOutput({

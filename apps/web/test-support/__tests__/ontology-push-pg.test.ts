@@ -73,7 +73,10 @@ function project(
 }
 
 const push = (load: LoadProject, apply = true, url = database.url) =>
-  runOntologyPush({ root: EXAMPLE, apply, env: { DATABASE_URL: url } }, load);
+  runOntologyPush(
+    { trust: true, root: EXAMPLE, apply, env: { DATABASE_URL: url } },
+    load,
+  );
 
 /** Everything the runner could change, rows included. */
 async function snapshot(): Promise<string> {
@@ -353,7 +356,12 @@ describe("ontology push on a database with rows", () => {
       }
       const before = await snapshot();
       const outcome = await runOntologyPush(
-        { root: EXAMPLE, apply: true, env: { DATABASE_URL: address.href } },
+        {
+          trust: true,
+          root: EXAMPLE,
+          apply: true,
+          env: { DATABASE_URL: address.href },
+        },
         project([INDEX]),
       );
       expect(outcome.exitCode).toBe(1);
@@ -388,7 +396,12 @@ describe("ontology push on a database with rows", () => {
       `ALTER DATABASE "${name}" SET default_transaction_isolation = 'repeatable read'`,
     );
     const outcome = await runOntologyPush(
-      { root: EXAMPLE, apply: true, env: { DATABASE_URL: database.url } },
+      {
+        trust: true,
+        root: EXAMPLE,
+        apply: true,
+        env: { DATABASE_URL: database.url },
+      },
       (...args) => {
         let plans = 0;
         return {
@@ -443,7 +456,12 @@ describe("ontology push on a database with rows", () => {
     await filled();
     let second: Awaited<ReturnType<typeof push>> | undefined;
     const first = await runOntologyPush(
-      { root: EXAMPLE, apply: true, env: { DATABASE_URL: database.url } },
+      {
+        trust: true,
+        root: EXAMPLE,
+        apply: true,
+        env: { DATABASE_URL: database.url },
+      },
       (...args) => {
         const inner = project([])(...args);
         let plans = 0;
@@ -596,7 +614,12 @@ describe("the plan inside the transaction", () => {
     await filled();
     const before = await snapshot();
     const outcome = await runOntologyPush(
-      { root: EXAMPLE, apply: true, env: { DATABASE_URL: database.url } },
+      {
+        trust: true,
+        root: EXAMPLE,
+        apply: true,
+        env: { DATABASE_URL: database.url },
+      },
       (...args) => {
         let plans = 0;
         return {
@@ -673,6 +696,7 @@ describe("a supported change to a schema that is there", () => {
       expect((await push(project(PLAN))).err).toEqual([]);
       const outcome = await runOntologyPush(
         {
+          trust: true,
           root: await changed(change),
           apply: true,
           env: { DATABASE_URL: database.url },
@@ -710,6 +734,7 @@ describe("the push command", () => {
       { encoding: "utf8" },
     );
     expect(help).toContain("--apply");
+    expect(help).toContain("--trust");
     expect(help.length).toBeGreaterThan(0);
     expect(help).not.toContain("--force");
   });

@@ -4,6 +4,8 @@ export interface SafeRefactoringConfig {
   runArchLint: boolean;
   runTests: boolean;
   autoCommit: boolean;
+  /** Allows build, typecheck and test, which are the project's scripts. */
+  trust: boolean;
   commitMessage?: string;
 }
 
@@ -18,6 +20,7 @@ export interface ValidationResult {
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { toolLinterCommand } from "../arch-linter-bin.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -25,7 +28,7 @@ const execFileAsync = promisify(execFile);
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 function runYarn(
-  script: "build" | "typecheck" | "lint:arch" | "test",
+  script: "build" | "typecheck" | "test",
   cwd: string,
   timeout: number,
 ) {
@@ -52,44 +55,62 @@ async function validate(
     errors: [],
   };
 
-  if (config.runBuild) {
-    try {
-      await runYarn("build", workspaceRoot, 120_000);
-    } catch (error) {
-      result.buildPassed = false;
+  const projectScript = async (
+    script: "build" | "typecheck" | "test",
+    passed: "buildPassed" | "typecheckPassed" | "testsPassed",
+    label: string,
+    timeout: number,
+  ) => {
+    const fail = (message: string) => {
+      result[passed] = false;
       result.valid = false;
-      result.errors.push(`Build failed: ${(error as Error).message}`);
+      result.errors.push(message);
+    };
+    if (config.trust !== true) {
+      fail(`${label} not started: --trust was not set`);
+      return;
     }
+    try {
+      await runYarn(script, workspaceRoot, timeout);
+    } catch (error) {
+      fail(`${label} failed: ${(error as Error).message}`);
+    }
+  };
+
+  if (config.runBuild) {
+    await projectScript("build", "buildPassed", "Build", 120_000);
   }
 
   if (config.runTypecheck) {
-    try {
-      await runYarn("typecheck", workspaceRoot, 120_000);
-    } catch (error) {
-      result.typecheckPassed = false;
-      result.valid = false;
-      result.errors.push(`Typecheck failed: ${(error as Error).message}`);
-    }
+    await projectScript("typecheck", "typecheckPassed", "Typecheck", 120_000);
   }
 
   if (config.runArchLint) {
-    try {
-      await runYarn("lint:arch", workspaceRoot, 60_000);
-    } catch (error) {
+    const command = toolLinterCommand(workspaceRoot);
+    if (command === null) {
       result.archLintPassed = false;
       result.valid = false;
-      result.errors.push(`Arch lint failed: ${(error as Error).message}`);
+      result.errors.push(
+        "Arch lint not started: the linter installed with this tool was not found",
+      );
+    } else {
+      try {
+        await execFileAsync(command.file, command.args, {
+          cwd: workspaceRoot,
+          timeout: 60_000,
+          maxBuffer: MAX_OUTPUT_BYTES,
+          shell: false,
+        });
+      } catch (error) {
+        result.archLintPassed = false;
+        result.valid = false;
+        result.errors.push(`Arch lint failed: ${(error as Error).message}`);
+      }
     }
   }
 
   if (config.runTests) {
-    try {
-      await runYarn("test", workspaceRoot, 300_000);
-    } catch (error) {
-      result.testsPassed = false;
-      result.valid = false;
-      result.errors.push(`Tests failed: ${(error as Error).message}`);
-    }
+    await projectScript("test", "testsPassed", "Tests", 300_000);
   }
 
   return result;

@@ -197,8 +197,8 @@ migration SQL and never connects to a database.
 Applying the schema and the policies:
 
 ```bash
-DATABASE_URL=… npx hexagen ontology push           # print the plan, change nothing
-DATABASE_URL=… npx hexagen ontology push --apply   # run it
+DATABASE_URL=… npx hexagen ontology push --trust           # print the plan, change nothing
+DATABASE_URL=… npx hexagen ontology push --apply --trust   # run it
 ```
 
 Use this in place of `drizzle-kit push`. In one transaction it runs the planned
@@ -309,7 +309,7 @@ A change that a push refuses is made by hand, then pushed again. Never add
 - A renamed entity: its rows do not move to the new table; no short route is
   known.
 
-Apply the schema with `hexagen ontology push --apply`, after every change of the
+Apply the schema with `hexagen ontology push --apply --trust`, after every change of the
 ontology, also one that changes only a role. Do not run a plain
 `drizzle-kit push`, least of all on a database with policies of your own. If one
 has run, run `rls.sql` before the application uses the database. Without this
