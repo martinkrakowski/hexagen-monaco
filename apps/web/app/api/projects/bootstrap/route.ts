@@ -78,6 +78,7 @@ import {
   type Manifest,
 } from "@hexagen/sync";
 import { guardMutation } from "@/lib/request-guards";
+import { bootstrapChildEnv } from "@/lib/project-bootstrap/child-env";
 import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
 import { resolveHexagenBin } from "@/lib/project-scan/hexagen-bin";
 import { logger } from "../../../../lib/structured-logger";
@@ -599,7 +600,12 @@ interface ExecFailure extends Error {
 function execFileAsync(
   file: string,
   args: readonly string[],
-  options: { cwd: string; timeout: number; maxBuffer: number },
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    timeout: number;
+    maxBuffer: number;
+  },
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     execFile(file, [...args], options, (error, stdout, stderr) => {
@@ -762,6 +768,7 @@ async function runBootstrapCli(
     try {
       await execFileAsync(file, args, {
         cwd: projectRoot,
+        env: bootstrapChildEnv(staging),
         timeout,
         maxBuffer: MAX_BOOTSTRAP_STDIO_BYTES,
       });
