@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 
-// Every call to `exec` or `execFile`, then the real one; the tool's lookup
-// starts at `tool.dir` instead of at the sync package's own files.
+// Every call to `exec` or `execFile`, then the real one; the lookup starts at
+// `tool.dir`, and `tool.askedFrom` keeps where the adapter asked it to start.
 const { calls, tool } = vi.hoisted(() => ({
   calls: [] as unknown[][],
-  tool: { dir: "" },
+  tool: { dir: "", askedFrom: undefined as string | undefined },
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -30,8 +31,14 @@ vi.mock("@hexagen/sync", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hexagen/sync")>();
   return {
     ...actual,
-    toolLinterCommand: (root: string, extra: readonly string[] = []) =>
-      actual.toolLinterCommand(root, extra, tool.dir),
+    toolLinterCommand: (
+      root: string,
+      extra: readonly string[] = [],
+      fromDir?: string,
+    ) => {
+      tool.askedFrom = fromDir;
+      return actual.toolLinterCommand(root, extra, tool.dir);
+    },
   };
 });
 
@@ -103,6 +110,17 @@ describe("SyncEngineAdapter.getLinterReport: starting the linter", () => {
     assert.deepEqual(calls, [
       ["execFile", process.execPath, [entry, "--root", root], options],
     ]);
+  });
+
+  it("looks for the linter from the MCP server's own files", async () => {
+    await report();
+
+    assert.equal(
+      tool.askedFrom,
+      fileURLToPath(
+        new URL("../../../src/infrastructure/adapters", import.meta.url),
+      ),
+    );
   });
 
   it("reports each stderr line of a run that exits 1", async () => {

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { ArchitectureGraph } from "@hexagen/visualization";
@@ -16,6 +17,9 @@ import type {
 import { readManifestDocument } from "./manifest-io.js";
 
 const execFileAsync = promisify(execFile);
+
+/** Where the lookup of the installed linter starts: this package's own files. */
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /** Per output stream. A workspace lint can print more than Node's 1 MiB default. */
 const MAX_LINT_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -140,8 +144,8 @@ export class SyncEngineAdapter
       let errors: string[] = [];
       let leftOut = false;
 
-      // The linter installed with this tool, checking the workspace.
-      const linter = toolLinterCommand(this.workspaceRoot);
+      // The linter installed with this server, checking the workspace.
+      const linter = toolLinterCommand(this.workspaceRoot, [], MODULE_DIR);
       if (linter === null) {
         throw new Error(
           "arch-linter not installed — no linter report was produced",

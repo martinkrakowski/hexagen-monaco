@@ -3,16 +3,25 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
 import { SyncEngineAdapter } from "../../../src/infrastructure/adapters/sync-engine.adapter.js";
 
 // A stand-in for the installed linter: it reports one violation.
-vi.mock("@hexagen/sync", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@hexagen/sync")>()),
-  toolLinterCommand: () => ({
+const { toolLinterCommand } = vi.hoisted(() => ({
+  toolLinterCommand: vi.fn(() => ({
     file: process.execPath,
     args: ["-e", "console.error('a violation'); process.exit(1)"],
-  }),
+  })),
 }));
+
+vi.mock("@hexagen/sync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hexagen/sync")>()),
+  toolLinterCommand,
+}));
+
+const ADAPTER_DIR = fileURLToPath(
+  new URL("../../../src/infrastructure/adapters", import.meta.url),
+);
 
 describe("SyncEngineAdapter", () => {
   let tmpDir: string;
@@ -36,11 +45,17 @@ describe("SyncEngineAdapter", () => {
     it("returns success with violations when the linter exits 1", async () => {
       const adapter = new SyncEngineAdapter(tmpDir);
       const result = await adapter.getLinterReport();
-      assert.equal(result.success, true);
-      if (result.success) {
-        assert.equal(typeof result.value.isCompliant, "boolean");
-        assert.ok(Array.isArray(result.value.violations));
-      }
+      assert.ok(result.success);
+      assert.equal(result.value.isCompliant, false);
+      assert.deepEqual(
+        result.value.violations.map((v) => v.message),
+        ["a violation"],
+      );
+      assert.deepEqual(toolLinterCommand.mock.lastCall, [
+        tmpDir,
+        [],
+        ADAPTER_DIR,
+      ]);
     });
 
     it("returns error when workspace root does not exist", async () => {

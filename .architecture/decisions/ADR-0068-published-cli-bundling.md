@@ -262,7 +262,7 @@ so no `sync` runtime dependency is introduced.
 
 **Which linter runs.** The linter stays a separate package and is not a
 dependency of `@hexagen/sync`. The CLI and the MCP linter report look for it
-beside their own files and start its `.js` entry with the current Node, with
+beside their own files (the MCP server's, for its report) and start its `.js` entry with the current Node, with
 `--root` set to the project. When that lookup returns null, the callers keep
 their not-installed result and do not start a file from the project.
 

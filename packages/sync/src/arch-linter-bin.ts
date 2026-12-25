@@ -120,8 +120,8 @@ export function resolveToolLinterBin(
 
 /**
  * The `execFile` start of the linter installed with this tool, checking
- * `workspaceRoot`: the current Node, the linter's `.js` entry, `--root` and
- * `extraArgs`. `null` when no such linter is installed.
+ * `workspaceRoot`: the current Node, the linter's `.js` entry, `--root` with
+ * the absolute root, and `extraArgs`. `null` when no such linter is installed.
  */
 export function toolLinterCommand(
   workspaceRoot: string,
@@ -132,7 +132,7 @@ export function toolLinterCommand(
   if (bin === null) return null;
   return {
     file: process.execPath,
-    args: [bin, "--root", workspaceRoot, ...extraArgs],
+    args: [bin, "--root", path.resolve(workspaceRoot), ...extraArgs],
   };
 }
 
