@@ -30,7 +30,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import * as quotaStore from "../../../../../lib/quota-store";
-import { acquireBootstrapSlot } from "../../../../lib/project-bootstrap/slots";
+import {
+  acquireBootstrapSlot,
+  bootstrapSlotAvailable,
+} from "../../../../lib/project-bootstrap/slots";
 
 const session = vi.hoisted(() => ({ sub: "account" }));
 vi.mock("next-auth/jwt", () => ({
@@ -729,8 +732,13 @@ const accountCount = () => spentBy(quotaStore.userSubject(session.sub));
 describe("POST /api/projects/bootstrap — running at once", () => {
   const held: Array<() => void> = [];
 
+  beforeEach(() => {
+    vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "2");
+  });
+
   afterEach(() => {
     for (const release of held.splice(0)) release();
+    vi.unstubAllEnvs();
   });
 
   it("is refused while two bootstraps are running", async () => {
@@ -754,9 +762,11 @@ describe("POST /api/projects/bootstrap — running at once", () => {
   });
 
   it("frees its slot when the child fails", async () => {
+    vi.stubEnv("BOOTSTRAP_MAX_CONCURRENT", "1");
     await installFakeCli("fails");
     for (let i = 0; i < 3; i++) {
       assert.equal((await postJson(validBody())).status, 500);
+      assert.equal(bootstrapSlotAvailable(), true);
     }
   });
 });
@@ -778,6 +788,12 @@ describe("POST /api/projects/bootstrap — daily limit", () => {
     assert.equal((await postJson(validBody())).status, 503);
     assert.equal(accountCount(), 0);
     assert.equal(spentBy(quotaStore.TOTAL_SUBJECT), 0);
+
+    // The same counter does count the request that runs.
+    await installFakeCli("writes");
+    assert.equal((await postJson(validBody())).status, 200);
+    assert.equal(accountCount(), 1);
+    assert.equal(spentBy(quotaStore.TOTAL_SUBJECT), 1);
   });
 
   it("refuses once the account's daily bootstrap count is spent, and does not start the child", async () => {
