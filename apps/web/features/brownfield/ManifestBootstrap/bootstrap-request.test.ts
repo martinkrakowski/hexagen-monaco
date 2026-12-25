@@ -28,6 +28,11 @@ const resolveHexagenBinMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/project-scan/hexagen-bin", () => ({
   resolveHexagenBin: resolveHexagenBinMock,
 }));
+// A new account for each request, so no daily limit is met in this file.
+const accounts = vi.hoisted(() => ({ count: 0 }));
+vi.mock("next-auth/jwt", () => ({
+  getToken: async () => ({ sub: `account-${(accounts.count += 1)}` }),
+}));
 vi.mock("@/lib/monorepo-root", () => ({
   findMonorepoRoot: () => "/workspace",
 }));
@@ -364,6 +369,45 @@ describe("describeBootstrapFailure", () => {
     expect(describeBootstrapFailure(429, null, null).hint).toContain(
       "Wait a moment",
     );
+  });
+
+  it("a daily-limit refusal is not described as a per-minute limit", () => {
+    const sentence =
+      "You've reached the free-tier daily limit of 10 bootstraps. It resets at midnight UTC.";
+    const failure = describeBootstrapFailure(
+      429,
+      { error: sentence, kind: "bootstrap" },
+      "3600",
+    );
+
+    expect(failure.detail).toBe(sentence);
+    expect(JSON.stringify(failure)).not.toContain("per minute");
+  });
+
+  it("a refusal while two bootstraps are running is not described as the daily limit", () => {
+    const failure = describeBootstrapFailure(
+      429,
+      { error: "server sentence", reason: "busy" },
+      "30",
+    );
+
+    expect(failure.title).toContain("as many manifests as it will at once");
+    expect(failure.detail).toBe("server sentence");
+    expect(failure.hint).toContain("about 30 seconds");
+    expect(JSON.stringify(failure)).not.toContain("daily limit");
+  });
+
+  it("a counter that cannot be read is not described as the CLI being missing", () => {
+    const failure = describeBootstrapFailure(
+      503,
+      { error: "server sentence", reason: "quota-unavailable" },
+      null,
+    );
+
+    expect(failure.title).toContain("daily limit could not be checked");
+    expect(failure.detail).toBe("server sentence");
+    expect(failure.hint).toContain("Try again later");
+    expect(JSON.stringify(failure)).not.toContain("rarely helps");
   });
 
   it.each([400, 401, 403, 413, 418, 429, 500, 503, 504])(

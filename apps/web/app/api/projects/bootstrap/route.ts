@@ -78,7 +78,17 @@ import {
   type Manifest,
 } from "@hexagen/sync";
 import { guardMutation } from "@/lib/request-guards";
+import {
+  openBootstrapQuota,
+  type BootstrapQuotaGate,
+} from "@/lib/project-bootstrap/bootstrap-quota";
 import { bootstrapChildEnv } from "@/lib/project-bootstrap/child-env";
+import {
+  acquireBootstrapSlot,
+  BOOTSTRAP_BUSY_MESSAGE,
+  BOOTSTRAP_BUSY_RETRY_SECONDS,
+  bootstrapSlotAvailable,
+} from "@/lib/project-bootstrap/slots";
 import { resolveInstallationRoot } from "@/lib/project-scan/workspace-root";
 import { resolveHexagenBin } from "@/lib/project-scan/hexagen-bin";
 import { logger } from "../../../../lib/structured-logger";
@@ -247,7 +257,9 @@ type BootstrapOutcome =
   | { readonly kind: "wrote"; readonly files: BootstrapWrittenFile[] }
   | { readonly kind: "unavailable"; readonly message: string }
   | { readonly kind: "timed-out"; readonly message: string }
-  | { readonly kind: "failed"; readonly message: string };
+  | { readonly kind: "failed"; readonly message: string }
+  /** Not run: no free slot, or the daily limit. The answer is ready. */
+  | { readonly kind: "refused"; readonly response: NextResponse };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -692,6 +704,7 @@ const RETURNED_FILES = [
  */
 async function runBootstrapCli(
   request: ValidatedRequest,
+  quota: BootstrapQuotaGate,
 ): Promise<BootstrapOutcome> {
   // Where the app is INSTALLED, not where this repo's architecture manifest
   // lives. This used to be findMonorepoRoot(), which walks up for
@@ -721,6 +734,7 @@ async function runBootstrapCli(
     };
   }
 
+  let release: (() => void) | null = null;
   try {
     const projectRoot = path.join(staging, "project");
     const answersPath = path.join(staging, "answers.json");
@@ -765,6 +779,13 @@ async function runBootstrapCli(
 
     const { file, args } = hexagenBootstrapArgv(bin, projectRoot, answersPath);
     const timeout = bootstrapTimeoutMs();
+
+    release = acquireBootstrapSlot();
+    if (release === null) return { kind: "refused", response: busyResponse() };
+    // Counted here, so the count stands however the child ends.
+    const refused = quota.charge();
+    if (refused) return { kind: "refused", response: refused };
+
     try {
       await execFileAsync(file, args, {
         cwd: projectRoot,
@@ -814,10 +835,26 @@ async function runBootstrapCli(
 
     return { kind: "wrote", files };
   } finally {
+    release?.();
     // Best-effort: a staging directory that outlives the request is a disk
     // nuisance, not a reason to fail a run that already produced the file.
     await rm(staging, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/** Every slot is taken. Nothing was run or counted. */
+function busyResponse(): NextResponse {
+  return NextResponse.json(
+    {
+      error: BOOTSTRAP_BUSY_MESSAGE,
+      reason: "busy",
+      retryAfterSeconds: BOOTSTRAP_BUSY_RETRY_SECONDS,
+    },
+    {
+      status: 429,
+      headers: { "Retry-After": String(BOOTSTRAP_BUSY_RETRY_SECONDS) },
+    },
+  );
 }
 
 /**
@@ -831,6 +868,7 @@ async function runBootstrapCli(
  * answered with a message that names no server path.
  */
 function respond(outcome: BootstrapOutcome): NextResponse {
+  if (outcome.kind === "refused") return outcome.response;
   if (outcome.kind === "wrote") {
     const body: ProjectBootstrapResponse = { files: outcome.files };
     return NextResponse.json(body, {
@@ -867,6 +905,12 @@ export async function POST(request: NextRequest) {
   const gate = guardMutation(request, BOOTSTRAP_MUTATION_GUARD);
   if (gate) return gate;
 
+  // Both only look: nothing is counted or held until the child is about to run.
+  const quota = await openBootstrapQuota(request);
+  const spent = quota.precheck();
+  if (spent) return spent;
+  if (!bootstrapSlotAvailable()) return busyResponse();
+
   const oversized = rejectOversizedRequest(request);
   if (oversized) return oversized;
 
@@ -899,7 +943,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: validated.message }, { status: 400 });
   }
 
-  return respond(await runBootstrapCli(validated.value));
+  return respond(await runBootstrapCli(validated.value, quota));
 }
 
 export async function GET() {

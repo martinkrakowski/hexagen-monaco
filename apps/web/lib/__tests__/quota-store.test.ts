@@ -108,6 +108,18 @@ describe("quota-store", () => {
     store.close();
   });
 
+  it("meters the bootstrap kind on its own", () => {
+    const store = createQuotaStore(":memory:");
+    for (let i = 0; i < DEFAULT_USER_LIMITS.bootstrap; i++) {
+      assert.strictEqual(store.consume("s", "bootstrap").allowed, true);
+    }
+    assert.strictEqual(store.consume("s", "bootstrap").allowed, false);
+
+    assert.strictEqual(store.consume("s", "generation").allowed, true);
+    assert.strictEqual(store.consume("s", "chat").allowed, true);
+    store.close();
+  });
+
   // Guards the `KINDS = Object.keys(DEFAULT_USER_LIMITS)` derivation: a hand-listed
   // array silently drops a newly added kind from both snapshot helpers.
   it("snapshot includes every kind in DEFAULT_USER_LIMITS, including scan", () => {

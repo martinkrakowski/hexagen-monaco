@@ -30,6 +30,8 @@ void ("project" satisfies Metered);
 void ("export" satisfies Metered);
 // @ts-expect-error scans go through openScanQuota
 void ("scan" satisfies Metered);
+// @ts-expect-error bootstrap goes through openBootstrapQuota
+void ("bootstrap" satisfies Metered);
 
 const SECRET = "test-only-secret";
 const NOON = Date.parse("2030-03-01T12:00:00Z");
@@ -238,6 +240,7 @@ it("counts generations and exports apart, and neither as a generation", async ()
   );
   const body = await answer.json();
   assert.deepEqual(Object.keys(body).sort(), [
+    "bootstrap",
     "chat",
     "export",
     "generation",

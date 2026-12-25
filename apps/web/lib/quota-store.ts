@@ -16,11 +16,18 @@ import { dirname } from "node:path";
 
 /**
  * Every metered kind. "scan" is metered by `openScanQuota`
- * (app/lib/project-scan/scan-quota.ts), {@link BuildQuotaKind} by
- * `runCountedBuild` (build-quota.ts) and the others by `enforceDailyQuota` --
- * see {@link LlmQuotaKind}, which is what stops them being confused.
+ * (app/lib/project-scan/scan-quota.ts), "bootstrap" by the bootstrap route
+ * through `openBootstrapQuota` (app/lib/project-bootstrap/bootstrap-quota.ts),
+ * {@link BuildQuotaKind} by `runCountedBuild` (build-quota.ts) and the others by
+ * `enforceDailyQuota` -- see {@link LlmQuotaKind}, which is what stops them
+ * being confused.
  */
-export type QuotaKind = "generation" | "chat" | "scan" | BuildQuotaKind;
+export type QuotaKind =
+  | "generation"
+  | "chat"
+  | "scan"
+  | "bootstrap"
+  | BuildQuotaKind;
 
 /** Projects built on the server with no metered model call: files or export. */
 export type BuildQuotaKind = "project" | "export";
@@ -28,7 +35,7 @@ export type BuildQuotaKind = "project" | "export";
 /**
  * The kinds `enforceDailyQuota` may meter.
  *
- * Deliberately excludes "scan" and the build kinds. That helper's exhaustion copy is
+ * Deliberately excludes "scan", "bootstrap" and the build kinds. That helper's exhaustion copy is
  * `kind === "chat" ? "chat messages" : "generations"` and it tells the user to
  * add a BYOK key or run a local model -- advice with no meaning for scanning,
  * which has no LLM and no BYOK path. Before this type existed, widening
@@ -38,14 +45,19 @@ export type BuildQuotaKind = "project" | "export";
  *
  * Scan metering goes through `openScanQuota` in
  * app/lib/project-scan/scan-quota.ts, which is the same gate with scan's copy.
+ * Bootstrap metering goes through `openBootstrapQuota`.
  */
-export type LlmQuotaKind = Exclude<QuotaKind, "scan" | BuildQuotaKind>;
+export type LlmQuotaKind = Exclude<
+  QuotaKind,
+  "scan" | "bootstrap" | BuildQuotaKind
+>;
 
 /** Limits per account and UTC day (ADR-0063, amendment). */
 export const DEFAULT_USER_LIMITS: Record<QuotaKind, number> = {
   generation: 3,
   chat: 30,
   scan: 5,
+  bootstrap: 10,
   project: 50,
   export: 10,
 };
@@ -55,6 +67,7 @@ export const DEFAULT_TOTAL_LIMITS: Record<QuotaKind, number> = {
   generation: 30,
   chat: 500,
   scan: 50,
+  bootstrap: 50,
   project: 1000,
   export: 200,
 };
