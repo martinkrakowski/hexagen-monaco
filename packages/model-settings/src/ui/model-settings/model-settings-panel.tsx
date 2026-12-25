@@ -9,6 +9,7 @@ import {
 } from "./model-tier-section";
 import { CloudModelsSection } from "./cloud-models-section";
 import { StorageFooter } from "./storage-footer";
+import { OWN_KEY_OPTION } from "../../own-key-option";
 
 /**
  * A tier heading plus the descriptors rendered under it. The panel does not
@@ -89,6 +90,8 @@ export type ModelSettingsPanelProps = NoModelTransport<{
   // ── Chrome ────────────────────────────────────────────────────────────────
   hideHeader?: boolean;
   requiresModelWarning?: boolean;
+  /** The "use your own key" card; follows `OWN_KEY_OPTION` when not given. */
+  ownKeyOption?: boolean;
 
   // ── Intents: synchronous, fire-and-forget ─────────────────────────────────
   onSelectModel: (modelId: DomainModelId) => void;
@@ -101,12 +104,6 @@ export type ModelSettingsPanelProps = NoModelTransport<{
   onResetConfig?: () => void;
   onSwitchToCloud?: () => void;
 }>;
-
-/**
- * The "use your own key" cloud card is not offered for now. Set to `true` to
- * show it again.
- */
-const SHOW_OWN_KEY_CLOUD_CARD: boolean = false;
 
 /**
  * Presentational half of the model settings screen (HEX-022).
@@ -138,6 +135,7 @@ export function ModelSettingsPanel({
   generationModelName,
   hideHeader,
   requiresModelWarning,
+  ownKeyOption = OWN_KEY_OPTION,
   onSelectModel,
   onRequestDelete,
   onConfirmDelete,
@@ -257,7 +255,7 @@ export function ModelSettingsPanel({
           />
         ))}
 
-        {SHOW_OWN_KEY_CLOUD_CARD && (
+        {ownKeyOption && (
           <CloudModelsSection onSwitchToCloud={onSwitchToCloud} />
         )}
       </div>

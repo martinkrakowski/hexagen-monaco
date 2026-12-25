@@ -40,6 +40,6 @@ describe("ModelSettingsView — real mount from apps/web", () => {
     );
 
     expect(screen.getByText("AI Model Settings")).toBeTruthy();
-    expect(screen.queryByText("Use Cloud LLM")).toBeNull();
+    expect(screen.queryByTestId("own-key-card")).toBeNull();
   });
 });

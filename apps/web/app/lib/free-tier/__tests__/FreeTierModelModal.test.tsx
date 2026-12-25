@@ -122,13 +122,19 @@ describe("FreeTierModelModalView", () => {
     assert.match(text, /resets at midnight utc/i);
   });
 
-  it("offers WebLLM (local) and BYOK (frontier) as alternatives", () => {
+  it("offers WebLLM (local) as an alternative", () => {
     setup();
     const text = bodyText();
     assert.match(text, /Use WebLLM \(Local\)/);
     assert.match(text, /Private · Offline/);
-    assert.match(text, /Bring Your Own Keys/);
-    assert.match(text, /Frontier models/);
+  });
+
+  it("with the own-key option, says that an own key is for chat only", () => {
+    setup({ ownKeyOption: true });
+    const text = bodyText();
+    assert.match(text, /Bring Your Own Key/);
+    assert.match(text, /Chat only/);
+    assert.match(text, /does not run project generation/);
   });
 
   it("falls back to a generic phrase when the model name is unknown", () => {
@@ -152,9 +158,9 @@ describe("FreeTierModelModalView", () => {
     assert.strictEqual(calls(props.onUseFreeTier), 1);
   });
 
-  it("the BYOK card → onOpenModels", () => {
-    const props = setup();
-    clickButton(/bring your own keys/i);
+  it("the own-key card → onOpenModels", () => {
+    const props = setup({ ownKeyOption: true });
+    clickButton(/bring your own key/i);
     assert.strictEqual(calls(props.onOpenModels), 1);
   });
 });
