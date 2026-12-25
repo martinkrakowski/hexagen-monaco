@@ -21,15 +21,11 @@ const FIXED_CONFIG = [
   "protocol.ext.allow=never",
 ];
 
-/** The variables a caller's `env` can pass on. */
-const PASSED_VARIABLES = ["GIT_NO_LAZY_FETCH"];
-
 /**
  * The environment of one read. `PATH` (on Windows also `SystemRoot` and
- * `ComSpec`) comes from the process; of `extra`, only the variables listed
- * above are taken.
+ * `ComSpec`) comes from the process.
  */
-function readEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+function readEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: NULL_DEVICE,
@@ -37,14 +33,13 @@ function readEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     GIT_TERMINAL_PROMPT: "0",
     GIT_PAGER: "cat",
     GIT_OPTIONAL_LOCKS: "0",
+    // An object a partial clone does not hold is not fetched.
+    GIT_NO_LAZY_FETCH: "1",
   };
   const inherited =
     process.platform === "win32" ? ["PATH", "SystemRoot", "ComSpec"] : ["PATH"];
   for (const name of inherited) {
     if (process.env[name] !== undefined) env[name] = process.env[name];
-  }
-  for (const name of PASSED_VARIABLES) {
-    if (extra[name] !== undefined) env[name] = extra[name];
   }
   return env;
 }
@@ -52,11 +47,15 @@ function readEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 /**
  * Git's output, untrimmed, or `null` on any failure. Arguments are never a
  * shell text. The user's and the system's git configuration are not read.
+ * Nothing is taken from a caller's environment: what a caller needs set is
+ * set for every read.
  */
 export function git(
   root: string,
   args: string[],
-  env?: NodeJS.ProcessEnv,
+  // Accepted and not read, so that existing callers keep their call.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  _env?: NodeJS.ProcessEnv,
 ): string | null {
   try {
     // Git compares `safe.directory` with the real path, spelled with forward
@@ -68,7 +67,7 @@ export function git(
       ["--no-pager", ...config.flatMap((pair) => ["-c", pair]), ...args],
       {
         cwd: root,
-        env: readEnvironment(env),
+        env: readEnvironment(),
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         // Past Node's 1 MiB default an `execFileSync` call throws, and `show`
@@ -86,13 +85,17 @@ export function git(
 export function createGitReader(workspaceRoot: string): GitReader {
   return {
     logFollow(relativePath: string) {
-      const text = git(workspaceRoot, [
-        "log",
-        "--follow",
-        "--pretty=format:%H%x09%cI%x09%s",
-        "--",
-        relativePath,
-      ]);
+      const log = (...options: string[]) =>
+        git(workspaceRoot, [
+          "log",
+          ...options,
+          "--pretty=format:%H%x09%cI%x09%s",
+          "--",
+          relativePath,
+        ]);
+      // Following a rename compares file contents, which a partial clone may
+      // not hold; the history under the current path needs none.
+      const text = log("--follow") ?? log();
       if (text === null || text.trim() === "") return [];
       return text
         .split(/\r?\n/)

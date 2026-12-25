@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createGitReader, git } from "../../../src/commands/report/exec-git.js";
+import { collectRatchetTrend } from "../../../src/commands/report/ratchet-trend.js";
 
 const env: NodeJS.ProcessEnv = {
   ...process.env,
@@ -136,9 +137,14 @@ describe("createGitReader fixed settings", () => {
       await dropBlob("ssh://example.invalid/repo.git");
       run(repo, ["config", "core.sshCommand", script]);
 
-      createGitReader(repo).logFollow("renamed.txt");
+      const rows = createGitReader(repo).logFollow("renamed.txt");
 
       assert.equal(existsSync(ran), false);
+      // Without the old contents, the history is that of the current path.
+      assert.deepEqual(
+        rows.map((row) => row.subject),
+        ["rename marker"],
+      );
     },
   );
 
@@ -156,6 +162,49 @@ describe("createGitReader fixed settings", () => {
       assert.equal(text, null);
     },
   );
+
+  it("leaves out a version a partial clone does not hold, without fetching it", async () => {
+    const baseline = (files: string[]) =>
+      JSON.stringify({
+        version: 1,
+        entries: files.map((file) => ({ rule: "r", file, specifier: "s" })),
+      });
+    const commitBaseline = async (files: string[]) => {
+      await writeFile(path.join(repo, "baseline.json"), baseline(files));
+      run(repo, ["add", "baseline.json"]);
+      run(repo, ["commit", "-q", "-m", `entries ${files.length}`]);
+    };
+    await commitBaseline(["a.ts", "b.ts"]);
+    const old = run(repo, ["rev-parse", "HEAD:baseline.json"]);
+    await commitBaseline(["a.ts"]);
+    // An origin that has the object, which this clone then drops.
+    const origin = path.join(root, "origin.git");
+    run(root, ["clone", "-q", "--bare", "--no-hardlinks", repo, origin]);
+    const stored = path.join(
+      repo,
+      ".git",
+      "objects",
+      old.slice(0, 2),
+      old.slice(2),
+    );
+    await rm(stored, { force: true });
+    for (const [key, value] of [
+      ["core.repositoryformatversion", "1"],
+      ["extensions.partialclone", "origin"],
+      ["remote.origin.promisor", "true"],
+      ["remote.origin.url", origin],
+    ] as const) {
+      run(repo, ["config", key, value]);
+    }
+
+    const trend = collectRatchetTrend(createGitReader(repo), "baseline.json");
+
+    assert.deepEqual(
+      trend.map((point) => point.entryCount),
+      [1],
+    );
+    assert.equal(existsSync(stored), false);
+  });
 
   it.skipIf(process.platform === "win32")(
     "passes the real path of a linked repository to safe.directory",
@@ -217,7 +266,7 @@ describe("createGitReader fixed settings", () => {
     "passes the repository to safe.directory and does not read a global config",
     async () => {
       const { argv, seen } = await record(repo, {
-        GIT_NO_LAZY_FETCH: "1",
+        GIT_NO_LAZY_FETCH: "0",
         GIT_DIR: "elsewhere",
         GIT_SSH_COMMAND: "elsewhere",
         GIT_ALLOW_PROTOCOL: "ext",
