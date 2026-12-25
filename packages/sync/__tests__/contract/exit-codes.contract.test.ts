@@ -256,7 +256,7 @@ describe("exit-code contract — built dist in published layout", () => {
           `root-resolution canary: dry-run on the broken fixture exited 0 — refusing to run a real sync that may target the host repo\n${describeResult(canary)}`,
         );
 
-        const r = await runHexagen(fix, ["sync", "--allow-dirty"]);
+        const r = await runHexagen(fix, ["sync", "--allow-dirty", "--trust"]);
         assert.notEqual(r.code, 0, describeResult(r));
         // Same two-layer check as the dry-run case: the failure must be the
         // manifest parse error, surfaced by the CLI — not something incidental.

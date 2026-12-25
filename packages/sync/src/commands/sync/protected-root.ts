@@ -20,7 +20,7 @@ export function describeProtectedRoot(
   }
   return (
     `Protected root drift: ${files.length} file(s) differ from the generated content: ${list}. ` +
-    "A plain `hexagen sync` leaves them alone. To restore one, run `hexagen sync --force-root --only <path>`; " +
+    "A plain `hexagen sync` leaves them alone. To restore one, run `hexagen sync --force-root --only <path> --trust`; " +
     "to keep a deliberate change, put the file's content in the manifest under `monorepo.rootFiles` or `monorepo.archInvariants`."
   );
 }

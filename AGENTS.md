@@ -113,7 +113,7 @@ yarn build && yarn typecheck
 | `turbo.json`            | Use `--force-root` if needed |
 | `.gitignore`            | Use `--force-root` if needed |
 
-To modify a protected file: state reason → get human confirmation → use `yarn sync --force-root`.
+To modify a protected file: state reason → get human confirmation → use `yarn sync --force-root --trust`.
 
 ---
 

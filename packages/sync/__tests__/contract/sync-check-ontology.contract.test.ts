@@ -68,6 +68,7 @@ describe("sync --check with an ontology (built CLI)", () => {
       "sync",
       "--force-root",
       "--allow-dirty",
+      "--trust",
     ]);
     assert.equal(sync.code, 0, describeResult(sync));
   });

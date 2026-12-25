@@ -48,7 +48,7 @@ async function createConvergedFixture(
   git(fix.root, "add", "-A");
   git(fix.root, "commit", "-q", "-m", "fixture baseline");
 
-  const sync = await runHexagen(fix, ["sync"]);
+  const sync = await runHexagen(fix, ["sync", "--trust"]);
   assert.equal(
     sync.code,
     0,

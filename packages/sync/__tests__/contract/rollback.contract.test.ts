@@ -177,7 +177,7 @@ describe("rollback contract — built dist in published layout (PR-B1, RCA #4)",
 
       await assertCanaryResolvedFixture(fix);
 
-      const r = await runHexagen(fix, ["sync", "--allow-dirty"]);
+      const r = await runHexagen(fix, ["sync", "--allow-dirty", "--trust"]);
       assert.notEqual(r.code, 0, describeResult(r));
       assert.ok(r.stderr.includes("Fatal sync error"), describeResult(r));
       assert.match(
@@ -244,7 +244,7 @@ describe("rollback contract — built dist in published layout (PR-B1, RCA #4)",
 
       await assertCanaryResolvedFixture(fix);
 
-      const r = await runHexagen(fix, ["sync"]);
+      const r = await runHexagen(fix, ["sync", "--trust"]);
       assert.notEqual(r.code, 0, describeResult(r));
       assert.ok(r.stderr.includes("Fatal sync error"), describeResult(r));
       assert.match(

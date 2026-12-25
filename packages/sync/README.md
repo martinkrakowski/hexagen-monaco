@@ -31,7 +31,7 @@ The package installs a single binary, `hexagen`:
 npx hexagen --help
 
 # Run the sync engine against your manifest
-npx hexagen sync
+npx hexagen sync --trust
 
 # Manage the architecture manifest
 npx hexagen arch --help
@@ -47,7 +47,7 @@ npx hexagen arch context add billing --type=core
 npx hexagen arch port add --context=billing --name=InvoiceRepository --direction=out
 
 # 3. Run sync to regenerate the monorepo artifacts
-npx hexagen sync
+npx hexagen sync --trust
 ```
 
 Consult `npx hexagen arch --help` for the full list of manifest operations.
@@ -510,7 +510,7 @@ writes nothing, and `pending` still counts only what a plain `sync` would change
 Use it when those files should match the manifest. A deleted `SETUP.md` is never
 reported.
 
-- To restore a file: `hexagen sync --force-root --only .gitignore`.
+- To restore a file: `hexagen sync --force-root --only .gitignore --trust`.
 - To keep a deliberate change, put the file's content in the manifest under
   `monorepo.rootFiles.<file>.template` (`packageJson`, `tsConfig`, `turbo`,
   `gitignore`, `yarnrc`, `prettierrc`, `setup`) or

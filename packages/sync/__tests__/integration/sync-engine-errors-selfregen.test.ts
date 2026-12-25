@@ -578,8 +578,8 @@ const STALE_ALPHA_PKG =
  *   sequentially in manifest order).
  * - Seeded overwrite: alpha's committed stale package.json (above) makes the
  *   journal carry an UPDATE entry with a real pre-image, not just creates.
- * - Preflight: self-regen real runs exec `npx turbo run build` with
- *   cwd=workspaceRoot; npx resolves the local node_modules/.bin first, so a
+ * - Preflight: self-regen real runs start `npx turbo run build` (no shell)
+ *   with cwd=workspaceRoot; npx resolves the local node_modules/.bin first, so a
  *   stub `turbo` keeps the run offline and instant. node_modules/ is in the
  *   committed .gitignore so the stub stays porcelain-invisible.
  * - `.architecture/` exists (the lock file lives there) but is an EMPTY,
