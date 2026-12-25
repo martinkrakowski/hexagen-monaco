@@ -11,6 +11,7 @@ import {
   sseResponse,
   teardownTelemetry,
 } from "./helpers";
+import { deafFetch } from "../adapters/stub-provider";
 
 const MESSAGE_TEXT = ["You are an assistant.", "Test prompt"];
 
@@ -113,6 +114,50 @@ describe("ServerLLMAdapter telemetry", () => {
       // No attribute or status carries the request's message text or the
       // provider's response body.
       expectNoTextInSpan(span, [...MESSAGE_TEXT, body]);
+    },
+  );
+
+  it.each([
+    ["a cancel", undefined, "AbortError"],
+    ["the deadline", 20, "TimeoutError"],
+  ])(
+    "ends each span once, ERROR, named after %s",
+    async (_cause, timeoutMs, name) => {
+      globalThis.fetch = deafFetch(sseChunk("part")).fetch;
+      const caller = new AbortController();
+      const adapter = new ServerLLMAdapter(
+        "sk-test",
+        "https://api.openai.com/v1",
+        "gpt-4o-mini",
+        timeoutMs,
+      );
+      const request = { ...makeRequest(), signal: caller.signal };
+      const stopped = adapter.streamComplete(request);
+      await stopped.next();
+
+      const calls = Promise.all([
+        adapter.complete(request),
+        (async () => {
+          for await (const _ of adapter.streamComplete(request)) continue;
+        })(),
+      ]);
+      if (timeoutMs === undefined) caller.abort();
+      await calls;
+      // This consumer stops instead of reading the failure.
+      if (timeoutMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, timeoutMs * 2));
+      }
+      await stopped.return(undefined);
+
+      const spans = exporter.getFinishedSpans();
+      expect(spans).toHaveLength(3);
+      for (const span of spans) {
+        expect(span.status).toEqual({
+          code: SpanStatusCode.ERROR,
+          message: name,
+        });
+        expectNoTextInSpan(span, MESSAGE_TEXT);
+      }
     },
   );
 });

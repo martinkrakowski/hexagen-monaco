@@ -26,7 +26,10 @@ export class GenerateSuggestionUseCase {
     private readonly suggestionEngine: SuggestionEnginePort,
   ) {}
 
-  async execute(request: SuggestionRequest): Promise<Result<AISuggestion[]>> {
+  async execute(
+    request: SuggestionRequest,
+    signal?: AbortSignal,
+  ): Promise<Result<AISuggestion[]>> {
     const systemPrompt = this.suggestionEngine.buildSystemPrompt(
       request.context,
     );
@@ -42,6 +45,7 @@ export class GenerateSuggestionUseCase {
       messages,
       temperature: 0.7,
       maxTokens: 2048,
+      signal,
     });
 
     if (!response.success) {

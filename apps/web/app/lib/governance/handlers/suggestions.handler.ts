@@ -65,6 +65,7 @@ export async function handleGovernanceSuggestions(
     const outcome = await deps.suggestions.suggest({
       manifestYaml,
       openFileContent,
+      signal: request.signal,
     });
 
     if (outcome.kind === "unavailable") {

@@ -5,6 +5,8 @@ import type { ChatMessage } from "@hexagen/local-llm/client";
  */
 export interface ServerLLMRequest {
   messages: ChatMessage[];
+  /** Ends the request and its provider calls when it aborts. */
+  signal?: AbortSignal;
   // Other potential properties like model, temperature, etc. can be added here.
 }
 
