@@ -155,7 +155,12 @@ async function generateProject(): Promise<ContractFixture> {
   await write(fix, `${ENTITIES}/Invoice.ts`, "export class Invoice {}\n");
   // --force-root replaces the helper's stand-in package.json with the
   // generated one, which is the file under test.
-  const sync = await runHexagen(fix, ["sync", "--allow-dirty", "--force-root"]);
+  const sync = await runHexagen(fix, [
+    "sync",
+    "--allow-dirty",
+    "--force-root",
+    "--trust",
+  ]);
   assert.equal(sync.code, 0, describeResult(sync));
   await git(fix, "add", "-A");
   const identity = ["-c", "user.email=t@test.invalid", "-c", "user.name=Test"];

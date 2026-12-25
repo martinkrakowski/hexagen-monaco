@@ -62,7 +62,7 @@ describe("sync --check --check-root — built dist in published layout", () => {
     git("init", "-q");
     await append(".git/info/exclude", "node_modules/\n");
     commitAll("baseline");
-    const sync = await runHexagen(fix, ["sync", "--force-root"]);
+    const sync = await runHexagen(fix, ["sync", "--force-root", "--trust"]);
     assert.equal(sync.code, 0, describeResult(sync));
     commitAll("generated");
   });
@@ -145,6 +145,7 @@ describe("sync --check --check-root — built dist in published layout", () => {
       "--force-root",
       "--only",
       ".gitignore",
+      "--trust",
     ]);
     assert.equal(restore.code, 0, describeResult(restore));
     commitAll("restore .gitignore");

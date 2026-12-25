@@ -46,6 +46,8 @@ export async function displayImpactSummary(
 
 export interface RunRefactoringOptions {
   dryRun?: boolean;
+  /** Allows the checks to run the project's scripts. */
+  trust?: boolean;
   skipValidation?: boolean;
   autoCommit?: boolean;
 }
@@ -82,6 +84,12 @@ export async function runRefactoring(
   if (options.dryRun) {
     console.log("\n✅ Dry run complete. No changes applied.");
     return;
+  }
+
+  if (options.trust !== true) {
+    throw new Error(
+      "A rename runs the project's scripts only when --trust is passed. Pass --trust to run them, or --dry-run to preview.",
+    );
   }
 
   const clean = await requireCleanTree(workspaceRoot);

@@ -330,7 +330,9 @@ try {
   //     arch-linter (hexagen-lint) internally — exercising BOTH published bins
   //     end to end, not just resolving them.
   try {
-    projSh("node_modules/.bin/hexagen sync --force --force-root --allow-dirty");
+    projSh(
+      "node_modules/.bin/hexagen sync --force --force-root --allow-dirty --trust",
+    );
   } catch (e) {
     fail(
       "`hexagen sync` (real) in the generated project failed — generation or the arch-linter bin broke",
@@ -438,7 +440,9 @@ try {
   let sabotagedFailed = false;
   let sabotagedOut = "";
   try {
-    sabotagedOut = projSh("node_modules/.bin/hexagen sync --allow-dirty");
+    sabotagedOut = projSh(
+      "node_modules/.bin/hexagen sync --allow-dirty --trust",
+    );
   } catch (e) {
     sabotagedFailed = true;
     sabotagedOut = String(e.stdout || "") + String(e.stderr || "");
@@ -614,7 +618,7 @@ try {
     // No --allow-dirty: the tree is committed, so this also exercises the
     // engine's git-clean gate on the consumer path. No --force/--force-root:
     // a consumer's routine re-sync, the flags row 3 is a contract for.
-    secondOut = projSh("node_modules/.bin/hexagen sync");
+    secondOut = projSh("node_modules/.bin/hexagen sync --trust");
   } catch (e) {
     fail(
       "second real `hexagen sync` failed (preflight or generation)",

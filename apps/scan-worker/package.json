@@ -1,6 +1,6 @@
 {
   "name": "@hexagen/scan-worker",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Service that runs repository scans apart from the web server",
   "license": "UNLICENSED",
   "private": true,

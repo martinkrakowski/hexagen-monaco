@@ -14,7 +14,7 @@ monorepo:
       - prettier
     rules:
       no-console: warn
-      '@typescript-eslint/no-explicit-any': error
+      "@typescript-eslint/no-explicit-any": error
   tsConfigRootFile: tsconfig.base.json
   tsConfigRoot:
     compilerOptions:
@@ -37,13 +37,13 @@ monorepo:
       declaration: true
       emitDeclarationOnly: true
       paths:
-        '@hexagen/*':
+        "@hexagen/*":
           - packages/*/src/index.ts
-        '@hexagen/shared':
+        "@hexagen/shared":
           - packages/shared/src/index.ts
-        '@hexagen/shared/*':
+        "@hexagen/shared/*":
           - packages/shared/src/*
-        '@/*':
+        "@/*":
           - apps/web/src/*
           - apps/web/app/*
     include: []
@@ -114,9 +114,9 @@ monorepo:
             "typecheck": "turbo typecheck",
             "test": "turbo test",
             "clean": "turbo clean",
-            "sync": "hexagen sync",
+            "sync": "hexagen sync --trust",
             "sync:dry": "hexagen sync --dry-run",
-            "sync:force": "hexagen sync --force",
+            "sync:force": "hexagen sync --force --trust",
             "lint:arch": "hexagen arch validate",
             "format": "prettier --write \"**/*.{ts,tsx,md}\""
           },
@@ -394,7 +394,7 @@ monorepo:
         {ownershipBlock}
   turboConfig:
     globalDependencies:
-      - '**/.env.*'
+      - "**/.env.*"
     pipeline:
       clean:
         cache: false
@@ -404,7 +404,7 @@ monorepo:
         outputs:
           - dist/**
           - .next/**
-          - '!.next/cache/**'
+          - "!.next/cache/**"
       lint:
         dependsOn:
           - ^build
@@ -474,8 +474,8 @@ generator:
         devDependencies:
           typescript: ^5.5.4
           eslint: ^9.0.0
-          '@typescript-eslint/parser': ^8.0.0
-          '@typescript-eslint/eslint-plugin': ^8.0.0
+          "@typescript-eslint/parser": ^8.0.0
+          "@typescript-eslint/eslint-plugin": ^8.0.0
           eslint-config-prettier: ^9.1.0
     stubs:
       enabled: false
@@ -502,13 +502,13 @@ generator:
           // @generated domain-service stub — edit freely
           export class {name}Service {}
       naming:
-        inPort: '{name}.in-port.ts'
-        outPort: '{name}.out-port.ts'
-        adapter: '{name}.adapter.ts'
-        useCase: '{name}.use-case.ts'
-        entity: '{name}.ts'
-        valueObject: '{name}.vo.ts'
-        domainService: '{name}.service.ts'
+        inPort: "{name}.in-port.ts"
+        outPort: "{name}.out-port.ts"
+        adapter: "{name}.adapter.ts"
+        useCase: "{name}.use-case.ts"
+        entity: "{name}.ts"
+        valueObject: "{name}.vo.ts"
+        domainService: "{name}.service.ts"
     apps:
       frameworks:
         next.js:

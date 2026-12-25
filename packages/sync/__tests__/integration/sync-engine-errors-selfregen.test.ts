@@ -318,6 +318,7 @@ describe("SyncEngine — self-regen lock behaviour (fixture-only)", () => {
         makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
         {
           targetRoot: fixtureRoot,
+          trust: true,
           manifest: makeValidManifest([{ name: "alpha", type: "core" }]),
         },
       );
@@ -358,6 +359,7 @@ describe("SyncEngine — self-regen lock behaviour (fixture-only)", () => {
       makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
       {
         targetRoot: fixtureRoot,
+        trust: true,
         manifest: makeValidManifest([
           { name: "dup", type: "core" },
           { name: "dup", type: "shared-kernel" },
@@ -432,6 +434,7 @@ describe("SyncEngine — self-regen rollback + process.exit (fixture-only)", () 
       makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
       {
         targetRoot: fixtureRoot,
+        trust: true,
         manifest: makeValidManifest([
           { name: "dup", type: "core" },
           { name: "dup", type: "shared-kernel" },
@@ -489,6 +492,7 @@ describe("SyncEngine — self-regen rollback + process.exit (fixture-only)", () 
       makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
       {
         targetRoot: fixtureRoot,
+        trust: true,
         manifest: makeValidManifest([
           { name: "dup", type: "core" },
           { name: "dup", type: "shared-kernel" },
@@ -522,6 +526,7 @@ describe("SyncEngine — self-regen rollback + process.exit (fixture-only)", () 
       makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
       {
         targetRoot: fixtureRoot,
+        trust: true,
       },
     );
 
@@ -578,8 +583,8 @@ const STALE_ALPHA_PKG =
  *   sequentially in manifest order).
  * - Seeded overwrite: alpha's committed stale package.json (above) makes the
  *   journal carry an UPDATE entry with a real pre-image, not just creates.
- * - Preflight: self-regen real runs exec `npx turbo run build` with
- *   cwd=workspaceRoot; npx resolves the local node_modules/.bin first, so a
+ * - Preflight: self-regen real runs start `npx turbo run build` (no shell)
+ *   with cwd=workspaceRoot; npx resolves the local node_modules/.bin first, so a
  *   stub `turbo` keeps the run offline and instant. node_modules/ is in the
  *   committed .gitignore so the stub stays porcelain-invisible.
  * - `.architecture/` exists (the lock file lives there) but is an EMPTY,
@@ -667,6 +672,7 @@ describe(
         makeSelfRegenFlags({ logger, allowDirty: false, dryRun: false }),
         {
           targetRoot: fixtureRoot,
+          trust: true,
           manifest: makeValidManifest([
             { name: "alpha", type: "core" },
             { name: "beta", type: "core" },
@@ -752,6 +758,7 @@ describe(
         makeSelfRegenFlags({ logger, allowDirty: true, dryRun: false }),
         {
           targetRoot: fixtureRoot,
+          trust: true,
           manifest: makeValidManifest([
             { name: "alpha", type: "core" },
             { name: "beta", type: "core" },

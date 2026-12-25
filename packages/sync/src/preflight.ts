@@ -1,21 +1,41 @@
 // preflight.ts – ensure dependencies are built before sync
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
+import path from "node:path";
 import { promisify } from "node:util";
 import type { SyncConfig } from "./config.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 // 10MB buffer to handle turbo's verbose output
 const MAX_BUFFER = 1024 * 1024 * 10;
 
 /**
+ * The program and argument list for the build. On win32 `npx` is a `.cmd`
+ * file, so npm's npx entry point is run with the current Node binary.
+ */
+function buildCommand(): [string, string[]] {
+  const turboArgs = ["turbo", "run", "build"];
+  if (process.platform !== "win32") return ["npx", turboArgs];
+  const npxCli = path.join(
+    path.dirname(process.execPath),
+    "node_modules",
+    "npm",
+    "bin",
+    "npx-cli.js",
+  );
+  return [process.execPath, [npxCli, ...turboArgs]];
+}
+
+/**
  * Runs a full build for all packages that have stale source files.
  * For simplicity we invoke the monorepo turbo build which will rebuild any out‑of‑date packages.
  * `options.skip` skips the build and leaves it to the gate.
+ * The build starts only when `options.trust` is true; a real run without it
+ * (and without `skip`) throws.
  */
 export async function ensureDependenciesBuilt(
   config: SyncConfig,
-  options: { skip?: boolean } = {},
+  options: { skip?: boolean; trust?: boolean } = {},
 ): Promise<void> {
   const { logger, dryRun } = config;
 
@@ -31,12 +51,19 @@ export async function ensureDependenciesBuilt(
     return;
   }
 
+  if (options.trust !== true) {
+    throw new Error(
+      "Sync runs the project's build only when --trust is passed. Pass --trust to run the build, or --no-preflight to skip it.",
+    );
+  }
+
   logger.info("Pre‑flight: ensuring package dependencies are up‑to‑date...");
   try {
     // Turbo will only rebuild packages that need it based on timestamps.
-    // Scope cwd to workspaceRoot so we don't shell out against an arbitrary
-    // process.cwd() — same fix as sync-engine.ts git execAsync calls.
-    const { stdout, stderr } = await execAsync("npx turbo run build", {
+    // The build runs in workspaceRoot, not process.cwd().
+    const [file, args] = buildCommand();
+    const { stdout, stderr } = await execFileAsync(file, args, {
+      shell: false,
       cwd: config.workspaceRoot,
       maxBuffer: MAX_BUFFER,
     });

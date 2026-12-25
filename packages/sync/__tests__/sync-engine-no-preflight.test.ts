@@ -82,6 +82,7 @@ describe("SyncEngine — --no-preflight", () => {
     expect(ensureDependenciesBuiltMock).toHaveBeenCalledTimes(1);
     expect(ensureDependenciesBuiltMock.mock.calls[0][1]).toEqual({
       skip: true,
+      trust: false,
     });
   });
 
@@ -107,6 +108,7 @@ describe("SyncEngine — --no-preflight", () => {
     expect(ensureDependenciesBuiltMock).toHaveBeenCalledTimes(1);
     expect(ensureDependenciesBuiltMock.mock.calls[0][1]).toEqual({
       skip: undefined,
+      trust: false,
     });
   });
 });

@@ -98,6 +98,10 @@ function buildProgram(): Command {
       "Skip the whole-repo turbo build that real runs perform first. The build is left to the gate (yarn build in CI); use only when something else builds. No effect with --dry-run/--check, which never build.",
     )
     .option(
+      "--trust",
+      "Run this project's build (turbo) before a real sync. A real run stops unless this or --no-preflight is passed. No effect with --dry-run/--check, which never build.",
+    )
+    .option(
       "--strict",
       "Abort the sync when the architecture linter reports a violation (or cannot verify)",
     )
@@ -142,6 +146,7 @@ function buildProgram(): Command {
       try {
         const engine = new SyncEngine(flags, {
           noPreflight: options.preflight === false,
+          trust: options.trust === true,
         });
         summary = await engine.run();
         if (summary.errors > 0) {
@@ -160,7 +165,7 @@ function buildProgram(): Command {
         }
         if (check && summary.totalOps > 0) {
           console.error(
-            `Drift detected: ${summary.totalOps} pending change(s) (${summary.created} to create, ${summary.updated} to update, ${summary.deleted} to delete). Run \`hexagen sync\` to converge.`,
+            `Drift detected: ${summary.totalOps} pending change(s) (${summary.created} to create, ${summary.updated} to update, ${summary.deleted} to delete). Run \`hexagen sync --trust\` to converge.`,
           );
           process.exitCode = 1;
         }

@@ -112,7 +112,7 @@ jobs:
         run: yarn turbo run build --filter=@hexagen/sync --filter=@hexagen/arch-linter --output-logs=full --log-order=stream
 
       - name: "Execute Hardened Sync"
-        run: yarn workspace @hexagen/sync run cli sync --force --allow-dirty
+        run: yarn workspace @hexagen/sync run cli sync --force --allow-dirty --trust
 
       - name: "Assert the sync changed nothing (F48)"
         run: bash scripts/ci/assert-sync-no-diff.sh
@@ -126,7 +126,7 @@ jobs:
         # "could not verify", never a silent pass. The sync itself is a no-op
         # here (the tree is proved converged by the step above, which asserted
         # the sync changed nothing).
-        run: yarn workspace @hexagen/sync run cli sync --strict --allow-dirty
+        run: yarn workspace @hexagen/sync run cli sync --strict --allow-dirty --trust
 
   leg-build:
     name: "Leg: constraints, from-scratch build"

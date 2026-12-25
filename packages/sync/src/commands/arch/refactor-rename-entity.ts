@@ -9,6 +9,10 @@ export function registerRenameEntityCommand(parent: Command): void {
     .argument("<current-name>", "Current entity class name")
     .argument("<new-name>", "New entity class name")
     .option("--dry-run", "Preview changes without applying them")
+    .option(
+      "--trust",
+      "Run this project's scripts (build, typecheck, lint:arch) to check the rename. Required unless --dry-run.",
+    )
     .option("--skip-validation", "Skip validation suite (not recommended)")
     .option("--auto-commit", "Commit the renamed files on success")
     .option("--no-auto-commit", "Leave the changes uncommitted (default)")
@@ -22,6 +26,7 @@ export function registerRenameEntityCommand(parent: Command): void {
           },
           {
             dryRun: options.dryRun,
+            trust: options.trust === true,
             skipValidation: options.skipValidation,
             autoCommit: options.autoCommit ?? false,
           },

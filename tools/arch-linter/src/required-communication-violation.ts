@@ -163,7 +163,7 @@ export function checkRequiredCommunication(
           message: renderDiagnostic({
             found: `required_communication violation: '${consumer}' -> '${provider}' declares ${transport} transport, but the ${port.role} is missing at ${wsDir}/${port.context}/${port.relPath}`,
             allowed: `a ${transport} edge whose ports exist on both sides.`,
-            fix: "run 'hexagen sync'. It writes the missing port from the cross_context edge in the manifest.",
+            fix: "run 'hexagen sync --trust'. It writes the missing port from the cross_context edge in the manifest.",
           }),
         });
       }

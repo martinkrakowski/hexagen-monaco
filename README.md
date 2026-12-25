@@ -271,10 +271,10 @@ Per-template design docs and the full dependency graph live in [`docs/planning/g
 
 ```bash
 # Sync — compile the manifest into workspace artifacts
-npx hexagen sync                       # generate artifacts
+npx hexagen sync --trust               # generate artifacts
 npx hexagen sync --dry-run             # preview changes
-npx hexagen sync --force               # overwrite non-generated files
-npx hexagen sync --strict              # fail on linter warnings
+npx hexagen sync --force --trust       # overwrite non-generated files
+npx hexagen sync --strict --trust      # fail on linter warnings
 
 # Manifest management
 npx hexagen arch list                  # list bounded contexts

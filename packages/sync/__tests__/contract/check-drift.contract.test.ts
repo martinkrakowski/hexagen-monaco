@@ -156,7 +156,7 @@ async function createConvergedFixture(
   await runGitOrThrow(["init", "-q"], fix.root);
   await gitCommitAll(fix.root, "fixture baseline");
 
-  const sync = await runHexagen(fix, ["sync"]);
+  const sync = await runHexagen(fix, ["sync", "--trust"]);
   assert.equal(
     sync.code,
     0,
@@ -331,7 +331,7 @@ describe("sync --check drift-gate contract — built dist in published layout", 
       // mode-independent per the A1 doctrine) — and failed-soft generators
       // do NOT trigger the journal rollback: the run completes, the tree
       // keeps its converged files, only the exit code says incomplete.
-      const real = await runHexagen(fix, ["sync"]);
+      const real = await runHexagen(fix, ["sync", "--trust"]);
       assert.equal(
         real.code,
         1,
@@ -367,7 +367,7 @@ describe("sync --check drift-gate contract — built dist in published layout", 
         "export const price = 1;\n",
       );
       await gitCommitAll(fix.root, "add a real domain source file");
-      const reconverge = await runHexagen(fix, ["sync"]);
+      const reconverge = await runHexagen(fix, ["sync", "--trust"]);
       assert.equal(
         reconverge.code,
         0,
