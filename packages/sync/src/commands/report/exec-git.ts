@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { GitReader } from "./types.js";
 
@@ -15,13 +15,45 @@ const FIXED_CONFIG = [
   "credential.helper=",
   // A program that only fails: git would run an empty value through the shell.
   "core.sshCommand=false",
-  "diff.external=",
   "filter.lfs.smudge=",
   "filter.lfs.process=",
   "filter.lfs.clean=",
   "protocol.allow=never",
   "protocol.ext.allow=never",
 ];
+
+/** Commands that can print a diff, and so run a diff program or a converter. */
+const DIFF_COMMANDS: ReadonlySet<string> = new Set([
+  "log",
+  "show",
+  "diff",
+  "diff-tree",
+  "diff-index",
+  "diff-files",
+]);
+
+/** `args`, with diff programs and text converters turned off where they apply. */
+function withoutDiffPrograms(args: string[]): string[] {
+  const at = args.findIndex((arg) => !arg.startsWith("-"));
+  if (!DIFF_COMMANDS.has(args[at] ?? "")) return args;
+  return [
+    ...args.slice(0, at + 1),
+    "--no-ext-diff",
+    "--no-textconv",
+    ...args.slice(at + 1),
+  ];
+}
+
+/**
+ * The top level of the working tree that holds `directory`, found on disk
+ * without starting git; `directory` itself when there is none.
+ */
+function topLevel(directory: string): string {
+  for (let at = directory; ; at = path.dirname(at)) {
+    if (existsSync(path.join(at, ".git"))) return at;
+    if (path.dirname(at) === at) return directory;
+  }
+}
 
 /**
  * The environment of one read. `PATH` (on Windows also `SystemRoot` and
@@ -64,11 +96,17 @@ export function git(
   try {
     // Git compares `safe.directory` with the real path, spelled with forward
     // slashes on every system.
-    const directory = realpathSync.native(root).split(path.sep).join("/");
+    const directory = topLevel(realpathSync.native(root))
+      .split(path.sep)
+      .join("/");
     const config = [`safe.directory=${directory}`, ...FIXED_CONFIG];
     return execFileSync(
       "git",
-      ["--no-pager", ...config.flatMap((pair) => ["-c", pair]), ...args],
+      [
+        "--no-pager",
+        ...config.flatMap((pair) => ["-c", pair]),
+        ...withoutDiffPrograms(args),
+      ],
       {
         cwd: root,
         env: readEnvironment(),

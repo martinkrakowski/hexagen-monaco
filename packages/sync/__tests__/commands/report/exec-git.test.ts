@@ -214,6 +214,43 @@ describe("createGitReader fixed settings", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "does not start a diff program or a converter for a diff",
+    async () => {
+      const ran = path.join(root, "program-ran");
+      const script = await markerScript(ran);
+      await writeFile(
+        path.join(repo, ".git", "info", "attributes"),
+        "marker.txt diff=named\n",
+      );
+      await writeFile(path.join(repo, "marker.txt"), "changed\n");
+      run(repo, ["commit", "-q", "-a", "-m", "change marker"]);
+
+      for (const key of ["diff.external", "diff.named.textconv"]) {
+        run(repo, ["config", key, script]);
+
+        const diff = git(repo, ["diff", "HEAD~1", "HEAD"]);
+        const shown = git(repo, ["show", "HEAD"]);
+
+        assert.equal(existsSync(ran), false);
+        assert.match(diff ?? "", /^\+changed$/m);
+        assert.match(shown ?? "", /^\+changed$/m);
+        run(repo, ["config", "--unset", key]);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "passes the top level to safe.directory when given a folder inside it",
+    async () => {
+      const folder = path.join(repo, "a", "b");
+      await mkdir(folder, { recursive: true });
+      const { argv } = await record(folder);
+
+      assert.ok(argv.includes(`safe.directory=${realpathSync.native(repo)}`));
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "passes the real path of a linked repository to safe.directory",
     async () => {
       const link = path.join(root, "link");
@@ -274,8 +311,8 @@ describe("createGitReader fixed settings", () => {
       `#!/bin/sh\nprintf '%s\\n' "$@" > '${argvFile}'\n/usr/bin/env > '${envFile}'\n`,
     );
     await chmod(path.join(bin, "git"), 0o755);
-    // eslint-disable-next-line turbo/no-undeclared-env-vars
-    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+    // The stand-in needs nothing else from the search path.
+    vi.stubEnv("PATH", bin);
 
     git(directory, ["rev-parse", "HEAD"], extra);
 
