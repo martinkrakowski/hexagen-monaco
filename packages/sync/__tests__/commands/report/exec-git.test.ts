@@ -1,13 +1,14 @@
 import { describe, it, beforeEach, afterEach, vi } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import {
   chmod,
   mkdir,
   mkdtemp,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -104,50 +105,66 @@ describe("createGitReader fixed settings", () => {
     return script;
   }
 
+  /**
+   * Makes `repo` a partial clone whose origin is `url`, without the blob of
+   * `marker.txt`: a read that needs the blob asks git to fetch it.
+   */
+  async function dropBlob(url: string): Promise<void> {
+    const blob = run(repo, ["rev-parse", `${commit}:marker.txt`]);
+    await rm(
+      path.join(repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)),
+    );
+    for (const [key, value] of [
+      ["core.repositoryformatversion", "1"],
+      ["extensions.partialclone", "origin"],
+      ["remote.origin.promisor", "true"],
+      ["remote.origin.url", url],
+    ] as const) {
+      run(repo, ["config", key, value]);
+    }
+  }
+
   it.skipIf(process.platform === "win32")(
     "log does not start a program named in the repository config",
     async () => {
       const ran = path.join(root, "program-ran");
       const script = await markerScript(ran);
-      const included = path.join(root, "included");
-      await writeFile(included, `[core]\n\tfsmonitor = ${script}\n`);
-      for (const key of [
-        "core.fsmonitor",
-        "core.pager",
-        "alias.log",
-        "gpg.program",
-        "diff.external",
-      ]) {
-        run(repo, ["config", key, script]);
-      }
-      run(repo, ["config", "include.path", included]);
+      // Following a renamed and edited file compares both blobs.
+      run(repo, ["mv", "marker.txt", "renamed.txt"]);
+      await writeFile(path.join(repo, "renamed.txt"), "marker\nmore\n");
+      run(repo, ["commit", "-q", "-a", "-m", "rename marker"]);
+      await dropBlob("ssh://example.invalid/repo.git");
+      run(repo, ["config", "core.sshCommand", script]);
 
-      const rows = createGitReader(repo).logFollow("marker.txt");
+      createGitReader(repo).logFollow("renamed.txt");
 
       assert.equal(existsSync(ran), false);
-      assert.deepEqual(
-        rows.map((row) => row.hash),
-        [commit],
-      );
     },
   );
 
   it.skipIf(process.platform === "win32")(
-    "show does not start a program named by a filter",
+    "show does not start a program named in the repository config",
     async () => {
       const ran = path.join(root, "program-ran");
       const script = await markerScript(ran);
-      await writeFile(
-        path.join(repo, ".gitattributes"),
-        "marker.txt filter=lfs\nother.txt filter=named\n",
-      );
-      run(repo, ["config", "filter.lfs.smudge", script]);
-      run(repo, ["config", "filter.named.smudge", script]);
+      await dropBlob(`ext::${script}`);
+      run(repo, ["config", "protocol.ext.allow", "always"]);
 
       const text = createGitReader(repo).show(commit, "marker.txt");
 
       assert.equal(existsSync(ran), false);
-      assert.equal(text, "marker\n");
+      assert.equal(text, null);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "passes the real path of a linked repository to safe.directory",
+    async () => {
+      const link = path.join(root, "link");
+      await symlink(repo, link);
+      const { argv } = await record(link);
+
+      assert.ok(argv.includes(`safe.directory=${realpathSync.native(repo)}`));
     },
   );
 
@@ -171,37 +188,58 @@ describe("createGitReader fixed settings", () => {
     );
   });
 
+  /** What a stand-in `git` receives from one `git()` call on `directory`. */
+  async function record(
+    directory: string,
+    extra?: NodeJS.ProcessEnv,
+  ): Promise<{ argv: string[]; seen: string[] }> {
+    const bin = path.join(root, "bin");
+    const argvFile = path.join(root, "argv");
+    const envFile = path.join(root, "env");
+    await mkdir(bin);
+    await writeFile(
+      path.join(bin, "git"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" > '${argvFile}'\n/usr/bin/env > '${envFile}'\n`,
+    );
+    await chmod(path.join(bin, "git"), 0o755);
+    // eslint-disable-next-line turbo/no-undeclared-env-vars
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+
+    git(directory, ["rev-parse", "HEAD"], extra);
+
+    return {
+      argv: (await readFile(argvFile, "utf8")).split("\n"),
+      seen: (await readFile(envFile, "utf8")).split("\n"),
+    };
+  }
+
   it.skipIf(process.platform === "win32")(
     "passes the repository to safe.directory and does not read a global config",
     async () => {
-      const bin = path.join(root, "bin");
-      const argvFile = path.join(root, "argv");
-      const envFile = path.join(root, "env");
-      await mkdir(bin);
-      await writeFile(
-        path.join(bin, "git"),
-        `#!/bin/sh\nprintf '%s\\n' "$@" > '${argvFile}'\n/usr/bin/env > '${envFile}'\n`,
-      );
-      await chmod(path.join(bin, "git"), 0o755);
-      // eslint-disable-next-line turbo/no-undeclared-env-vars
-      vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
-
-      git(repo, ["rev-parse", "HEAD"], {
+      const { argv, seen } = await record(repo, {
         GIT_NO_LAZY_FETCH: "1",
         GIT_DIR: "elsewhere",
+        GIT_SSH_COMMAND: "elsewhere",
+        GIT_ALLOW_PROTOCOL: "ext",
+        GIT_TRACE: "elsewhere",
       });
 
-      const argv = (await readFile(argvFile, "utf8")).split("\n");
-      const seen = (await readFile(envFile, "utf8")).split("\n");
       assert.equal(argv[0], "--no-pager");
-      assert.ok(argv.includes(`safe.directory=${repo}`));
+      assert.ok(argv.includes(`safe.directory=${realpathSync.native(repo)}`));
       assert.ok(argv.includes("safe.bareRepository=explicit"));
       assert.ok(argv.includes("log.showSignature=false"));
       assert.ok(!argv.some((arg) => arg.includes("git-log")));
       assert.ok(!seen.some((line) => line.startsWith("HOME=")));
       assert.ok(seen.includes("GIT_CONFIG_GLOBAL=/dev/null"));
       assert.ok(seen.includes("GIT_NO_LAZY_FETCH=1"));
-      assert.ok(!seen.some((line) => line.startsWith("GIT_DIR=")));
+      for (const name of [
+        "GIT_DIR",
+        "GIT_SSH_COMMAND",
+        "GIT_ALLOW_PROTOCOL",
+        "GIT_TRACE",
+      ]) {
+        assert.ok(!seen.some((line) => line.startsWith(`${name}=`)));
+      }
     },
   );
 });

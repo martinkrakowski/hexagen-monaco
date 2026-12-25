@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import type { GitReader } from "./types.js";
 
@@ -20,21 +21,13 @@ const FIXED_CONFIG = [
   "protocol.ext.allow=never",
 ];
 
-/** `GIT_` variables a caller's `env` cannot pass on. */
-const DROPPED_VARIABLES: ReadonlySet<string> = new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_CONFIG",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_COUNT",
-  "GIT_EXTERNAL_DIFF",
-  "GIT_EXEC_PATH",
-]);
+/** The variables a caller's `env` can pass on. */
+const PASSED_VARIABLES = ["GIT_NO_LAZY_FETCH"];
 
 /**
  * The environment of one read. `PATH` (on Windows also `SystemRoot` and
- * `ComSpec`) comes from the process; of `extra`, only `GIT_` variables are
- * taken, and none that replaces a value set here.
+ * `ComSpec`) comes from the process; of `extra`, only the variables listed
+ * above are taken.
  */
 function readEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -50,18 +43,8 @@ function readEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   for (const name of inherited) {
     if (process.env[name] !== undefined) env[name] = process.env[name];
   }
-  for (const [name, value] of Object.entries(extra)) {
-    // Windows reads variable names in any case.
-    const upper = process.platform === "win32" ? name.toUpperCase() : name;
-    if (
-      upper.startsWith("GIT_") &&
-      !DROPPED_VARIABLES.has(upper) &&
-      !upper.startsWith("GIT_CONFIG_KEY_") &&
-      !upper.startsWith("GIT_CONFIG_VALUE_") &&
-      !(upper in env)
-    ) {
-      env[name] = value;
-    }
+  for (const name of PASSED_VARIABLES) {
+    if (extra[name] !== undefined) env[name] = extra[name];
   }
   return env;
 }
@@ -75,10 +58,11 @@ export function git(
   args: string[],
   env?: NodeJS.ProcessEnv,
 ): string | null {
-  // Git spells a `safe.directory` path with forward slashes on every system.
-  const directory = path.resolve(root).split(path.sep).join("/");
-  const config = [`safe.directory=${directory}`, ...FIXED_CONFIG];
   try {
+    // Git compares `safe.directory` with the real path, spelled with forward
+    // slashes on every system.
+    const directory = realpathSync.native(root).split(path.sep).join("/");
+    const config = [`safe.directory=${directory}`, ...FIXED_CONFIG];
     return execFileSync(
       "git",
       ["--no-pager", ...config.flatMap((pair) => ["-c", pair]), ...args],
