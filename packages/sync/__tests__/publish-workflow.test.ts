@@ -216,7 +216,7 @@ function pack(repo: string) {
   const outputs = path.join(repo, "outputs");
   const result = run(
     "node",
-    ["scripts/ci/pack-release.mjs", out, "sync", "arch"],
+    ["scripts/ci/pack-release.mjs", out, "arch", "sync"],
     repo,
     { GITHUB_OUTPUT: outputs },
   );
@@ -415,12 +415,12 @@ posixOnly("publish-tarballs.mjs", () => {
   const flags = (tag: string) =>
     ` --provenance --access public --ignore-scripts --tag ${tag}`;
 
-  it("publishes a stable version under latest, sync first", () => {
+  it("publishes a stable version under latest, the linter first", () => {
     const result = release("1.2.3").publish({});
     assert.equal(result.status, 0, result.output);
     assert.equal(result.published.length, 2);
-    assert.ok(result.published[0].includes("monaco-sync-1.2.3.tgz"));
-    assert.ok(result.published[1].includes("monaco-arch-linter-1.2.3.tgz"));
+    assert.ok(result.published[0].includes("monaco-arch-linter-1.2.3.tgz"));
+    assert.ok(result.published[1].includes("monaco-sync-1.2.3.tgz"));
     for (const line of result.published) {
       assert.ok(line.endsWith(flags("latest")), line);
     }
@@ -680,7 +680,8 @@ describe("publish.yml", () => {
       ],
       [
         "Pack and check the tarballs",
-        `node scripts/ci/pack-release.mjs "$RUNNER_TEMP/release" ${roots}`,
+        // Publish order: the linter first, because sync depends on it.
+        `node scripts/ci/pack-release.mjs "$RUNNER_TEMP/release" tools/arch-linter packages/sync`,
       ],
     ];
     const positions = expected.map(([name, run]) => {

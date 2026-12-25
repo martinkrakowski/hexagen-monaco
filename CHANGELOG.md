@@ -12,6 +12,8 @@ is the guard working, not a fault to bypass.
 
 ## Unreleased
 
+CLI: installing `@hexagen-monaco/sync` now also installs `@hexagen-monaco/arch-linter` at the same version, so architecture checks run without a second install.
+
 **Changed: a real `hexagen sync` runs the project's build only with `--trust`.** Without `--trust` or `--no-preflight` the run stops before any generator writes. The build is started without a shell. `--check` and `--dry-run` are used as before. `SyncEngineOptions.trust` defaults to `false`. Generated projects pass `--trust` in their `sync` and `sync:force` scripts.
 
 **Changed: `hexagen arch refactor rename-entity`, `rename-port` and `rename-use-case` need `--trust` to apply a rename,** because the checks run the project's scripts. `--dry-run` and `analyze` are used as before.

@@ -22,6 +22,9 @@ yarn add --dev @hexagen-monaco/arch-linter
 
 It installs a single binary, `hexagen-lint`.
 
+Installing `@hexagen-monaco/sync` also installs this package at the same version.
+Declare it yourself to run `hexagen-lint` from your own scripts.
+
 ---
 
 ## Usage
