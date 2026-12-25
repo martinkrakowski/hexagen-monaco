@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 
-import type {
-  EditorWorkspacePersistencePort,
-  PersistenceDomainRegistryPort,
-} from "@hexagen/shared";
-import { EditorWorkspaceMigrationStep } from "../../../src/infrastructure/migration/editor-workspace-migration-step.js";
+import type { PersistenceDomainRegistryPort } from "@hexagen/shared";
+import {
+  EditorWorkspaceMigrationStep,
+  type EditorWorkspaceMigrationTarget,
+} from "../../../src/infrastructure/migration/editor-workspace-migration-step.js";
 import {
   MigrationOrchestrator,
   type MigrationStep,
@@ -112,7 +112,7 @@ describe("EditorWorkspaceMigrationStep when storage is refused", () => {
     store.set("hexagen-editor-workspace-1", "{}");
     storage.key = denied;
     const workspace = new EditorWorkspaceMigrationStep(
-      {} as EditorWorkspacePersistencePort,
+      {} as EditorWorkspaceMigrationTarget,
       registry,
     );
     assert.equal(await workspace.verify(), false);

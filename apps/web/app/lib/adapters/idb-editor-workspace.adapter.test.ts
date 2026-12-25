@@ -381,3 +381,43 @@ describe("IDBEditorWorkspaceAdapter conflict backups", () => {
     );
   });
 });
+
+describe("IDBEditorWorkspaceAdapter.loadStoredWorkspace", () => {
+  beforeEach(() => {
+    idb.store.clear();
+    idb.getDelay = null;
+  });
+
+  it("hands over a value of another schema version, which loadWorkspace answers with null", async () => {
+    const adapter = new IDBEditorWorkspaceAdapter();
+    const other = { ...ws("p1"), schemaVersion: 2 };
+    idb.store.set(`${WORKSPACE_KEY}p1`, other);
+
+    assert.deepEqual(await adapter.loadStoredWorkspace("p1"), {
+      success: true,
+      value: other,
+    });
+    assert.deepEqual(await adapter.loadWorkspace("p1"), {
+      success: true,
+      value: null,
+    });
+  });
+
+  it("tells nothing stored from a stored null, and fails when the read fails", async () => {
+    const adapter = new IDBEditorWorkspaceAdapter();
+    assert.deepEqual(await adapter.loadStoredWorkspace("p1"), {
+      success: true,
+      value: undefined,
+    });
+    idb.store.set(`${WORKSPACE_KEY}p1`, null);
+    assert.deepEqual(await adapter.loadStoredWorkspace("p1"), {
+      success: true,
+      value: null,
+    });
+
+    idb.getDelay = async () => {
+      throw new Error("refused");
+    };
+    assert.equal((await adapter.loadStoredWorkspace("p1")).success, false);
+  });
+});
